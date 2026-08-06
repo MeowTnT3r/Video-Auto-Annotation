@@ -35,12 +35,12 @@ router = APIRouter(prefix="/api/settings", tags=["Settings"])
 _ENCRYPTED_SINGLE_KEYS = (LEGACY_KEY_API_KEY,)
 
 
-#: _mask_value 产出的掌码形态：首3位 + 连续星号（≥ 3）+ 尾3位
+#: _mask_value 产出的掩码形态：首3位 + 连续星号（≥ 3）+ 尾3位
 _MASK_DISPLAY_RE = re.compile(r"^.{3}\*{3,}.{3}$", re.DOTALL)
 
 
 def _looks_masked(value: str) -> bool:
-    """判断提交值是否为回显掌码（前端未改动密钥时的占位）。
+    """判断提交值是否为回显掩码（前端未改动密钥时的占位）。
 
     覆盖两种形态：全 * / 全 • 串（如 "***"、"••••••••"），
     以及 _mask_value 产出的 "首3位+连续星号+尾3位" 形态。

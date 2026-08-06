@@ -182,7 +182,7 @@ class TestEncryptedPersistence:
                 db.close()
 
     def test_update_presets_keeps_existing_key_when_masked(self, isolated_app):
-        """前端回显的掌码（*** 及“首3位+***+尾3位”形态）不应覆盖已存密钥。"""
+        """前端回显的掩码（*** 及“首3位+***+尾3位”形态）不应覆盖已存密钥。"""
         app, session_factory = isolated_app
         with TestClient(app) as client:
             _setup_fake_provider(
@@ -209,7 +209,7 @@ class TestEncryptedPersistence:
             assert stored is not None
     
     def test_update_presets_keeps_key_when_display_mask_resubmitted(self, isolated_app):
-        """把 GET 回显的“首3位+***+尾3位”掌码原样提交，不得覆盖已存密钥。"""
+        """把 GET 回显的“首3位+***+尾3位”掩码原样提交，不得覆盖已存密钥。"""
         app, session_factory = isolated_app
         with TestClient(app) as client:
             _setup_fake_provider(
@@ -221,7 +221,7 @@ class TestEncryptedPersistence:
                     "model": "m",
                 },
             )
-            # 读取回显掌码（GET 返回的 provider_presets 是合法 JSON，api_key 已掌码）
+            # 读取回显掩码（GET 返回的 provider_presets 是合法 JSON，api_key 已掩码）
             resp = client.get("/api/settings/provider_presets")
             assert resp.status_code == 200
             displayed = json.loads(resp.json()["value"])
@@ -244,7 +244,7 @@ class TestEncryptedPersistence:
                 db.close()
     
     def test_settings_list_presets_display_is_valid_masked_json(self, isolated_app):
-        """provider_presets 回显为合法 JSON：密钥掌码，其余字段可见。"""
+        """provider_presets 回显为合法 JSON：密钥掩码，其余字段可见。"""
         app, _session = isolated_app
         with TestClient(app) as client:
             resp = client.get("/api/settings")
@@ -259,7 +259,7 @@ class TestEncryptedPersistence:
             assert displayed[0]["name"] == pr.DEFAULT_PRESET_NAME
 
     def test_legacy_api_key_setting_encrypted_on_write(self, isolated_app):
-        """旧设置键 api_key 的写入同样加密持久化；掌码回显重提交不覆盖。"""
+        """旧设置键 api_key 的写入同样加密持久化；掩码回显重提交不覆盖。"""
         app, session_factory = isolated_app
         with TestClient(app) as client:
             resp = client.put("/api/settings/api_key", json={"value": "legacy-plain-key"})
@@ -268,7 +268,7 @@ class TestEncryptedPersistence:
             assert raw != "legacy-plain-key"
             assert secret_store.decrypt_secret(raw) == "legacy-plain-key"
 
-            # 把回显掌码（“首3位+***+尾3位”形态）原样提交：不得覆盖已存密钥
+            # 把回显掩码（“首3位+***+尾3位”形态）原样提交：不得覆盖已存密钥
             display = client.get("/api/settings/api_key").json()["value"]
             assert "legacy-plain-key" not in display and "***" in display
             resp = client.put("/api/settings/api_key", json={"value": display})
