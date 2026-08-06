@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,17 +17,83 @@ from ..schemas import (
     SettingListResponse,
     MessageResponse,
 )
-from ..services.provider_registry import ProviderConfigError, create_provider
+from ..services.provider_registry import (
+    LEGACY_KEY_API_KEY,
+    ProviderConfigError,
+    SETTING_KEY_PROVIDER_PRESETS,
+    create_provider,
+    get_presets,
+    save_presets,
+)
+from ..services import secret_store
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
+#: 需要加密持久化的单值设置键（工单 03）
+_ENCRYPTED_SINGLE_KEYS = (LEGACY_KEY_API_KEY,)
+
+
+#: _mask_value 产出的掌码形态：首3位 + 连续星号（≥ 3）+ 尾3位
+_MASK_DISPLAY_RE = re.compile(r"^.{3}\*{3,}.{3}$", re.DOTALL)
+
+
+def _looks_masked(value: str) -> bool:
+    """判断提交值是否为回显掌码（前端未改动密钥时的占位）。
+
+    覆盖两种形态：全 * / 全 • 串（如 "***"、"••••••••"），
+    以及 _mask_value 产出的 "首3位+连续星号+尾3位" 形态。
+    """
+    if not value:
+        return False
+    if set(value) <= {"*", "\u2022"}:
+        return True
+    return bool(_MASK_DISPLAY_RE.match(value))
+
+
+def _normalize_presets_value(value: str, db: Session) -> str:
+    """
+    规范化设置页提交的 provider_presets JSON：
+    掩码或空的 api_key 保留库中已有密钥；明文凭由 save_presets 加密入库。
+
+    存量密钥不可读时（如加密密钥文件缺失）不做静默降级：保留提交值入库，
+    由后续使用点（连通性测试 / 任务执行）报错引导用户重填。
+    """
+    try:
+        presets = json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return value
+    if not isinstance(presets, list):
+        return value
+    try:
+        existing = {
+            p.get("name"): p.get("api_key", "")
+            for p in get_presets(db)
+            if isinstance(p, dict)
+        }
+    except ProviderConfigError as e:
+        logger.warning(f"Cannot read existing presets during normalization: {e}")
+        existing = {}
+    normalized = []
+    for preset in presets:
+        if not isinstance(preset, dict):
+            normalized.append(preset)
+            continue
+        preset = dict(preset)
+        api_key = preset.get("api_key") or ""
+        if not api_key or _looks_masked(api_key):
+            kept = existing.get(preset.get("name"))
+            if kept:
+                preset["api_key"] = kept
+            # 存量不可读时保留提交值（掩码原样入库），不静默清空
+        normalized.append(preset)
+    return json.dumps(normalized, ensure_ascii=False)
+
 
 def _display_value(setting: Setting) -> str | None:
-    """对外回显的设置值：加密键做掩码，provider_presets 剔除密钥字段。"""
-    if setting.encrypted:
-        return _mask_value(setting.value)
+    """对外回显的设置值：provider_presets 做结构化掩码（仅剔除密钥），
+    其余加密键整体掩码。"""
     if setting.key == "provider_presets" and setting.value:
         try:
             presets = json.loads(setting.value)
@@ -40,6 +107,8 @@ def _display_value(setting: Setting) -> str | None:
                 return json.dumps(masked, ensure_ascii=False)
         except (json.JSONDecodeError, TypeError):
             pass
+        return _mask_value(setting.value)
+    if setting.encrypted:
         return _mask_value(setting.value)
     return setting.value
 
@@ -87,9 +156,26 @@ def update_setting(
     if not result:
         raise HTTPException(status_code=404, detail=f"Setting '{key}' not found")
 
-    result.value = setting_data.value
-    db.commit()
-    db.refresh(result)
+    if key == SETTING_KEY_PROVIDER_PRESETS:
+        value = _normalize_presets_value(setting_data.value, db)
+        try:
+            save_presets(db, json.loads(value))
+        except (ProviderConfigError, json.JSONDecodeError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        db.commit()
+        db.refresh(result)
+    elif key in _ENCRYPTED_SINGLE_KEYS:
+        if _looks_masked(setting_data.value):
+            pass  # 掩码提交：保留库中已有密文
+        else:
+            result.value = secret_store.encrypt_secret(setting_data.value)
+            result.encrypted = True
+            db.commit()
+            db.refresh(result)
+    else:
+        result.value = setting_data.value
+        db.commit()
+        db.refresh(result)
 
     return SettingResponse(
         id=result.id,
@@ -109,11 +195,14 @@ def create_setting(
     if existing:
         raise HTTPException(status_code=400, detail=f"Setting '{setting_data.key}' already exists")
 
-    is_encrypted = setting_data.key in ("api_key",)
+    is_encrypted = setting_data.key in _ENCRYPTED_SINGLE_KEYS
+    value = setting_data.value
+    if setting_data.key in _ENCRYPTED_SINGLE_KEYS and value and not _looks_masked(value):
+        value = secret_store.encrypt_secret(value)
 
     setting = Setting(
         key=setting_data.key,
-        value=setting_data.value,
+        value=value,
         encrypted=is_encrypted,
     )
     db.add(setting)

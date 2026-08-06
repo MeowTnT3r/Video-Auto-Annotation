@@ -106,6 +106,7 @@ venv.bak/
 secrets/
 .secrets/
 master_password.txt
+data/.secret_key
 
 # Spyder project settings
 .spyderproject

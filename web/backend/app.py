@@ -5,6 +5,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from contextlib import asynccontextmanager
 from pathlib import Path
 import logging
+import os
 
 from .database import init_db, engine, Base
 from .models import Task, VideoAnnotationRecord, Tag, Setting
@@ -17,6 +18,19 @@ from .routes.settings import router as settings_router
 logger = logging.getLogger(__name__)
 
 FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
+
+#: CORS 白名单（工单 03）：本机后端服务端口 + 前端开发服务器端口
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+_env_cors_origins = os.environ.get("VA_CORS_ORIGINS", "")
+CORS_ALLOWED_ORIGINS = (
+    [origin.strip() for origin in _env_cors_origins.split(",") if origin.strip()]
+    or _DEFAULT_CORS_ORIGINS
+)
 
 
 @asynccontextmanager
@@ -38,7 +52,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -109,12 +123,14 @@ def _init_default_data():
         db.close()
 
     # Provider 配置首启种子：仅首次启动时把 .env/存量旧键写成默认 preset，
-    # 此后 Setting 表为配置唯一权威（ADR-0002）
-    from .services.provider_registry import seed_provider_settings
+    # 此后 Setting 表为配置唯一权威（ADR-0002）；
+    # 存量明文密钥在种子/迁移路径上自动加密转换（工单 03）
+    from .services.provider_registry import ensure_secrets_encrypted, seed_provider_settings
 
     seed_db: Session = SessionLocal()
     try:
         seed_provider_settings(seed_db)
+        ensure_secrets_encrypted(seed_db)
     except Exception as e:
         logger.error(f"Error seeding provider settings: {e}")
         seed_db.rollback()

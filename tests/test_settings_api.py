@@ -51,15 +51,17 @@ def _isolate_default_registry():
 
 
 @pytest.fixture
-def isolated_app(monkeypatch):
+def isolated_app(monkeypatch, tmp_path):
     """把后端数据库切换到进程内内存库，返回 (app, session_factory)。
 
     TestClient 由测试自行创建，以便在启动（种子）前布置环境变量。
+    加密密钥文件重定向到临时目录（工单 03），避免污染真实数据目录。
     """
     # 先于任何 .env 加载之前覆盖 MIMO 变量，避免真实 .env 污染种子测试
     monkeypatch.setenv("MIMO_API_KEY", "fixture-key")
     monkeypatch.setenv("MIMO_BASE_URL", "https://fixture.example/v1")
     monkeypatch.setenv("MIMO_MODEL", "fixture/model")
+    monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / ".secret_key"))
 
     engine = create_engine(
         "sqlite://",
@@ -124,7 +126,13 @@ class TestFirstBootSeed:
         with TestClient(app) as client:
             presets_raw = _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
             assert presets_raw is not None, "首启应写入 provider_presets"
-            presets = json.loads(presets_raw)
+            # 密钥以密文持久化（工单 03），解密后断言配置内容
+            assert "boot-key" not in presets_raw
+            db = session_factory()
+            try:
+                presets = pr.get_presets(db)
+            finally:
+                db.close()
             assert len(presets) == 1
             assert presets[0]["name"] == pr.DEFAULT_PRESET_NAME
             assert presets[0]["api_key"] == "boot-key"
@@ -175,9 +183,11 @@ class TestFirstBootSeed:
         with TestClient(app):
             pass
 
-        presets = json.loads(
-            _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
-        )
+        db = session_factory()
+        try:
+            presets = pr.get_presets(db)
+        finally:
+            db.close()
         assert presets[0]["api_key"] == "original-key", ".env 修改不应覆盖 Setting 表"
 
 

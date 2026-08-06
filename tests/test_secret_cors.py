@@ -1,0 +1,412 @@
+"""
+接缝 3 测试：密钥加密与 CORS 白名单（工单 03）。
+
+覆盖本票行为：
+- 设置页写入/首启种子的 Provider 密钥以密文持久化，读取时解密使用
+- 设置页响应中不出现明文密钥
+- 加密密钥自动生成并存放于独立文件；文件缺失时给出明确报错引导重填
+- 存量明文密钥自动加密转换，转换后旧明文不可再被读出
+- CORS 仅对白名单来源生效
+AI 调用一律以假 Provider 替代，测试不触网。
+"""
+import json
+import os
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import web.backend.database as db_module
+from web.backend.models import Setting
+from web.backend.services import provider_registry as pr
+from web.backend.services import secret_store
+from src.video_agent.providers import BaseProvider, default_registry
+
+
+class FakeWebProvider(BaseProvider):
+    """不触网的假 Provider。"""
+
+    name = "fake_web"
+
+    def __init__(self, api_key="", base_url="", model="", timeout=None, capabilities=None):
+        super().__init__(capabilities)
+        self.api_key = api_key
+        self.model = model
+
+    def analyze(self, prompt, image_paths, max_tokens=1024):
+        return {"description": "fake", "tags": [], "segments": [], "confidence": None}
+
+    def test_connection(self):
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _isolate_default_registry():
+    snapshot = dict(default_registry._types)
+    yield
+    default_registry._types = snapshot
+
+
+@pytest.fixture
+def isolated_app(monkeypatch, tmp_path):
+    """内存库 + 临时加密密钥文件，返回 (app, session_factory)。"""
+    monkeypatch.setenv("MIMO_API_KEY", "fixture-key")
+    monkeypatch.setenv("MIMO_BASE_URL", "https://fixture.example/v1")
+    monkeypatch.setenv("MIMO_MODEL", "fixture/model")
+    monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / ".secret_key"))
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    testing_session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    monkeypatch.setattr(db_module, "engine", engine)
+    monkeypatch.setattr(db_module, "SessionLocal", testing_session)
+
+    from web.backend.app import app
+
+    yield app, testing_session
+
+    engine.dispose()
+
+
+def _get_setting_raw(session_factory, key):
+    s = session_factory()
+    try:
+        row = s.query(Setting).filter(Setting.key == key).first()
+        return row.value if row else None
+    finally:
+        s.close()
+
+
+def _write_settings(session_factory, rows):
+    s = session_factory()
+    try:
+        for key, value in rows.items():
+            s.add(Setting(key=key, value=value))
+        s.commit()
+    finally:
+        s.close()
+
+
+def _clear_provider_settings(session_factory):
+    s = session_factory()
+    try:
+        s.query(Setting).filter(
+            Setting.key.in_(
+                [
+                    pr.SETTING_KEY_PROVIDER_PRESETS,
+                    pr.SETTING_KEY_CURRENT_PROVIDER,
+                    pr.SETTING_KEY_FALLBACK_CHAIN,
+                ]
+            )
+        ).delete(synchronize_session=False)
+        s.commit()
+    finally:
+        s.close()
+
+
+def _setup_fake_provider(session_factory, preset):
+    _clear_provider_settings(session_factory)
+    default_registry.register("fake_web", FakeWebProvider)
+    _write_settings(
+        session_factory,
+        {
+            pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps([preset], ensure_ascii=False),
+            pr.SETTING_KEY_CURRENT_PROVIDER: preset["name"],
+        },
+    )
+
+
+class TestEncryptedPersistence:
+    def test_seed_stores_key_encrypted_and_decrypts_on_read(self, isolated_app, monkeypatch):
+        """首启种子写入的 api_key 必须以密文持久化；内部读取时解密还原。"""
+        monkeypatch.setenv("MIMO_API_KEY", "boot-secret-key")
+        app, session_factory = isolated_app
+        with TestClient(app):
+            raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+            assert raw is not None
+            assert "boot-secret-key" not in raw, "库中不得存储明文密钥"
+
+            db = session_factory()
+            try:
+                presets = pr.get_presets(db)
+            finally:
+                db.close()
+            assert presets[0]["api_key"] == "boot-secret-key", "内部读取应解密还原"
+
+    def test_settings_response_never_leaks_plaintext(self, isolated_app, monkeypatch):
+        monkeypatch.setenv("MIMO_API_KEY", "super-secret-value")
+        app, _session = isolated_app
+        with TestClient(app) as client:
+            resp = client.get("/api/settings")
+            assert resp.status_code == 200
+            body = json.dumps(resp.json(), ensure_ascii=False)
+            assert "super-secret-value" not in body
+
+    def test_update_presets_route_encrypts_api_key(self, isolated_app):
+        """设置页写入 provider_presets：明文密钥入库前加密。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _clear_provider_settings(session_factory)
+            _write_settings(session_factory, {pr.SETTING_KEY_PROVIDER_PRESETS: "[]"})
+            presets = [
+                {
+                    "name": "p1",
+                    "type": "openai_compatible",
+                    "api_key": "plain-key-from-form",
+                    "base_url": "https://x.example/v1",
+                    "model": "m",
+                }
+            ]
+            resp = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(presets, ensure_ascii=False)},
+            )
+            assert resp.status_code == 200
+
+            raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+            assert "plain-key-from-form" not in raw
+
+            db = session_factory()
+            try:
+                assert pr.get_presets(db)[0]["api_key"] == "plain-key-from-form"
+            finally:
+                db.close()
+
+    def test_update_presets_keeps_existing_key_when_masked(self, isolated_app):
+        """前端回显的掌码（*** 及“首3位+***+尾3位”形态）不应覆盖已存密钥。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _setup_fake_provider(
+                session_factory,
+                {"name": "p1", "type": "fake_web", "api_key": "kept-secret", "model": "m"},
+            )
+            stored = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+    
+            presets = [
+                {"name": "p1", "type": "fake_web", "api_key": "***", "model": "m2"}
+            ]
+            resp = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(presets, ensure_ascii=False)},
+            )
+            assert resp.status_code == 200
+    
+            db = session_factory()
+            try:
+                assert pr.get_presets(db)[0]["api_key"] == "kept-secret"
+                assert pr.get_presets(db)[0]["model"] == "m2"
+            finally:
+                db.close()
+            assert stored is not None
+    
+    def test_update_presets_keeps_key_when_display_mask_resubmitted(self, isolated_app):
+        """把 GET 回显的“首3位+***+尾3位”掌码原样提交，不得覆盖已存密钥。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _setup_fake_provider(
+                session_factory,
+                {
+                    "name": "p1",
+                    "type": "fake_web",
+                    "api_key": "abcdef-ghijkl-secret",
+                    "model": "m",
+                },
+            )
+            # 读取回显掌码（GET 返回的 provider_presets 是合法 JSON，api_key 已掌码）
+            resp = client.get("/api/settings/provider_presets")
+            assert resp.status_code == 200
+            displayed = json.loads(resp.json()["value"])
+            masked_key = displayed[0]["api_key"]
+            assert "abcdef-ghijkl-secret" not in masked_key
+            assert "***" in masked_key
+    
+            displayed[0]["model"] = "m3"
+            resp = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(displayed, ensure_ascii=False)},
+            )
+            assert resp.status_code == 200
+    
+            db = session_factory()
+            try:
+                assert pr.get_presets(db)[0]["api_key"] == "abcdef-ghijkl-secret"
+                assert pr.get_presets(db)[0]["model"] == "m3"
+            finally:
+                db.close()
+    
+    def test_settings_list_presets_display_is_valid_masked_json(self, isolated_app):
+        """provider_presets 回显为合法 JSON：密钥掌码，其余字段可见。"""
+        app, _session = isolated_app
+        with TestClient(app) as client:
+            resp = client.get("/api/settings")
+            assert resp.status_code == 200
+            presets_setting = next(
+                s
+                for s in resp.json()["settings"]
+                if s["key"] == pr.SETTING_KEY_PROVIDER_PRESETS
+            )
+            displayed = json.loads(presets_setting["value"])
+            assert displayed[0]["api_key"] == "***"
+            assert displayed[0]["name"] == pr.DEFAULT_PRESET_NAME
+
+    def test_legacy_api_key_setting_encrypted_on_write(self, isolated_app):
+        """旧设置键 api_key 的写入同样加密持久化；掌码回显重提交不覆盖。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            resp = client.put("/api/settings/api_key", json={"value": "legacy-plain-key"})
+            assert resp.status_code == 200
+            raw = _get_setting_raw(session_factory, "api_key")
+            assert raw != "legacy-plain-key"
+            assert secret_store.decrypt_secret(raw) == "legacy-plain-key"
+
+            # 把回显掌码（“首3位+***+尾3位”形态）原样提交：不得覆盖已存密钥
+            display = client.get("/api/settings/api_key").json()["value"]
+            assert "legacy-plain-key" not in display and "***" in display
+            resp = client.put("/api/settings/api_key", json={"value": display})
+            assert resp.status_code == 200
+            assert secret_store.decrypt_secret(
+                _get_setting_raw(session_factory, "api_key")
+            ) == "legacy-plain-key"
+
+
+class TestPlaintextMigration:
+    def test_legacy_plaintext_preset_migrated_to_ciphertext(self, isolated_app):
+        """存量明文 preset 在读取路径上自动加密转换，转换后旧明文不可再被读出。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _setup_fake_provider(
+                session_factory,
+                {
+                    "name": "legacy-p",
+                    "type": "fake_web",
+                    "api_key": "legacy-plaintext-key",
+                    "model": "legacy-model",
+                },
+            )
+
+            resp = client.post("/api/settings/provider/test")
+            assert resp.status_code == 200
+            assert resp.json()["success"] is True
+
+            raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+            assert "legacy-plaintext-key" not in raw, "转换后旧明文不可再被读出"
+
+            db = session_factory()
+            try:
+                presets = pr.get_presets(db)
+            finally:
+                db.close()
+            assert presets[0]["api_key"] == "legacy-plaintext-key"
+
+    def test_startup_migrates_legacy_plaintext_rows(self, isolated_app, monkeypatch):
+        """启动迁移路径：存量明文 preset / 旧 api_key 行均被加密转换。"""
+        monkeypatch.setenv("MIMO_API_KEY", "")
+        app, session_factory = isolated_app
+        db_module.init_db()  # 在启动前建表，模拟存量库
+        _write_settings(
+            session_factory,
+            {
+                "api_key": "old-plain-legacy",
+                pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps(
+                    [{"name": "p", "type": "openai_compatible", "api_key": "old-plain-preset"}]
+                ),
+                pr.SETTING_KEY_CURRENT_PROVIDER: "p",
+            },
+        )
+        with TestClient(app):
+            pass  # 触发 lifespan 种子/迁移
+
+        assert "old-plain-legacy" not in (_get_setting_raw(session_factory, "api_key") or "")
+        presets_raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+        assert "old-plain-preset" not in presets_raw
+
+        db = session_factory()
+        try:
+            assert pr.get_presets(db)[0]["api_key"] == "old-plain-preset"
+        finally:
+            db.close()
+
+
+class TestMissingKeyFile:
+    def test_missing_key_file_reports_clear_error(self, isolated_app, monkeypatch, tmp_path):
+        """加密密钥文件丢失：明确报错引导重填密钥，不做静默降级。"""
+        monkeypatch.setenv("MIMO_API_KEY", "seed-secret")
+        app, session_factory = isolated_app
+        with TestClient(app):
+            pass  # 首启种子：api_key 以密文入库
+
+        raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+        assert raw is not None and "seed-secret" not in raw
+
+        # 模拟加密密钥文件丢失
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / "vanished" / ".secret_key"))
+        with TestClient(app) as client:
+            resp = client.post("/api/settings/provider/test")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["success"] is False
+            assert "重新填写" in body["message"] or "重填" in body["message"]
+
+    def test_decrypt_with_tampered_token_reports_clear_error(self, isolated_app):
+        """密文被篡改/密钥不匹配时同样给出明确报错。"""
+        token = secret_store.encrypt_secret("value")
+        with pytest.raises(secret_store.SecretStoreError):
+            secret_store.decrypt_secret(token[:-4] + "AAAA")
+
+
+class TestCorsWhitelist:
+    def test_whitelisted_frontend_dev_origin_allowed(self, isolated_app):
+        app, _session = isolated_app
+        with TestClient(app) as client:
+            resp = client.get("/api/health", headers={"Origin": "http://localhost:3000"})
+            assert resp.status_code == 200
+            assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+    def test_whitelisted_backend_origin_allowed(self, isolated_app):
+        app, _session = isolated_app
+        with TestClient(app) as client:
+            resp = client.get("/api/health", headers={"Origin": "http://127.0.0.1:8000"})
+            assert resp.headers.get("access-control-allow-origin") == "http://127.0.0.1:8000"
+
+    def test_non_whitelisted_origin_rejected(self, isolated_app):
+        app, _session = isolated_app
+        with TestClient(app) as client:
+            resp = client.get("/api/health", headers={"Origin": "http://evil.example"})
+            assert "access-control-allow-origin" not in resp.headers
+
+    def test_preflight_rejected_for_non_whitelisted_origin(self, isolated_app):
+        app, _session = isolated_app
+        with TestClient(app) as client:
+            resp = client.options(
+                "/api/health",
+                headers={
+                    "Origin": "http://evil.example",
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            assert "access-control-allow-origin" not in resp.headers
+
+    def test_preflight_allowed_for_whitelisted_origin(self, isolated_app):
+        app, _session = isolated_app
+        with TestClient(app) as client:
+            resp = client.options(
+                "/api/health",
+                headers={
+                    "Origin": "http://localhost:3000",
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

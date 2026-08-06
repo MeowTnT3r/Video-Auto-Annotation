@@ -21,6 +21,8 @@ from src.video_agent.providers import (
     default_registry,
 )
 
+from . import secret_store
+
 logger = logging.getLogger(__name__)
 
 #: Setting 表三个新增键
@@ -68,7 +70,15 @@ def _set_setting_value(db: Session, key: str, value: str, encrypted: bool = Fals
 
 
 def get_presets(db: Session) -> List[Dict[str, Any]]:
-    """读取模型预置清单；不存在或格式错误时返回空列表。"""
+    """
+    读取模型预置清单；不存在或格式错误时返回空列表。
+
+    api_key 以密文持久化（工单 03）：读取时解密还原供 Provider 实例化使用；
+    存量明文在此路径上自动加密转换，转换后旧明文不再可读。
+
+    Raises:
+        ProviderConfigError: 密钥文件缺失或解密失败（消息引导用户重填密钥）。
+    """
     raw = _get_setting_value(db, SETTING_KEY_PROVIDER_PRESETS)
     if not raw:
         return []
@@ -78,7 +88,76 @@ def get_presets(db: Session) -> List[Dict[str, Any]]:
         raise ProviderConfigError(f"provider_presets setting is not valid JSON: {e}") from e
     if not isinstance(presets, list):
         raise ProviderConfigError("provider_presets setting must be a JSON list")
-    return presets
+    return _decrypt_preset_keys(db, presets)
+
+
+def _decrypt_preset_keys(db: Session, presets: List[Any]) -> List[Dict[str, Any]]:
+    """解密 preset 中的 api_key；存量明文顺手加密回写（迁移路径）。"""
+    migrated = False
+    result: List[Any] = []
+    for preset in presets:
+        if not isinstance(preset, dict):
+            result.append(preset)
+            continue
+        preset = dict(preset)
+        api_key = preset.get("api_key") or ""
+        if api_key:
+            try:
+                if secret_store.looks_like_token(api_key):
+                    preset["api_key"] = secret_store.decrypt_secret(api_key)
+                else:
+                    # 存量明文：加密回写，本次返回明文供使用
+                    preset["api_key"] = api_key
+                    preset["_plaintext_migrated"] = True
+                    migrated = True
+            except secret_store.SecretStoreError as e:
+                raise ProviderConfigError(str(e)) from e
+        result.append(preset)
+    if migrated:
+        for preset in result:
+            if isinstance(preset, dict) and preset.pop("_plaintext_migrated", False):
+                preset["api_key"] = secret_store.encrypt_secret(preset["api_key"])
+        _set_setting_value(
+            db,
+            SETTING_KEY_PROVIDER_PRESETS,
+            json.dumps(result, ensure_ascii=False),
+            encrypted=True,
+        )
+        db.commit()
+        logger.info("Migrated plaintext provider api_key(s) to encrypted storage")
+        # 回写后恢复解密形态返回给调用方
+        for preset in result:
+            if isinstance(preset, dict) and secret_store.looks_like_token(
+                preset.get("api_key") or ""
+            ):
+                try:
+                    preset["api_key"] = secret_store.decrypt_secret(preset["api_key"])
+                except secret_store.SecretStoreError as e:
+                    raise ProviderConfigError(str(e)) from e
+    return result
+
+
+def save_presets(db: Session, presets: List[Dict[str, Any]]) -> None:
+    """持久化 preset 清单：api_key 入库前一律加密（已是密文的保持原样）。"""
+    encrypted_presets: List[Any] = []
+    for preset in presets:
+        if not isinstance(preset, dict):
+            encrypted_presets.append(preset)
+            continue
+        preset = dict(preset)
+        api_key = preset.get("api_key") or ""
+        if api_key and not secret_store.looks_like_token(api_key):
+            try:
+                preset["api_key"] = secret_store.encrypt_secret(api_key)
+            except secret_store.SecretStoreError as e:
+                raise ProviderConfigError(str(e)) from e
+        encrypted_presets.append(preset)
+    _set_setting_value(
+        db,
+        SETTING_KEY_PROVIDER_PRESETS,
+        json.dumps(encrypted_presets, ensure_ascii=False),
+        encrypted=True,
+    )
 
 
 def get_preset_by_name(db: Session, name: str) -> Dict[str, Any]:
@@ -171,9 +250,8 @@ def seed_provider_settings(db: Session) -> bool:
         return False
 
     preset = _build_seed_preset(db)
-    _set_setting_value(
-        db, SETTING_KEY_PROVIDER_PRESETS, json.dumps([preset], ensure_ascii=False)
-    )
+    # 种子写入路径上密钥直接加密存储（工单 03）
+    save_presets(db, [preset])
     _set_setting_value(db, SETTING_KEY_CURRENT_PROVIDER, DEFAULT_PRESET_NAME)
     _set_setting_value(
         db, SETTING_KEY_FALLBACK_CHAIN, json.dumps([DEFAULT_PRESET_NAME], ensure_ascii=False)
@@ -181,3 +259,29 @@ def seed_provider_settings(db: Session) -> bool:
     db.commit()
     logger.info(f"Seeded default provider preset '{DEFAULT_PRESET_NAME}' from env/legacy settings")
     return True
+
+
+def ensure_secrets_encrypted(db: Session) -> None:
+    """
+    启动迁移路径（工单 03）：把存量明文密钥自动加密转换。
+
+    - 旧设置键 api_key 的明文值加密回写
+    - provider_presets 中的明文 api_key 经 get_presets 的迁移路径加密回写
+
+    密钥文件缺失且库中已有密文时不做静默降级：记录明确错误，
+    由具体使用点（连通性测试 / 任务执行）向用户报错并引导重填。
+    """
+    legacy_value = _get_setting_value(db, LEGACY_KEY_API_KEY)
+    if legacy_value and not secret_store.looks_like_token(legacy_value):
+        try:
+            _set_setting_value(
+                db, LEGACY_KEY_API_KEY, secret_store.encrypt_secret(legacy_value), encrypted=True
+            )
+            db.commit()
+            logger.info("Migrated legacy plaintext api_key setting to encrypted storage")
+        except secret_store.SecretStoreError as e:
+            logger.error(f"Failed to migrate legacy api_key: {e}")
+    try:
+        get_presets(db)
+    except ProviderConfigError as e:
+        logger.error(f"Secret migration/decryption issue on startup: {e}")
