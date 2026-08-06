@@ -19,7 +19,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 from src.video_agent.core.video_processor import process_video_file
 from src.video_agent.core.ai_analyzer import analyze_video_with_ai
-from src.video_agent.utils.ai_client import AIClient, AIClientError
+from src.video_agent.providers import BaseProvider, ProviderError
+from src.video_agent.utils.ai_client import AIClientError
+from .provider_registry import create_provider, ProviderConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -231,31 +233,17 @@ class TaskManager:
 
             active_tags = TagManager.get_active_tag_values(db)
 
-            api_key = TaskManager._get_api_key(db)
-            if not api_key:
-                task.status = "failed"
-                db.commit()
-                _notify(progress_callback, {
-                    "task_id": task_id,
-                    "status": "failed",
-                    "message": "API key not configured",
-                })
-                return
-
+            # 配置一律经 ProviderRegistry 从 Setting 表读取（ADR-0002）
             try:
-                ai_client = AIClient(
-                    api_key=api_key,
-                    base_url=TaskManager._get_ai_base_url(db),
-                    model=TaskManager._get_ai_model(db),
-                )
-            except Exception as e:
-                logger.error(f"Failed to initialize AI client: {e}")
+                provider = create_provider(db)
+            except ProviderConfigError as e:
+                logger.error(f"Provider not configured: {e}")
                 task.status = "failed"
                 db.commit()
                 _notify(progress_callback, {
                     "task_id": task_id,
                     "status": "failed",
-                    "message": f"AI client init failed: {e}",
+                    "message": f"Provider 未配置或配置无效: {e}",
                 })
                 return
 
@@ -277,7 +265,7 @@ class TaskManager:
                         TaskManager._process_single_video,
                         record.id,
                         record.file_path,
-                        ai_client,
+                        provider,
                         active_tags,
                         progress_callback,
                     )
@@ -343,7 +331,7 @@ class TaskManager:
     def _process_single_video(
         record_id: int,
         file_path: str,
-        ai_client: Any,
+        provider: BaseProvider,
         active_tags: List[str],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
@@ -361,10 +349,10 @@ class TaskManager:
             try:
                 ai_result = analyze_video_with_ai(
                     video_data,
-                    client=ai_client,
+                    client=provider,
                     predefined_tags=active_tags,
                 )
-            except AIClientError as e:
+            except (AIClientError, ProviderError) as e:
                 error_str = str(e)
                 if "retry" in error_str.lower() or "retries" in error_str.lower():
                     _notify(progress_callback, {
@@ -490,30 +478,6 @@ class TaskManager:
             "failed_videos": task.failed_videos,
             "progress": progress,
         })
-
-    @staticmethod
-    def _get_api_key(db: Session) -> Optional[str]:
-        from ..models import Setting
-        result = db.execute(select(Setting).where(Setting.key == "api_key")).scalar_one_or_none()
-        if result and result.value:
-            return result.value
-        return None
-
-    @staticmethod
-    def _get_ai_base_url(db: Session) -> str:
-        from ..models import Setting
-        result = db.execute(select(Setting).where(Setting.key == "ai_base_url")).scalar_one_or_none()
-        if result and result.value:
-            return result.value
-        return "https://api.xiaomimimo.com/v1"
-
-    @staticmethod
-    def _get_ai_model(db: Session) -> str:
-        from ..models import Setting
-        result = db.execute(select(Setting).where(Setting.key == "ai_model")).scalar_one_or_none()
-        if result and result.value:
-            return result.value
-        return "xiaomi/mimo-v2.5"
 
 
 def _notify(

@@ -108,6 +108,19 @@ def _init_default_data():
     finally:
         db.close()
 
+    # Provider 配置首启种子：仅首次启动时把 .env/存量旧键写成默认 preset，
+    # 此后 Setting 表为配置唯一权威（ADR-0002）
+    from .services.provider_registry import seed_provider_settings
+
+    seed_db: Session = SessionLocal()
+    try:
+        seed_provider_settings(seed_db)
+    except Exception as e:
+        logger.error(f"Error seeding provider settings: {e}")
+        seed_db.rollback()
+    finally:
+        seed_db.close()
+
 
 @app.get("/api/health")
 async def health_check():

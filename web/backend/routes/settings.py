@@ -1,7 +1,9 @@
+import json
 import logging
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
@@ -14,10 +16,32 @@ from ..schemas import (
     SettingListResponse,
     MessageResponse,
 )
+from ..services.provider_registry import ProviderConfigError, create_provider
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
+
+
+def _display_value(setting: Setting) -> str | None:
+    """对外回显的设置值：加密键做掩码，provider_presets 剔除密钥字段。"""
+    if setting.encrypted:
+        return _mask_value(setting.value)
+    if setting.key == "provider_presets" and setting.value:
+        try:
+            presets = json.loads(setting.value)
+            if isinstance(presets, list):
+                masked = [
+                    {k: ("***" if k == "api_key" else v) for k, v in p.items()}
+                    if isinstance(p, dict)
+                    else p
+                    for p in presets
+                ]
+                return json.dumps(masked, ensure_ascii=False)
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return _mask_value(setting.value)
+    return setting.value
 
 
 @router.get("", response_model=SettingListResponse)
@@ -29,7 +53,7 @@ def list_settings(db: Session = Depends(get_db)):
         setting_responses.append(SettingResponse(
             id=s.id,
             key=s.key,
-            value=s.value if not s.encrypted else _mask_value(s.value),
+            value=_display_value(s),
             encrypted=s.encrypted,
             updated_at=s.updated_at,
         ))
@@ -47,7 +71,7 @@ def get_setting(
     return SettingResponse(
         id=result.id,
         key=result.key,
-        value=result.value if not result.encrypted else _mask_value(result.value),
+        value=_display_value(result),
         encrypted=result.encrypted,
         updated_at=result.updated_at,
     )
@@ -70,7 +94,7 @@ def update_setting(
     return SettingResponse(
         id=result.id,
         key=result.key,
-        value=result.value if not result.encrypted else _mask_value(result.value),
+        value=_display_value(result),
         encrypted=result.encrypted,
         updated_at=result.updated_at,
     )
@@ -99,7 +123,7 @@ def create_setting(
     return SettingResponse(
         id=setting.id,
         key=setting.key,
-        value=setting.value if not setting.encrypted else _mask_value(setting.value),
+        value=_display_value(setting),
         encrypted=setting.encrypted,
         updated_at=setting.updated_at,
     )
@@ -119,26 +143,38 @@ def delete_setting(
     return MessageResponse(message=f"Setting '{key}' deleted", success=True)
 
 
-@router.post("/api-key/test", response_model=MessageResponse)
-def test_api_key(db: Session = Depends(get_db)):
-    result = db.execute(select(Setting).where(Setting.key == "api_key")).scalar_one_or_none()
-    if not result or not result.value:
-        return MessageResponse(message="API key not configured", success=False)
+class ProviderTestRequest(BaseModel):
+    provider: Optional[str] = None
+
+
+@router.post("/provider/test", response_model=MessageResponse)
+def test_provider_connection(
+    body: Optional[ProviderTestRequest] = None,
+    db: Session = Depends(get_db),
+):
+    """设置页连通性测试：按 Provider 实例化执行并返回明确结果。"""
+    preset_name = body.provider if body else None
+    try:
+        provider = create_provider(db, preset_name)
+    except ProviderConfigError as e:
+        logger.error(f"Provider instantiation failed: {e}")
+        return MessageResponse(message=f"Provider 配置无效: {e}", success=False)
 
     try:
-        from src.video_agent.utils.ai_client import AIClient
-        base_url_result = db.execute(select(Setting).where(Setting.key == "ai_base_url")).scalar_one_or_none()
-        base_url = base_url_result.value if base_url_result and base_url_result.value else "https://api.xiaomimimo.com/v1"
-        
-        model_result = db.execute(select(Setting).where(Setting.key == "ai_model")).scalar_one_or_none()
-        model = model_result.value if model_result and model_result.value else "xiaomi/mimo-v2.5"
-
-        client = AIClient(api_key=result.value, base_url=base_url, model=model)
-        client.close()
-        return MessageResponse(message="API key is valid", success=True)
+        provider.test_connection()
+        return MessageResponse(
+            message=f"Provider 连通性测试通过（model: {getattr(provider, 'model', 'unknown')}）",
+            success=True,
+        )
     except Exception as e:
-        logger.error(f"API key test failed: {e}")
-        return MessageResponse(message=f"API key test failed: {e}", success=False)
+        logger.error(f"Provider connection test failed: {e}")
+        return MessageResponse(message=f"Provider 连通性测试失败: {e}", success=False)
+
+
+@router.post("/api-key/test", response_model=MessageResponse)
+def test_api_key(db: Session = Depends(get_db)):
+    """兼容旧前端的连通性测试入口，内部改经当前 Provider 执行。"""
+    return test_provider_connection(None, db)
 
 
 def _mask_value(value: str | None) -> str:

@@ -6,7 +6,8 @@ import os
 
 DB_DIR = Path(__file__).parent.parent.parent / "data"
 DB_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = DB_DIR / "video_annotation.db"
+# 支持通过环境变量覆盖数据库路径（测试隔离用）
+DB_PATH = Path(os.environ.get("VA_DB_PATH", str(DB_DIR / "video_annotation.db")))
 
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 

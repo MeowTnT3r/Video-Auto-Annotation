@@ -113,7 +113,7 @@ def encode_image(image_path: str) -> str:
 
 def analyze_with_ai(
     video_data: Dict[str, Any],
-    client: AIClient,
+    client: Any,
     predefined_tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
@@ -121,7 +121,7 @@ def analyze_with_ai(
     
     Args:
         video_data: Video processing data
-        client: AI client instance
+        client: 分析客户端（AIClient 或实现 analyze_video_sync 的 BaseProvider）
         predefined_tags: Optional list of tag values to use in the prompt.
                         If None, falls back to TagEnum.get_all_values().
         
@@ -169,7 +169,7 @@ def analyze_with_ai(
 
 def analyze_video_with_ai(
     video_data: Dict[str, Any],
-    client: Optional[AIClient] = None,
+    client: Optional[Any] = None,
     predefined_tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
@@ -183,7 +183,8 @@ def analyze_video_with_ai(
                     - "abnormality_reason": Optional[str]
                     - "duration_seconds": Optional[float]
                     - "keyframe_paths": List[str]
-        client: An optional client instance. If None, a new one is created.
+        client: 分析客户端（AIClient 或实现 analyze_video_sync 的 BaseProvider）；
+                为 None 时从 .env 配置创建 AIClient（仅 CLI 路径使用）。
         predefined_tags: Optional list of tag values for validation and prompt generation.
                         If None, falls back to TagEnum.get_all_values().
 

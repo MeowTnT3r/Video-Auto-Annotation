@@ -1,0 +1,292 @@
+"""
+接缝 3 测试：FastAPI TestClient（Web 侧最高接缝）。
+
+覆盖本票（02）行为：
+- 首启种子写入（启动时自动把 MIMO 配置写成默认 preset）
+- Setting 表权威：首启之后修改 .env（环境变量）不再覆盖配置
+- 设置页连通性测试路由按 Provider 实例化执行并返回明确结果
+AI 调用一律以假 Provider 替代，测试不触网。
+"""
+import json
+import os
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import web.backend.database as db_module
+from web.backend.models import Setting
+from web.backend.services import provider_registry as pr
+from src.video_agent.providers import BaseProvider, ProviderError, default_registry
+
+
+class FakeWebProvider(BaseProvider):
+    """不触网的假 Provider。"""
+
+    name = "fake_web"
+
+    def __init__(self, api_key="", base_url="", model="", timeout=None, capabilities=None):
+        super().__init__(capabilities)
+        self.api_key = api_key
+        self.model = model
+
+    def analyze(self, prompt, image_paths, max_tokens=1024):
+        return {"description": "fake", "tags": [], "segments": [], "confidence": None}
+
+    def test_connection(self):
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _isolate_default_registry():
+    """备份/恢复全局 default_registry，避免测试间污染。"""
+    snapshot = dict(default_registry._types)
+    yield
+    default_registry._types = snapshot
+
+
+@pytest.fixture
+def isolated_app(monkeypatch):
+    """把后端数据库切换到进程内内存库，返回 (app, session_factory)。
+
+    TestClient 由测试自行创建，以便在启动（种子）前布置环境变量。
+    """
+    # 先于任何 .env 加载之前覆盖 MIMO 变量，避免真实 .env 污染种子测试
+    monkeypatch.setenv("MIMO_API_KEY", "fixture-key")
+    monkeypatch.setenv("MIMO_BASE_URL", "https://fixture.example/v1")
+    monkeypatch.setenv("MIMO_MODEL", "fixture/model")
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    testing_session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    monkeypatch.setattr(db_module, "engine", engine)
+    monkeypatch.setattr(db_module, "SessionLocal", testing_session)
+
+    from web.backend.app import app
+
+    yield app, testing_session
+
+    engine.dispose()
+
+
+def _get_setting(session_factory, key):
+    s = session_factory()
+    try:
+        row = s.query(Setting).filter(Setting.key == key).first()
+        return row.value if row else None
+    finally:
+        s.close()
+
+
+def _write_settings(session_factory, rows):
+    s = session_factory()
+    try:
+        for key, value in rows.items():
+            s.add(Setting(key=key, value=value))
+        s.commit()
+    finally:
+        s.close()
+
+
+def _clear_provider_settings(session_factory):
+    s = session_factory()
+    try:
+        s.query(Setting).filter(
+            Setting.key.in_(
+                [
+                    pr.SETTING_KEY_PROVIDER_PRESETS,
+                    pr.SETTING_KEY_CURRENT_PROVIDER,
+                    pr.SETTING_KEY_FALLBACK_CHAIN,
+                ]
+            )
+        ).delete(synchronize_session=False)
+        s.commit()
+    finally:
+        s.close()
+
+
+class TestFirstBootSeed:
+    def test_seed_writes_provider_keys_on_startup(self, isolated_app, monkeypatch):
+        monkeypatch.setenv("MIMO_API_KEY", "boot-key")
+        monkeypatch.setenv("MIMO_BASE_URL", "https://boot.example/v1")
+        monkeypatch.setenv("MIMO_MODEL", "boot/model")
+
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            presets_raw = _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+            assert presets_raw is not None, "首启应写入 provider_presets"
+            presets = json.loads(presets_raw)
+            assert len(presets) == 1
+            assert presets[0]["name"] == pr.DEFAULT_PRESET_NAME
+            assert presets[0]["api_key"] == "boot-key"
+            assert presets[0]["base_url"] == "https://boot.example/v1"
+            assert presets[0]["model"] == "boot/model"
+            assert presets[0]["capabilities"]["supports_image_base64"] is True
+
+            assert _get_setting(session_factory, pr.SETTING_KEY_CURRENT_PROVIDER) == (
+                pr.DEFAULT_PRESET_NAME
+            )
+            assert json.loads(
+                _get_setting(session_factory, pr.SETTING_KEY_FALLBACK_CHAIN)
+            ) == [pr.DEFAULT_PRESET_NAME]
+
+            # 设置列表路由可见新键
+            resp = client.get("/api/settings")
+            assert resp.status_code == 200
+            keys = {s["key"] for s in resp.json()["settings"]}
+            assert pr.SETTING_KEY_PROVIDER_PRESETS in keys
+            assert pr.SETTING_KEY_CURRENT_PROVIDER in keys
+            assert pr.SETTING_KEY_FALLBACK_CHAIN in keys
+
+    def test_settings_list_masks_preset_api_key(self, isolated_app, monkeypatch):
+        """API 回显不得泄漏 preset 中的明文 api_key。"""
+        monkeypatch.setenv("MIMO_API_KEY", "secret-key-xyz")
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            resp = client.get("/api/settings")
+            assert resp.status_code == 200
+            presets_setting = next(
+                s
+                for s in resp.json()["settings"]
+                if s["key"] == pr.SETTING_KEY_PROVIDER_PRESETS
+            )
+            assert "secret-key-xyz" not in (presets_setting["value"] or "")
+            assert "***" in (presets_setting["value"] or "")
+
+    def test_env_change_after_seed_does_not_override(self, isolated_app, monkeypatch):
+        """Setting 表权威：首启种子后，修改环境变量再次启动不得覆盖配置。"""
+        app, session_factory = isolated_app
+
+        monkeypatch.setenv("MIMO_API_KEY", "original-key")
+        with TestClient(app):
+            pass  # 首启：种子写入 original-key
+
+        # 模拟用户修改 .env 后重启
+        monkeypatch.setenv("MIMO_API_KEY", "changed-key")
+        with TestClient(app):
+            pass
+
+        presets = json.loads(
+            _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+        )
+        assert presets[0]["api_key"] == "original-key", ".env 修改不应覆盖 Setting 表"
+
+
+class TestProviderConnectionRoute:
+    def test_connection_test_success_with_fake_provider(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _clear_provider_settings(session_factory)
+            default_registry.register("fake_web", FakeWebProvider)
+            preset = {
+                "name": "fake-preset",
+                "type": "fake_web",
+                "api_key": "k",
+                "base_url": "http://fake",
+                "model": "fake-model",
+            }
+            _write_settings(
+                session_factory,
+                {
+                    pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps([preset]),
+                    pr.SETTING_KEY_CURRENT_PROVIDER: "fake-preset",
+                },
+            )
+
+            resp = client.post("/api/settings/provider/test")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["success"] is True
+            assert "fake-model" in body["message"]
+
+    def test_connection_test_reports_failure_clearly(self, isolated_app):
+        app, session_factory = isolated_app
+
+        class BrokenProvider(FakeWebProvider):
+            def test_connection(self):
+                raise ProviderError("fake endpoint unreachable")
+
+        with TestClient(app) as client:
+            _clear_provider_settings(session_factory)
+            default_registry.register("broken", BrokenProvider)
+            preset = {"name": "broken-p", "type": "broken", "api_key": "k"}
+            _write_settings(
+                session_factory,
+                {
+                    pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps([preset]),
+                    pr.SETTING_KEY_CURRENT_PROVIDER: "broken-p",
+                },
+            )
+
+            resp = client.post("/api/settings/provider/test")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["success"] is False
+            assert "fake endpoint unreachable" in body["message"]
+
+    def test_connection_test_without_config(self, isolated_app):
+        """未配置任何 Provider 时返回明确失败。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _clear_provider_settings(session_factory)
+
+            resp = client.post("/api/settings/provider/test")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["success"] is False
+            assert "配置无效" in body["message"]
+
+    def test_connection_test_by_explicit_preset_name(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _clear_provider_settings(session_factory)
+            default_registry.register("fake_web", FakeWebProvider)
+            presets = [
+                {"name": "p-a", "type": "fake_web", "api_key": "k", "model": "model-a"},
+                {"name": "p-b", "type": "fake_web", "api_key": "k", "model": "model-b"},
+            ]
+            _write_settings(
+                session_factory,
+                {
+                    pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps(presets),
+                    pr.SETTING_KEY_CURRENT_PROVIDER: "p-a",
+                },
+            )
+
+            resp = client.post("/api/settings/provider/test", json={"provider": "p-b"})
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["success"] is True
+            assert "model-b" in body["message"]
+
+    def test_legacy_api_key_route_delegates_to_provider(self, isolated_app):
+        """旧前端入口 /api-key/test 兼容：内部改经当前 Provider。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _clear_provider_settings(session_factory)
+            default_registry.register("fake_web", FakeWebProvider)
+            preset = {"name": "compat-p", "type": "fake_web", "api_key": "k", "model": "m"}
+            _write_settings(
+                session_factory,
+                {
+                    pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps([preset]),
+                    pr.SETTING_KEY_CURRENT_PROVIDER: "compat-p",
+                },
+            )
+
+            resp = client.post("/api/settings/api-key/test")
+            assert resp.status_code == 200
+            assert resp.json()["success"] is True
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
