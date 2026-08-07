@@ -66,7 +66,7 @@ class TestVideoProcessor:
         keyframes, temp_dir = extract_keyframes(temp_video, num_frames=5)
         
         assert len(keyframes) == 5
-        assert all(os.path.exists(kf) for kf in keyframes)
+        assert all(os.path.exists(kf["path"]) for kf in keyframes)
         
         if temp_dir:
             import shutil

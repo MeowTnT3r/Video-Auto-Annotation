@@ -60,7 +60,8 @@ class OpenAICompatibleProvider(BaseProvider):
         """
         统一分析入口：返回 {description, tags, segments, confidence} 结构。
 
-        分段（segments）解析由后续工单接入，当前实现返回空列表占位。
+        分段（segments）由 AIResponseParser 解析与校验；模型未按分段格式
+        输出时返回空列表，重试/降级策略由管线层（analyze_video_with_ai）承担。
         """
         from ..core.ai_analyzer import AIResponseParser
 
@@ -73,7 +74,7 @@ class OpenAICompatibleProvider(BaseProvider):
         return {
             "description": parsed.get("description", ""),
             "tags": parsed.get("tags", []),
-            "segments": [],
+            "segments": parsed.get("segments", []),
             "confidence": parsed.get("confidence_scores"),
         }
 

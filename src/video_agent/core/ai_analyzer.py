@@ -21,10 +21,48 @@ class AIResponseParser:
     """Parses AI model responses into annotation payloads."""
 
     @staticmethod
+    def validate_segments(raw_segments: Any) -> List[Dict[str, Any]]:
+        """
+        校验并规范化模型输出的分段（Segment）列表。
+
+        合法分段：{"start_seconds": 非负数, "end_seconds": 大于起始秒数,
+        "description": 非空字符串}；非法条目逐条丢弃，不阻断整体解析。
+        """
+        if not isinstance(raw_segments, list):
+            return []
+        valid_segments: List[Dict[str, Any]] = []
+        for seg in raw_segments:
+            if not isinstance(seg, dict):
+                continue
+            start = seg.get("start_seconds")
+            end = seg.get("end_seconds")
+            description = seg.get("description")
+            if isinstance(start, bool) or not isinstance(start, (int, float)):
+                continue
+            if isinstance(end, bool) or not isinstance(end, (int, float)):
+                continue
+            if not isinstance(description, str) or not description.strip():
+                continue
+            if start < 0 or end <= start:
+                continue
+            valid_segments.append({
+                "start_seconds": float(start),
+                "end_seconds": float(end),
+                "description": description.strip(),
+            })
+        return valid_segments
+
+    @staticmethod
     def parse(response: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(response, dict):
             logger.warning(f"Response is not a dict: {type(response)}")
-            return {"description": str(response), "tags": [], "confidence_scores": None}
+            return {
+                "description": str(response),
+                "tags": [],
+                "confidence_scores": None,
+                "segments": [],
+                "segments_parsed": False,
+            }
 
         if response.get("isError"):
             content = response.get("content", [])
@@ -33,13 +71,25 @@ class AIResponseParser:
                 if isinstance(item, dict) and item.get("type") == "text":
                     error_text += item.get("text", "")
             logger.error(f"AI tool error: {error_text}")
-            return {"description": f"AI Error: {error_text}", "tags": [], "confidence_scores": None}
+            return {
+                "description": f"AI Error: {error_text}",
+                "tags": [],
+                "confidence_scores": None,
+                "segments": [],
+                "segments_parsed": True,
+            }
 
         if "error" in response:
             error = response["error"]
             error_msg = error.get("message", "Unknown error") if isinstance(error, dict) else str(error)
             logger.error(f"AI error response: {error_msg}")
-            return {"description": f"AI Error: {error_msg}", "tags": [], "confidence_scores": None}
+            return {
+                "description": f"AI Error: {error_msg}",
+                "tags": [],
+                "confidence_scores": None,
+                "segments": [],
+                "segments_parsed": True,
+            }
 
         if "result" in response and "content" not in response:
             result = response["result"]
@@ -47,7 +97,13 @@ class AIResponseParser:
                 response = result
             else:
                 logger.warning("No 'content' in result")
-                return {"description": str(result) if result else "Empty result", "tags": [], "confidence_scores": None}
+                return {
+                    "description": str(result) if result else "Empty result",
+                    "tags": [],
+                    "confidence_scores": None,
+                    "segments": [],
+                    "segments_parsed": False,
+                }
 
         if "content" not in response:
             logger.warning(f"No 'content' in response. Keys: {list(response.keys())}")
@@ -55,13 +111,21 @@ class AIResponseParser:
                 "description": "No result or content in AI response",
                 "tags": [],
                 "confidence_scores": None,
+                "segments": [],
+                "segments_parsed": False,
             }
 
         content = response["content"]
 
         if not isinstance(content, list):
             logger.warning(f"Content is not a list: {type(content)}")
-            return {"description": str(content), "tags": [], "confidence_scores": None}
+            return {
+                "description": str(content),
+                "tags": [],
+                "confidence_scores": None,
+                "segments": [],
+                "segments_parsed": False,
+            }
 
         text_contents = []
         for item in content:
@@ -76,6 +140,8 @@ class AIResponseParser:
                 "description": "No text content in AI response",
                 "tags": [],
                 "confidence_scores": None,
+                "segments": [],
+                "segments_parsed": False,
             }
 
         combined_text = "\n".join(text_contents)
@@ -83,22 +149,45 @@ class AIResponseParser:
 
         try:
             parsed = json.loads(combined_text)
-            description = parsed.get("description", "")
+            if not isinstance(parsed, dict):
+                # 合法 JSON 但非对象（如裸分段数组）：视为未按分段格式输出，
+                # 回退纯文本路径交由上层重试/降级，不抛异常阻断任务
+                raise json.JSONDecodeError(
+                    "response JSON is not an object", combined_text, 0
+                )
+            raw_description = parsed.get("description")
+            if isinstance(raw_description, str):
+                description = raw_description
+            elif raw_description is None:
+                description = combined_text
+            else:
+                description = str(raw_description)
             tags = parsed.get("tags", [])
             confidence_scores = parsed.get("confidence_scores")
+            segments = AIResponseParser.validate_segments(parsed.get("segments"))
 
             logger.info("Successfully parsed JSON response")
             logger.info(f"Description: {description[:100]}...")
             logger.info(f"Tags: {tags}")
+            logger.info(f"Segments: {len(segments)}")
 
             return {
                 "description": description,
                 "tags": tags if isinstance(tags, list) else [],
                 "confidence_scores": confidence_scores,
+                "segments": segments,
+                # 空分段视为模型未按分段格式输出，交由上层重试/降级
+                "segments_parsed": bool(segments),
             }
         except json.JSONDecodeError:
             logger.info("Response is not JSON, using as plain text")
-            return {"description": combined_text, "tags": [], "confidence_scores": None}
+            return {
+                "description": combined_text,
+                "tags": [],
+                "confidence_scores": None,
+                "segments": [],
+                "segments_parsed": False,
+            }
 
 def encode_image(image_path: str) -> str:
     """
@@ -111,6 +200,21 @@ def encode_image(image_path: str) -> str:
         logger.error(f"Error encoding image {image_path}: {e}")
         raise AIAnalysisError(f"Could not encode image: {image_path}") from e
 
+def build_keyframe_info(video_data: Dict[str, Any]) -> str:
+    """
+    将关键帧元数据（帧序号 + 时间戳）渲染为 Prompt 片段，
+    供模型按帧区间输出分段（Segment）。
+    """
+    keyframes = video_data.get("keyframes") or []
+    if not keyframes:
+        return "N/A"
+    lines = []
+    for i, kf in enumerate(keyframes, start=1):
+        frame_index = kf.get("frame_index", "?")
+        timestamp = kf.get("timestamp_seconds", "?")
+        lines.append(f"{i}. frame_index={frame_index}, timestamp_seconds={timestamp}")
+    return "\n".join(lines)
+
 def analyze_with_ai(
     video_data: Dict[str, Any],
     client: Any,
@@ -120,13 +224,13 @@ def analyze_with_ai(
     Analyze video using AI vision model (MiMo-V2.5).
     
     Args:
-        video_data: Video processing data
+        video_data: Video processing data（含关键帧元数据：帧序号/fps/时间戳）
         client: 分析客户端（AIClient 或实现 analyze_video_sync 的 BaseProvider）
         predefined_tags: Optional list of tag values to use in the prompt.
                         If None, falls back to TagEnum.get_all_values().
         
     Returns:
-        Dictionary with analysis results
+        Dictionary with analysis results（含 segments 与 segments_parsed 标志）
     """
     tag_values = predefined_tags if predefined_tags is not None else TagEnum.get_all_values()
     
@@ -134,7 +238,8 @@ def analyze_with_ai(
         duration_seconds=video_data.get("duration_seconds", "N/A"),
         is_abnormal=str(video_data.get("is_abnormal", False)),
         max_description_words=settings.max_description_words,
-        predefined_tags=", ".join(tag_values)
+        predefined_tags=", ".join(tag_values),
+        keyframe_info=build_keyframe_info(video_data)
     )
 
     image_paths = video_data.get("keyframe_paths", [])
@@ -146,6 +251,8 @@ def analyze_with_ai(
             "description": f"Video processed but no keyframes extracted for {video_data['file_path']}.",
             "tags": [default_tag],
             "confidence_scores": None,
+            "segments": [],
+            "segments_parsed": True,
         }
 
     try:
@@ -157,7 +264,9 @@ def analyze_with_ai(
         return {
             "description": parsed_result["description"],
             "tags": parsed_result["tags"],
-            "confidence_scores": parsed_result.get("confidence_scores")
+            "confidence_scores": parsed_result.get("confidence_scores"),
+            "segments": parsed_result.get("segments", []),
+            "segments_parsed": parsed_result.get("segments_parsed", False)
         }
         
     except AIClientError as e:
@@ -193,6 +302,7 @@ def analyze_video_with_ai(
         - "description": str (max 50 words)
         - "tags": List[str] (from predefined tags)
         - "confidence_scores": Optional[Dict[str, float]]
+        - "segments": List[Dict] (分段列表；降级或旧格式时为空)
         - "raw_api_response": Optional[dict] (The raw response from AI provider)
     """
     tag_values = predefined_tags if predefined_tags is not None else TagEnum.get_all_values()
@@ -208,13 +318,35 @@ def analyze_video_with_ai(
             logger.error(f"Failed to initialize AI client: {e}")
             raise AIAnalysisError("AI client initialization failed.") from e
 
+    # 分段解析失败在重试内计一次失败；重试耗尽后降级为
+    # “整段描述 + segments 为空”，任务仍成功（工单 04）
+    max_attempts = max(1, settings.segment_parse_max_attempts)
+    api_response_payload: Dict[str, Any] = {}
     try:
-        api_response_payload = analyze_with_ai(video_data, client, predefined_tags=tag_values)
+        for attempt in range(1, max_attempts + 1):
+            api_response_payload = analyze_with_ai(video_data, client, predefined_tags=tag_values)
+            if api_response_payload.get("segments_parsed"):
+                break
+            if attempt < max_attempts:
+                logger.warning(
+                    f"Segment format not parsed for {video_data['file_path']} "
+                    f"(attempt {attempt}/{max_attempts}), retrying..."
+                )
     except AIAnalysisError:
         raise
     except Exception as e:
         logger.error(f"Unexpected error during AI analysis for {video_data['file_path']}: {e}")
         raise AIAnalysisError(f"Unexpected AI analysis error: {e}") from e
+
+    if api_response_payload.get("segments_parsed"):
+        segments = api_response_payload.get("segments", [])
+    else:
+        segments = []
+        logger.warning(
+            f"Segment parsing failed after {max_attempts} attempts for "
+            f"{video_data['file_path']}; degrading to whole-video description "
+            f"with empty segments. Task continues as successful."
+        )
 
     validated_tags: List[str] = []
     for tag in api_response_payload.get("tags", []):
@@ -241,6 +373,7 @@ def analyze_video_with_ai(
         "description": api_response_payload.get("description", ""),
         "tags": validated_tags,
         "confidence_scores": api_response_payload.get("confidence_scores"),
+        "segments": segments,
         "raw_api_response": api_response_payload
     }
     

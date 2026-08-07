@@ -1,8 +1,11 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from pathlib import Path
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 DB_DIR = Path(__file__).parent.parent.parent / "data"
 DB_DIR.mkdir(parents=True, exist_ok=True)
@@ -32,3 +35,26 @@ def get_db():
 def init_db():
     from .models import Task, VideoAnnotationRecord, Tag, Setting
     Base.metadata.create_all(bind=engine)
+    _ensure_schema(engine)
+
+
+def _ensure_schema(target_engine):
+    """
+    存量数据库轻量迁移：为旧库补齐新增列，不迁移、不回填数据。
+
+    工单 04：video_annotations 新增 segments JSON 列（ADR-0001 不拆独立表）；
+    旧记录该列为 NULL，读取时按空分段处理。
+    """
+    try:
+        inspector = inspect(target_engine)
+        if "video_annotations" not in inspector.get_table_names():
+            return
+        columns = {c["name"] for c in inspector.get_columns("video_annotations")}
+        if "segments" not in columns:
+            with target_engine.begin() as conn:
+                conn.execute(text(
+                    "ALTER TABLE video_annotations ADD COLUMN segments JSON"
+                ))
+            logger.info("Migrated video_annotations: added 'segments' column")
+    except Exception as e:
+        logger.error(f"Schema migration check failed: {e}")

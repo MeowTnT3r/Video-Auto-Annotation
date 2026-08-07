@@ -40,6 +40,9 @@ class VideoAnnotationRecord(Base):
     is_abnormal: Mapped[bool] = mapped_column(Boolean, default=False)
     abnormality_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confidence_scores: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # 分段（Segment）列表 JSON 列：每项 {start_seconds, end_seconds, description}。
+    # 起步形态，不拆独立表（ADR-0001）；旧记录无此列/值为 NULL 时按空分段处理
+    segments: Mapped[Optional[List]] = mapped_column(JSON, default=list, nullable=True)
     processing_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 

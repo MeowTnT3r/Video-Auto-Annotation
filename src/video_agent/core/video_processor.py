@@ -93,7 +93,7 @@ def extract_keyframes(
     video_path: str, 
     num_frames: int,
     output_dir: Optional[str] = None
-) -> Tuple[List[str], Optional[str]]:
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """
     提取关键帧
     
@@ -103,8 +103,10 @@ def extract_keyframes(
         output_dir: 输出目录（如果为None，使用临时目录）
     
     Returns:
-        (keyframe_paths, temp_dir):
-            - keyframe_paths: 关键帧文件路径列表
+        (keyframes, temp_dir):
+            - keyframes: 关键帧元数据列表，每项为
+              {"path": 缩略图路径, "frame_index": 帧序号,
+               "fps": 视频帧率, "timestamp_seconds": 时间戳（秒）}
             - temp_dir: 临时目录路径（如果使用了临时目录），否则为None
     
     Example:
@@ -120,7 +122,7 @@ def extract_keyframes(
         # 使用指定目录
         keyframes, _ = extract_keyframes(video_path, 10, output_dir="/custom/dir")
     """
-    keyframe_paths: List[str] = []
+    keyframes: List[Dict[str, Any]] = []
     cap = None
     use_temp_dir = output_dir is None
     
@@ -160,12 +162,19 @@ def extract_keyframes(
                 keyframe_filename = f"keyframe_{video_hash}_{i+1:03d}.jpg"
                 keyframe_path = os.path.join(output_dir, keyframe_filename)
                 cv2.imwrite(keyframe_path, frame)
-                keyframe_paths.append(keyframe_path)
+                # 记录帧序号、fps 与时间戳，随帧元数据进入分析环节（工单 04）
+                timestamp_seconds = round(frame_idx / fps, 3) if fps > 0 else 0.0
+                keyframes.append({
+                    "path": keyframe_path,
+                    "frame_index": int(frame_idx),
+                    "fps": fps,
+                    "timestamp_seconds": timestamp_seconds,
+                })
             else:
                 logger.warning(f"Could not read frame at index {frame_idx} from {video_path}")
         
-        logger.info(f"Extracted {len(keyframe_paths)} keyframes to {output_dir}")
-        return keyframe_paths, output_dir if use_temp_dir else None
+        logger.info(f"Extracted {len(keyframes)} keyframes to {output_dir}")
+        return keyframes, output_dir if use_temp_dir else None
         
     except cv2.error as e:
         logger.error(f"OpenCV error during keyframe extraction for {video_path}: {e}")
@@ -190,7 +199,8 @@ def process_video_file(video_path: str) -> Dict[str, Any]:
         - is_abnormal: 是否异常
         - abnormality_reason: 异常原因
         - duration_seconds: 视频时长
-        - keyframe_paths: 关键帧路径列表
+        - keyframes: 关键帧元数据列表（含帧序号、fps、时间戳、缩略图路径）
+        - keyframe_paths: 关键帧路径列表（兼容字段）
         - temp_dir: 临时目录路径（需要调用者清理）
         - video_info: 视频信息
     """
@@ -199,6 +209,7 @@ def process_video_file(video_path: str) -> Dict[str, Any]:
         "is_abnormal": False,
         "abnormality_reason": None,
         "duration_seconds": None,
+        "keyframes": [],
         "keyframe_paths": [],
         "temp_dir": None,
         "video_info": {},
@@ -226,7 +237,8 @@ def process_video_file(video_path: str) -> Dict[str, Any]:
         effective_num_frames = max(1, settings.keyframe_extract_count // 2)
 
     keyframes, temp_dir = extract_keyframes(video_path, effective_num_frames)
-    result["keyframe_paths"] = keyframes
+    result["keyframes"] = keyframes
+    result["keyframe_paths"] = [kf["path"] for kf in keyframes]
     result["temp_dir"] = temp_dir
     result["duration_seconds"] = duration
 

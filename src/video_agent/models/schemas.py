@@ -36,6 +36,16 @@ class VideoAnnotation(BaseModel):
     abnormality_reason: Optional[str] = Field(None, description="Reason why the video is marked as abnormal (e.g., 'Duration < 3s', 'Decoding failed').")
     processing_timestamp: datetime.datetime = Field(default_factory=datetime.datetime.utcnow, description="Timestamp when the annotation was processed.")
     confidence_scores: Optional[Dict[str, float]] = Field(None, description="Optional: Confidence scores for each tag if provided by the AI model.")
+    segments: Optional[List[Dict[str, Any]]] = Field(
+        default_factory=list,
+        description="Time segments of the video: each item is "
+                    "{start_seconds, end_seconds, description}. Empty for legacy records or degraded analyses."
+    )
+
+    @validator('segments', pre=True, always=True)
+    def coerce_segments(cls, v):
+        # 旧记录（无分段字段或字段缺失）按空分段处理，不崩溃
+        return v if v else []
 
     @validator('tags')
     def validate_tags(cls, v, values):

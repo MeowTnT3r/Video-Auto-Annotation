@@ -34,6 +34,8 @@ class Settings(BaseSettings):
         "abnormal_video" # For videos that are too short, corrupted, or unclassifiable
     ]
     max_description_words: int = 50
+    # 分段（Segment）解析失败时的最大尝试次数（含首次；耗尽后降级为整段描述）
+    segment_parse_max_attempts: int = 2
 
     # File Paths
     input_video_directory: str = "data/input"
@@ -127,23 +129,33 @@ settings = Settings()
 # Example of a prompt template that can be used in ai_analyzer.py
 # This can be further refined or made more dynamic if needed
 PROMPT_TEMPLATE = """
-Analyze the provided video frames and metadata to generate a concise description and classify the video.
+Analyze the provided video frames and metadata to generate a concise description, classify the video, and output time segments.
 
 Video Metadata:
 - Duration: {duration_seconds} seconds
 - Is Abnormal: {is_abnormal}
+
+Keyframes (index: frame_index, timestamp in seconds):
+{keyframe_info}
 
 Instructions:
 1. Description: Provide a brief description of the video content in no more than {max_description_words} English words.
 2. Classification: Choose the most appropriate tag(s) from the predefined list: {predefined_tags}.
    - If the video is marked as 'abnormal_video' (e.g., too short, corrupted, or unclassifiable content), please ONLY assign the 'abnormal_video' tag.
    - Otherwise, select up to two most relevant tags.
+3. Segments: Split the video into consecutive time segments based on the keyframe timestamps above.
+   - Each segment describes what happens between its start and end second.
+   - Segments must be consecutive, start at 0.0 and end at the video duration.
+   - Use start_seconds / end_seconds values aligned with the keyframe timestamps.
 
 Predefined Tags: {predefined_tags}
 
 Please respond in a JSON format with the following structure:
 {{
     "description": "Your video description here.",
-    "tags": ["tag1", "tag2"]
+    "tags": ["tag1", "tag2"],
+    "segments": [
+        {{"start_seconds": 0.0, "end_seconds": 5.0, "description": "What happens in this interval."}}
+    ]
 }}
 """

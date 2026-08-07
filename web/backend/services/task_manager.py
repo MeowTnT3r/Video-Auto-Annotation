@@ -186,6 +186,7 @@ class TaskManager:
             record.description = None
             record.tags = []
             record.confidence_scores = None
+            record.segments = []
 
         task.status = "pending"
         task.processed_videos = task.successful_videos
@@ -373,6 +374,7 @@ class TaskManager:
                 "is_abnormal": video_data.get("is_abnormal", False),
                 "abnormality_reason": video_data.get("abnormality_reason"),
                 "confidence_scores": ai_result.get("confidence_scores"),
+                "segments": ai_result.get("segments", []),
             }
 
             temp_dir = video_data.get("temp_dir")
@@ -400,6 +402,7 @@ class TaskManager:
                 is_abnormal=result_data.get("is_abnormal", False),
                 abnormality_reason=result_data.get("abnormality_reason"),
                 confidence_scores=result_data.get("confidence_scores"),
+                segments=result_data.get("segments", []),
                 processing_timestamp=datetime.utcnow(),
             )
         )

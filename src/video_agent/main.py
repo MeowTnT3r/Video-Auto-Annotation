@@ -75,7 +75,8 @@ def process_single_video(video_path: str, ai_client: AIClient) -> VideoAnnotatio
             duration_seconds=video_data.get("duration_seconds"),
             is_abnormal=video_data.get("is_abnormal", False),
             abnormality_reason=video_data.get("abnormality_reason"),
-            confidence_scores=ai_result.get("confidence_scores")
+            confidence_scores=ai_result.get("confidence_scores"),
+            segments=ai_result.get("segments", [])
         )
         
         return annotation
