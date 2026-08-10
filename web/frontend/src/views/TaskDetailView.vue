@@ -75,6 +75,9 @@
               <n-tag v-if="retryingHint" type="warning" size="small">
                 {{ retryingHint }}
               </n-tag>
+              <n-tag v-if="fallbackHint" type="warning" size="small">
+                {{ fallbackHint }}
+              </n-tag>
             </n-space>
           </n-space>
         </n-card>
@@ -183,6 +186,9 @@
             </n-space>
           </n-descriptions-item>
           <n-descriptions-item label="处理时间">{{ formatTime(selectedAnnotation.processing_timestamp) }}</n-descriptions-item>
+          <n-descriptions-item v-if="selectedAnnotation.provider_name" label="产出 Provider">
+            {{ selectedAnnotation.provider_name }}
+          </n-descriptions-item>
           <n-descriptions-item v-if="selectedAnnotation.error_message" label="错误信息">
             <n-text type="error">{{ selectedAnnotation.error_message }}</n-text>
           </n-descriptions-item>
@@ -214,6 +220,7 @@ const showDetailModal = ref(false)
 const selectedAnnotation = ref<VideoAnnotation | null>(null)
 const actionLoading = ref(false)
 const retryingHint = ref('')
+const fallbackHint = ref('')
 let lastRefreshTime = 0
 const REFRESH_THROTTLE_MS = 2000
 
@@ -378,7 +385,11 @@ watch(wsProgress, (data: WsProgressData | null) => {
   if (!data || !task.value) return
 
   if (data.message) {
-    if (data.message.includes('retry') || data.message.includes('重试')) {
+    if (data.event === 'provider_fallback') {
+      // 降级链切换通知（工单 05）：保留提示并弹出一次性警告
+      fallbackHint.value = data.message
+      message.warning(data.message)
+    } else if (data.message.includes('retry') || data.message.includes('重试')) {
       retryingHint.value = data.message
     } else {
       retryingHint.value = ''
@@ -387,6 +398,7 @@ watch(wsProgress, (data: WsProgressData | null) => {
 
   if (data.status === 'completed' || data.status === 'failed' || data.status === 'cancelled' || data.status === 'partial') {
     retryingHint.value = ''
+    fallbackHint.value = ''
     refreshDetail()
     return
   }

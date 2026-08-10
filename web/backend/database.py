@@ -44,6 +44,8 @@ def _ensure_schema(target_engine):
 
     工单 04：video_annotations 新增 segments JSON 列（ADR-0001 不拆独立表）；
     旧记录该列为 NULL，读取时按空分段处理。
+    工单 05：video_annotations 新增 provider_name 列（产出来源标识）；
+    旧记录该列为 NULL，按无来源标识处理。
     """
     try:
         inspector = inspect(target_engine)
@@ -56,5 +58,11 @@ def _ensure_schema(target_engine):
                     "ALTER TABLE video_annotations ADD COLUMN segments JSON"
                 ))
             logger.info("Migrated video_annotations: added 'segments' column")
+        if "provider_name" not in columns:
+            with target_engine.begin() as conn:
+                conn.execute(text(
+                    "ALTER TABLE video_annotations ADD COLUMN provider_name VARCHAR(100)"
+                ))
+            logger.info("Migrated video_annotations: added 'provider_name' column")
     except Exception as e:
         logger.error(f"Schema migration check failed: {e}")

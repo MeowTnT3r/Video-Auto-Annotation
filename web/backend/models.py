@@ -43,6 +43,9 @@ class VideoAnnotationRecord(Base):
     # 分段（Segment）列表 JSON 列：每项 {start_seconds, end_seconds, description}。
     # 起步形态，不拆独立表（ADR-0001）；旧记录无此列/值为 NULL 时按空分段处理
     segments: Mapped[Optional[List]] = mapped_column(JSON, default=list, nullable=True)
+    # 产出来源 Provider 的 preset 名称（工单 05）：仅多 Provider 降级链上写入，
+    # 单 Provider（默认配置）时为 NULL，行为与改造前一致；旧记录按 NULL 处理
+    provider_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     processing_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 

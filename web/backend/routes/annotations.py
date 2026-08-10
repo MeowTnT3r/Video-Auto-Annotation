@@ -97,6 +97,7 @@ def download_task_annotations(
                 "abnormality_reason": a.abnormality_reason,
                 "confidence_scores": a.confidence_scores,
                 "segments": a.segments if a.segments else [],
+                "provider_name": a.provider_name,
                 "processing_timestamp": a.processing_timestamp.isoformat() if a.processing_timestamp else None,
                 "error_message": a.error_message,
             }

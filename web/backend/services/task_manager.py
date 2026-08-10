@@ -18,10 +18,10 @@ import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..", "src")))
 
 from src.video_agent.core.video_processor import process_video_file
-from src.video_agent.core.ai_analyzer import analyze_video_with_ai
-from src.video_agent.providers import BaseProvider, ProviderError
+from src.video_agent.core.fallback_runner import FallbackRunner
+from src.video_agent.providers import ProviderError
 from src.video_agent.utils.ai_client import AIClientError
-from .provider_registry import create_provider, ProviderConfigError
+from .provider_registry import create_fallback_runner, ProviderConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +234,12 @@ class TaskManager:
 
             active_tags = TagManager.get_active_tag_values(db)
 
-            # 配置一律经 ProviderRegistry 从 Setting 表读取（ADR-0002）
+            # 配置一律经 ProviderRegistry 从 Setting 表读取（ADR-0002）；
+            # 降级链由 FallbackRunner 承载，降级事件经现有进度通道通知（工单 05）
             try:
-                provider = create_provider(db)
+                runner = create_fallback_runner(
+                    db, on_fallback=_build_fallback_notifier(progress_callback, task_id)
+                )
             except ProviderConfigError as e:
                 logger.error(f"Provider not configured: {e}")
                 task.status = "failed"
@@ -266,7 +269,7 @@ class TaskManager:
                         TaskManager._process_single_video,
                         record.id,
                         record.file_path,
-                        provider,
+                        runner,
                         active_tags,
                         progress_callback,
                     )
@@ -332,7 +335,7 @@ class TaskManager:
     def _process_single_video(
         record_id: int,
         file_path: str,
-        provider: BaseProvider,
+        runner: FallbackRunner,
         active_tags: List[str],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
@@ -348,9 +351,10 @@ class TaskManager:
             video_data = process_video_file(file_path)
 
             try:
-                ai_result = analyze_video_with_ai(
+                # 主 Provider 重试耗尽后按降级链切换；全链失败时抛
+                # FallbackChainError，聚合各 Provider 失败摘要写入 error_message
+                ai_result = runner.analyze_video(
                     video_data,
-                    client=provider,
                     predefined_tags=active_tags,
                 )
             except (AIClientError, ProviderError) as e:
@@ -375,6 +379,8 @@ class TaskManager:
                 "abnormality_reason": video_data.get("abnormality_reason"),
                 "confidence_scores": ai_result.get("confidence_scores"),
                 "segments": ai_result.get("segments", []),
+                # 多 Provider 降级链上的产出来源标识（单 Provider 时为 None）
+                "provider_name": ai_result.get("provider_name"),
             }
 
             temp_dir = video_data.get("temp_dir")
@@ -403,6 +409,7 @@ class TaskManager:
                 abnormality_reason=result_data.get("abnormality_reason"),
                 confidence_scores=result_data.get("confidence_scores"),
                 segments=result_data.get("segments", []),
+                provider_name=result_data.get("provider_name"),
                 processing_timestamp=datetime.utcnow(),
             )
         )
@@ -492,6 +499,33 @@ def _notify(
             callback(data)
         except Exception as e:
             logger.error(f"Progress callback error: {e}")
+
+
+def _build_fallback_notifier(
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]],
+    task_id: int,
+) -> Callable[[Dict[str, Any]], None]:
+    """
+    构造降级事件通知器（工单 05）：把 FallbackRunner 的降级事件
+    包装为任务进度消息，经现有 WebSocket 通道推送给前端。
+    """
+
+    def notify(event: Dict[str, Any]):
+        from_provider = event.get("from_provider")
+        to_provider = event.get("to_provider")
+        _notify(progress_callback, {
+            "task_id": task_id,
+            "status": "processing",
+            "event": event.get("event"),
+            "from_provider": from_provider,
+            "to_provider": to_provider,
+            "message": (
+                f"Provider '{from_provider}' 重试耗尽，"
+                f"已降级到 '{to_provider}' 继续分析"
+            ),
+        })
+
+    return notify
 
 
 task_manager = TaskManager()

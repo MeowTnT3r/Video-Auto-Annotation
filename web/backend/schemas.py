@@ -44,6 +44,7 @@ class VideoAnnotationResponse(BaseModel):
     abnormality_reason: Optional[str] = None
     confidence_scores: Optional[Dict[str, float]] = None
     segments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    provider_name: Optional[str] = None
     processing_timestamp: Optional[datetime] = None
     error_message: Optional[str] = None
 

@@ -69,6 +69,7 @@ export interface VideoAnnotation {
   is_abnormal: boolean
   abnormality_reason: string | null
   confidence_scores: Record<string, number> | null
+  provider_name?: string | null
   processing_timestamp: string | null
   error_message: string | null
 }
@@ -116,6 +117,9 @@ export interface MessageResponse {
 export interface WsProgressData {
   type: string
   task_id: number
+  event?: string
+  from_provider?: string
+  to_provider?: string
   current_video?: string
   processed_videos?: number
   total_videos?: number

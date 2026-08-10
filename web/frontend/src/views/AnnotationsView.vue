@@ -117,6 +117,9 @@
             </n-space>
           </n-descriptions-item>
           <n-descriptions-item label="处理时间">{{ formatTime(selectedAnnotation.processing_timestamp) }}</n-descriptions-item>
+          <n-descriptions-item v-if="selectedAnnotation.provider_name" label="产出 Provider">
+            {{ selectedAnnotation.provider_name }}
+          </n-descriptions-item>
           <n-descriptions-item v-if="selectedAnnotation.error_message" label="错误信息">
             <n-text type="error">{{ selectedAnnotation.error_message }}</n-text>
           </n-descriptions-item>

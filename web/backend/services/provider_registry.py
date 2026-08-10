@@ -15,6 +15,10 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.video_agent.core.fallback_runner import (
+    FallbackCallback,
+    FallbackRunner,
+)
 from src.video_agent.providers import (
     BaseProvider,
     ProviderError,
@@ -202,6 +206,45 @@ def create_provider(db: Session, preset_name: Optional[str] = None) -> BaseProvi
         return default_registry.create(preset)
     except ProviderError as e:
         raise ProviderConfigError(f"Failed to create provider '{preset_name}': {e}") from e
+
+
+def create_fallback_runner(
+    db: Session,
+    on_fallback: Optional[FallbackCallback] = None,
+) -> FallbackRunner:
+    """
+    按 Setting 表降级链（provider_fallback_chain）顺序实例化 FallbackRunner（工单 05）。
+
+    - 当前 Provider 始终作为主 Provider 位于链首（Story 7：主 Provider
+      重试耗尽后才切换到候选）；已包含在链中的不重复加入
+    - 链中不存在或无法实例化的 preset 跳过并记录告警，不阻断其余 Provider
+    - 链为空或全部不可用时抛出 ProviderConfigError，由调用方以明确失败原因结束任务
+
+    Raises:
+        ProviderConfigError: 未配置任何 Provider 或降级链无可用 Provider。
+    """
+    current = get_current_provider_name(db)
+    chain_names = get_fallback_chain(db)
+    if current and current not in chain_names:
+        chain_names = [current] + chain_names
+    if not chain_names:
+        raise ProviderConfigError(
+            "No current provider configured. Please configure a provider in settings."
+        )
+
+    chain: List[Any] = []
+    for name in dict.fromkeys(chain_names):
+        try:
+            chain.append((name, create_provider(db, name)))
+        except ProviderConfigError as e:
+            logger.warning(f"Skipping fallback provider '{name}': {e}")
+
+    if not chain:
+        raise ProviderConfigError(
+            "Fallback chain has no usable provider. "
+            "Please check provider_presets and provider_fallback_chain in settings."
+        )
+    return FallbackRunner(chain, on_fallback=on_fallback)
 
 
 def _default_capabilities() -> Dict[str, Any]:
