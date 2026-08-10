@@ -94,6 +94,9 @@ class TaskManager:
             )
             db.add(record)
 
+        # autoflush=False 下挂起记录对 SELECT 不可见，先 flush 再计数，
+        # 否则 total_videos 恒为 0，任务进度显示失真（工单 07 冒烟发现）
+        db.flush()
         task.total_videos = len(db.execute(
             select(VideoAnnotationRecord).where(VideoAnnotationRecord.task_id == task.id)
         ).scalars().all())
