@@ -57,8 +57,11 @@ def _normalize_presets_value(value: str, db: Session) -> str:
     规范化设置页提交的 provider_presets JSON：
     掩码或空的 api_key 保留库中已有密钥；明文凭由 save_presets 加密入库。
 
-    存量密钥不可读时（如加密密钥文件缺失）不做静默降级：保留提交值入库，
-    由后续使用点（连通性测试 / 任务执行）报错引导用户重填。
+    提交值为掩码回显但存量密钥不可读时（如加密密钥文件缺失），拒绝写入并
+    明确提示重填完整密钥，避免掩码串被加密入库静默毁掉存量密钥位（工单 09）。
+
+    Raises:
+        ProviderConfigError: 掩码回显提交且无法用存量密钥替换。
     """
     try:
         presets = json.loads(value)
@@ -66,6 +69,7 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         return value
     if not isinstance(presets, list):
         return value
+    existing_error: Optional[str] = None
     try:
         existing = {
             p.get("name"): p.get("api_key", "")
@@ -75,6 +79,7 @@ def _normalize_presets_value(value: str, db: Session) -> str:
     except ProviderConfigError as e:
         logger.warning(f"Cannot read existing presets during normalization: {e}")
         existing = {}
+        existing_error = str(e)
     normalized = []
     for preset in presets:
         if not isinstance(preset, dict):
@@ -82,11 +87,21 @@ def _normalize_presets_value(value: str, db: Session) -> str:
             continue
         preset = dict(preset)
         api_key = preset.get("api_key") or ""
-        if not api_key or _looks_masked(api_key):
+        masked = _looks_masked(api_key)
+        if not api_key or masked:
             kept = existing.get(preset.get("name"))
             if kept:
                 preset["api_key"] = kept
-            # 存量不可读时保留提交值（掩码原样入库），不静默清空
+            elif masked:
+                # 掩码回显提交且无存量密钥可比对替换：拒绝写入（工单 09）
+                name = preset.get("name") or "(未命名)"
+                reason = (
+                    f"（{existing_error}）" if existing_error else "（库中无该 Provider 的存量密钥）"
+                )
+                raise ProviderConfigError(
+                    f"Provider '{name}' 提交的 api_key 为回显掩码值，且无法与存量密钥比对确认{reason}。"
+                    "请重新填写完整密钥。"
+                )
         normalized.append(preset)
     return json.dumps(normalized, ensure_ascii=False)
 
@@ -157,8 +172,8 @@ def update_setting(
         raise HTTPException(status_code=404, detail=f"Setting '{key}' not found")
 
     if key == SETTING_KEY_PROVIDER_PRESETS:
-        value = _normalize_presets_value(setting_data.value, db)
         try:
+            value = _normalize_presets_value(setting_data.value, db)
             save_presets(db, json.loads(value))
         except (ProviderConfigError, json.JSONDecodeError) as e:
             raise HTTPException(status_code=400, detail=str(e))

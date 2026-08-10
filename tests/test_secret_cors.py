@@ -363,6 +363,104 @@ class TestMissingKeyFile:
             secret_store.decrypt_secret(token[:-4] + "AAAA")
 
 
+class TestMaskedResubmitWhenExistingUnreadable:
+    """工单 09：存量密钥不可读时，掩码回显值不得被加密入库。"""
+
+    def test_masked_resubmit_with_missing_key_file_rejected(self, isolated_app, monkeypatch, tmp_path):
+        """密钥文件缺失 + 提交掩码串：拒绝写入并提示重填；存量密钥位不被覆盖。"""
+        monkeypatch.setenv("MIMO_API_KEY", "real-secret-key")
+        key_file = tmp_path / ".secret_key"
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(key_file))
+        app, session_factory = isolated_app
+        with TestClient(app):
+            pass  # 首启种子：api_key 以密文入库
+        stored_before = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+        assert stored_before is not None and "real-secret-key" not in stored_before
+
+        # 模拟加密密钥文件丢失后，把回显掩码原样提交
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / "vanished" / ".secret_key"))
+        presets = [
+            {
+                "name": pr.DEFAULT_PRESET_NAME,
+                "type": "openai_compatible",
+                "api_key": "***",
+                "model": "m",
+            }
+        ]
+        with TestClient(app) as client:
+            resp = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(presets, ensure_ascii=False)},
+            )
+            assert resp.status_code == 400
+            detail = resp.json()["detail"]
+            assert "重新填写" in detail or "重填" in detail
+
+        # 库中存量密钥位不被覆盖：presets 值保持原样
+        assert _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) == stored_before
+
+    def test_display_mask_form_also_rejected_when_existing_unreadable(
+        self, isolated_app, monkeypatch, tmp_path
+    ):
+        """“首3位+***+尾3位”形态的回显掩码同样拒绝写入。"""
+        monkeypatch.setenv("MIMO_API_KEY", "real-secret-key")
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / ".secret_key"))
+        app, session_factory = isolated_app
+        with TestClient(app):
+            pass
+        stored_before = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / "vanished" / ".secret_key"))
+        presets = [
+            {
+                "name": pr.DEFAULT_PRESET_NAME,
+                "type": "openai_compatible",
+                "api_key": "rea*******key",
+                "model": "m",
+            }
+        ]
+        with TestClient(app) as client:
+            resp = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(presets, ensure_ascii=False)},
+            )
+            assert resp.status_code == 400
+
+        assert _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) == stored_before
+
+    def test_full_new_key_still_saves_when_key_file_missing(self, isolated_app, monkeypatch, tmp_path):
+        """密钥文件缺失时提交完整新密钥：正常加密入库（不回退正常路径）。"""
+        monkeypatch.setenv("MIMO_API_KEY", "real-secret-key")
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / ".secret_key"))
+        app, session_factory = isolated_app
+        with TestClient(app):
+            pass
+
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / "vanished" / ".secret_key"))
+        presets = [
+            {
+                "name": pr.DEFAULT_PRESET_NAME,
+                "type": "openai_compatible",
+                "api_key": "brand-new-complete-key",
+                "model": "m",
+            }
+        ]
+        with TestClient(app) as client:
+            resp = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(presets, ensure_ascii=False)},
+            )
+            assert resp.status_code == 200
+
+        raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+        assert raw is not None and "brand-new-complete-key" not in raw
+        db = session_factory()
+        try:
+            assert pr.get_presets(db)[0]["api_key"] == "brand-new-complete-key"
+        finally:
+            db.close()
+
+
 class TestCorsWhitelist:
     def test_whitelisted_frontend_dev_origin_allowed(self, isolated_app):
         app, _session = isolated_app
