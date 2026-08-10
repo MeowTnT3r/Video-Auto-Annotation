@@ -40,3 +40,10 @@ websockets>=11.0
 # AI Model Client (OpenAI Compatible API)
 # ========================================
 openai>=1.0.0
+
+# Knowledge Base (P1: local embedding + vector index)
+# ====================================================
+# 本地嵌入推理（默认 bge-small-zh-v1.5，可经 Setting 表切换）
+sentence-transformers==5.7.0
+# sqlite-vec 向量索引扩展（vec0 虚拟表，建在业务库内）
+sqlite-vec==0.1.9

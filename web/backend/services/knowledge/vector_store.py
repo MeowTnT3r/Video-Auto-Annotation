@@ -1,0 +1,222 @@
+"""
+知识库向量存储抽象与 sqlite-vec 实现（P1 工单 01）。
+
+- VectorRecord/VectorHit：携带标注记录标识、粒度（视频级/分段级）与分段序号
+- BaseVectorStore：双粒度向量的写入/top-k 查询/删除/清空抽象，为日后
+  迁移 Qdrant 预留扩展位；清空入口服务全量重建路径
+- SqliteVecVectorStore：首期唯一实现，vec0 虚拟表建在业务库同文件内，
+  与标注记录同事务域（ADR-0001），元数据过滤沿用业务表
+"""
+import logging
+import re
+import sqlite3
+from abc import ABC, abstractmethod
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple, Union, cast
+
+logger = logging.getLogger(__name__)
+
+#: 向量粒度：视频级摘要向量 / 分段级向量
+GRANULARITY_VIDEO = "video"
+GRANULARITY_SEGMENT = "segment"
+
+#: 向量虚拟表名（业务库内的旁路索引）
+_VECTOR_TABLE = "vec_annotation_vectors"
+
+#: vec0 辅助列不允许 NULL：视频级向量的 segment_index 以哨兵值存储，
+#: 读出时还原为 None（对外契约不变）
+_NO_SEGMENT_INDEX = -1
+
+
+class VectorStoreError(Exception):
+    """向量存储操作失败。"""
+
+
+@dataclass(frozen=True)
+class VectorRecord:
+    """一条待写入的向量记录。
+
+    segment_index：分段序号；视频级向量为 None。
+    """
+
+    annotation_id: int
+    granularity: str
+    segment_index: Optional[int]
+    vector: List[float]
+
+
+@dataclass(frozen=True)
+class VectorHit:
+    """一次 top-k 查询命中。distance 为 L2 距离（越小越相似）。"""
+
+    annotation_id: int
+    granularity: str
+    segment_index: Optional[int]
+    distance: float
+
+
+class BaseVectorStore(ABC):
+    """向量存储抽象：双粒度向量的写入/查询/删除/清空。"""
+
+    @abstractmethod
+    def add(self, records: Sequence[VectorRecord]) -> None:
+        """批量写入向量记录。"""
+
+    @abstractmethod
+    def query(self, vector: Sequence[float], k: int) -> List[VectorHit]:
+        """top-k 近邻查询，按距离升序返回。"""
+
+    @abstractmethod
+    def delete_annotation(self, annotation_id: int) -> int:
+        """删除某标注记录的全部向量（两种粒度），返回删除条数。"""
+
+    @abstractmethod
+    def clear(self) -> None:
+        """清空全部向量（全量重建路径的地基）。"""
+
+
+class SqliteVecVectorStore(BaseVectorStore):
+    """sqlite-vec（vec0 虚拟表）实现，建在业务库同文件内。"""
+
+    def __init__(self, db_path: Union[str, Path], dimension: int):
+        self._db_path = str(db_path)
+        self._dimension = int(dimension)
+        if self._dimension <= 0:
+            raise VectorStoreError(f"向量维度必须为正整数: {dimension}")
+        self._ensure_table()
+
+    # -- 连接与建表 -------------------------------------------------
+
+    def _connect(self) -> sqlite3.Connection:
+        import sqlite_vec
+
+        conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        return conn
+
+    def _ensure_table(self) -> None:
+        """建 vec0 虚拟表；已存在时校验维度，不一致需走全量重建。"""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (_VECTOR_TABLE,),
+            ).fetchone()
+            if row is not None:
+                match = re.search(r"float\[(\d+)\]", row[0] or "")
+                if match and int(match.group(1)) != self._dimension:
+                    raise VectorStoreError(
+                        f"向量表维度为 {match.group(1)}，与嵌入模型维度 "
+                        f"{self._dimension} 不一致；切换模型维度后需清空向量表"
+                        "并走全量重建路径（重新入库）"
+                    )
+                return
+            conn.execute(
+                f"CREATE VIRTUAL TABLE {_VECTOR_TABLE} USING vec0("
+                f"embedding float[{self._dimension}], "
+                "annotation_id integer, granularity text, segment_index integer)"
+            )
+            conn.commit()
+            logger.info(
+                f"Created vector table '{_VECTOR_TABLE}' (dimension={self._dimension})"
+            )
+
+    # -- 序列化与校验 -----------------------------------------------
+
+    @staticmethod
+    def _serialize(vector: Sequence[float]) -> bytes:
+        import sqlite_vec
+
+        return cast(bytes, sqlite_vec.serialize_float32(list(vector)))
+
+    def _validate_vector(self, vector: Sequence[float]) -> None:
+        if len(vector) != self._dimension:
+            raise VectorStoreError(
+                f"向量维度 {len(vector)} 与向量表维度 {self._dimension} 不一致"
+            )
+
+    # -- BaseVectorStore 实现 ---------------------------------------
+
+    def add(self, records: Sequence[VectorRecord]) -> None:
+        if not records:
+            return
+        rows: List[Tuple[bytes, int, str, Optional[int]]] = []
+        for record in records:
+            self._validate_vector(record.vector)
+            rows.append(
+                (
+                    self._serialize(record.vector),
+                    record.annotation_id,
+                    record.granularity,
+                    _NO_SEGMENT_INDEX if record.segment_index is None else record.segment_index,
+                )
+            )
+        try:
+            with closing(self._connect()) as conn:
+                conn.executemany(
+                    f"INSERT INTO {_VECTOR_TABLE}"
+                    "(embedding, annotation_id, granularity, segment_index) "
+                    "VALUES (?, ?, ?, ?)",
+                    rows,
+                )
+                conn.commit()
+        except VectorStoreError:
+            raise
+        except sqlite3.Error as e:
+            raise VectorStoreError(f"向量写入失败: {e}") from e
+
+    def query(self, vector: Sequence[float], k: int) -> List[VectorHit]:
+        if k <= 0:
+            return []
+        self._validate_vector(vector)
+        try:
+            with closing(self._connect()) as conn:
+                cursor = conn.execute(
+                    f"SELECT annotation_id, granularity, segment_index, distance "
+                    f"FROM {_VECTOR_TABLE} WHERE embedding MATCH ? AND k = ? "
+                    "ORDER BY distance",
+                    (self._serialize(vector), k),
+                )
+                rows = cursor.fetchall()
+        except sqlite3.Error as e:
+            raise VectorStoreError(f"向量查询失败: {e}") from e
+        return [
+            VectorHit(
+                annotation_id=row[0],
+                granularity=row[1],
+                segment_index=None if row[2] == _NO_SEGMENT_INDEX else row[2],
+                distance=float(row[3]),
+            )
+            for row in rows
+        ]
+
+    def delete_annotation(self, annotation_id: int) -> int:
+        try:
+            with closing(self._connect()) as conn:
+                cursor = conn.execute(
+                    f"SELECT rowid FROM {_VECTOR_TABLE} WHERE annotation_id = ?",
+                    (annotation_id,),
+                )
+                rowids = [(row[0],) for row in cursor.fetchall()]
+                if not rowids:
+                    return 0
+                conn.executemany(
+                    f"DELETE FROM {_VECTOR_TABLE} WHERE rowid = ?", rowids
+                )
+                conn.commit()
+                return len(rowids)
+        except sqlite3.Error as e:
+            raise VectorStoreError(f"向量删除失败: {e}") from e
+
+    def clear(self) -> None:
+        """删表后按原维度重建（避免 vec0 全量 DELETE 的兼容性差异）。"""
+        try:
+            with closing(self._connect()) as conn:
+                conn.execute(f"DROP TABLE IF EXISTS {_VECTOR_TABLE}")
+                conn.commit()
+        except sqlite3.Error as e:
+            raise VectorStoreError(f"清空向量表失败: {e}") from e
+        self._ensure_table()

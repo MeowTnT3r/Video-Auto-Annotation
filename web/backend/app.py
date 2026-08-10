@@ -110,6 +110,8 @@ def _init_default_data():
                 {"key": "max_workers", "value": "5", "encrypted": False},
                 {"key": "ai_base_url", "value": "https://api.xiaomimimo.com/v1", "encrypted": False},
                 {"key": "ai_model", "value": "xiaomi/mimo-v2.5", "encrypted": False},
+                # P1 知识库：本地嵌入模型名（缺失时嵌入器回退同一默认值）
+                {"key": "embedding_model", "value": "bge-small-zh-v1.5", "encrypted": False},
             ]
             for setting_data in default_settings:
                 setting = Setting(**setting_data)
