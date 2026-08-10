@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # 分段（Segment）解析失败时的最大尝试次数（含首次；耗尽后降级为整段描述）
     segment_parse_max_attempts: int = 2
 
+    # 传输策略（工单 06）：base64 压缩参数
+    # 关键帧长边像素上限 / JPEG 质量（1-100）/ 每秒帧预算间隔（按时长动态帧数）
+    transport_max_side_pixels: int = 1024
+    transport_jpeg_quality: int = 80
+    transport_seconds_per_frame: float = 2.0
+
     # File Paths
     input_video_directory: str = "data/input"
     output_json_directory: str = "data/output"

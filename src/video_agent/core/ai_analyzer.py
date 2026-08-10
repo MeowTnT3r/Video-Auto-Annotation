@@ -2,13 +2,16 @@ import os
 import logging
 import base64
 import json
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
 
 # Assuming config.py and schemas.py are in the parent directory structure
 from ..core.config import settings, PROMPT_TEMPLATE
 from ..models.schemas import TagEnum, APIResponsePayload, VideoAnnotation
+from ..providers.base import ProviderCapabilities
+from ..providers.openai_compat import OPENAI_COMPATIBLE_CAPABILITIES
 from ..utils.ai_client import AIClient, AIClientError
+from .transport import TransportResult, select_transport_strategy
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -276,6 +279,44 @@ def analyze_with_ai(
         logger.error(f"AI analysis failed: {e}")
         raise AIAnalysisError(f"AI analysis failed: {e}") from e
 
+def prepare_transport_payload(
+    video_data: Dict[str, Any],
+    client: Any,
+) -> Tuple[Dict[str, Any], TransportResult]:
+    """
+    按 Provider capabilities 选择传输策略并在送入模型前准备关键帧载荷（工单 06）。
+
+    返回 (传输后的 video_data 视图, TransportResult)：
+    - 视图中的 keyframes / keyframe_paths 替换为压缩与抽帧后的产物，
+      Prompt 的关键帧信息与实发帧保持一致
+    - 客户端未声明 capabilities（如旧 AIClient）时按 OpenAI 兼容默认能力处理
+    - 调用方使用完毕后应调用 TransportResult.cleanup() 清理压缩临时文件
+    """
+    capabilities = getattr(client, "capabilities", None)
+    if not isinstance(capabilities, ProviderCapabilities):
+        capabilities = OPENAI_COMPATIBLE_CAPABILITIES
+
+    strategy = select_transport_strategy(
+        capabilities,
+        max_side_pixels=settings.transport_max_side_pixels,
+        jpeg_quality=settings.transport_jpeg_quality,
+        seconds_per_frame=settings.transport_seconds_per_frame,
+    )
+    prepared = strategy.prepare(
+        video_data.get("keyframes") or [],
+        float(video_data.get("duration_seconds") or 0.0),
+        capabilities,
+    )
+
+    transport_view = dict(video_data)
+    transport_view["keyframes"] = prepared.keyframes
+    transport_view["keyframe_paths"] = prepared.image_paths
+    logger.info(
+        f"Transport strategy '{strategy.name}' prepared "
+        f"{len(prepared.image_paths)} frame(s) for {video_data.get('file_path')}"
+    )
+    return transport_view, prepared
+
 def analyze_video_with_ai(
     video_data: Dict[str, Any],
     client: Optional[Any] = None,
@@ -322,9 +363,11 @@ def analyze_video_with_ai(
     # “整段描述 + segments 为空”，任务仍成功（工单 04）
     max_attempts = max(1, settings.segment_parse_max_attempts)
     api_response_payload: Dict[str, Any] = {}
+    # 关键帧按传输策略压缩一次，重试期间复用同一份载荷（工单 06）
+    transport_view, prepared = prepare_transport_payload(video_data, client)
     try:
         for attempt in range(1, max_attempts + 1):
-            api_response_payload = analyze_with_ai(video_data, client, predefined_tags=tag_values)
+            api_response_payload = analyze_with_ai(transport_view, client, predefined_tags=tag_values)
             if api_response_payload.get("segments_parsed"):
                 break
             if attempt < max_attempts:
@@ -337,6 +380,8 @@ def analyze_video_with_ai(
     except Exception as e:
         logger.error(f"Unexpected error during AI analysis for {video_data['file_path']}: {e}")
         raise AIAnalysisError(f"Unexpected AI analysis error: {e}") from e
+    finally:
+        prepared.cleanup()
 
     if api_response_payload.get("segments_parsed"):
         segments = api_response_payload.get("segments", [])
