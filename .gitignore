@@ -150,3 +150,6 @@ web/frontend/node_modules/
 web/frontend/dist/
 web/data/uploads/
 *.db
+
+# Agent scratch 冒烟产物（可用 .scratch/p0-foundation/make_smoke_video.py 重新生成）
+.scratch/**/smoke_input/
