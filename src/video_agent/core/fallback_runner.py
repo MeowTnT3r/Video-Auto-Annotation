@@ -3,6 +3,8 @@ FallbackRunner：降级链（Fallback Chain）执行器（工单 05）。
 
 包装工单 04 完成后的分析调用路径（analyze_video_with_ai）：
 - 主 Provider 重试耗尽（分析抛出异常）后，按降级链顺序切换到候选 Provider 继续执行
+- 分析环节的任何异常都视为该 Provider 失败并触发切换：已知异常按关键词归类，
+  非预期异常归为通用失败（工单 10），不得跳过整条降级链直接冒泡
 - 每次降级通过 on_fallback 回调发出降级事件，由任务进度通道（WebSocket）通知前端
 - 全链失败时抛出 FallbackChainError，聚合各 Provider 的失败摘要（区分凭据/网络问题）
 - 降级链只含一个 Provider 时行为与改造前完全一致：结果与异常原样透传
@@ -159,19 +161,24 @@ class FallbackRunner:
             except (AIAnalysisError, ProviderError, AIClientError) as e:
                 category = classify_provider_error(e)
                 summary = str(e)
-                failures.append(ProviderFailure(name, category, summary))
-                logger.warning(f"Provider '{name}' failed ({category}): {summary}")
-                if index + 1 < len(self._chain):
-                    next_name = self._chain[index + 1][0]
-                    logger.info(
-                        f"Falling back from provider '{name}' to '{next_name}'"
-                    )
-                    self._emit_fallback(name, next_name, summary)
-                continue
+            except Exception as e:
+                # 非预期异常（如响应解析路径的意外运行时错误）：归为通用失败，
+                # 继续切换下一个候选而非直接冒泡（工单 10）
+                category = ERROR_CATEGORY_UNKNOWN
+                summary = f"{type(e).__name__}: {e}"
+            else:
+                result = dict(result)
+                result["provider_name"] = name
+                return result
 
-            result = dict(result)
-            result["provider_name"] = name
-            return result
+            failures.append(ProviderFailure(name, category, summary))
+            logger.warning(f"Provider '{name}' failed ({category}): {summary}")
+            if index + 1 < len(self._chain):
+                next_name = self._chain[index + 1][0]
+                logger.info(
+                    f"Falling back from provider '{name}' to '{next_name}'"
+                )
+                self._emit_fallback(name, next_name, summary)
 
         raise FallbackChainError(failures)
 

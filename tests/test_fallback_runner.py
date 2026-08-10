@@ -254,6 +254,76 @@ class TestAllChainFailed:
         assert len(events) == 1
 
 
+class TestUnexpectedExceptionScope:
+    """工单 10：非预期异常不得跳过降级链，归为通用失败继续切换。"""
+
+    def test_unexpected_exception_switches_to_next_provider(self):
+        a, b = FakeProvider(), FakeProvider()
+        fn = _make_fn({a: RuntimeError("parse blew up"), b: {"description": "ok"}})
+        runner = fr.FallbackRunner([("a", a), ("b", b)], analyze_fn=fn)
+
+        result = runner.analyze_video(VIDEO_DATA)
+
+        assert fn.calls == [a, b]
+        assert result["provider_name"] == "b"
+
+    def test_unexpected_exception_aggregated_in_chain_error(self):
+        """全链失败时非预期异常计入失败摘要（Provider 名 + 异常信息）。"""
+        a, b = FakeProvider(), FakeProvider()
+        fn = _make_fn({a: RuntimeError("parse blew up"), b: ValueError("bad payload")})
+        runner = fr.FallbackRunner([("a", a), ("b", b)], analyze_fn=fn)
+
+        with pytest.raises(fr.FallbackChainError) as exc_info:
+            runner.analyze_video(VIDEO_DATA)
+
+        failures = exc_info.value.failures
+        assert [f.provider_name for f in failures] == ["a", "b"]
+        assert failures[0].category == fr.ERROR_CATEGORY_UNKNOWN
+        assert failures[1].category == fr.ERROR_CATEGORY_UNKNOWN
+        assert "parse blew up" in failures[0].summary
+        assert "bad payload" in str(exc_info.value)
+
+    def test_unexpected_exception_emits_fallback_event(self):
+        a, b = FakeProvider(), FakeProvider()
+        fn = _make_fn({a: RuntimeError("a exploded"), b: {"description": "ok"}})
+        events = []
+        runner = fr.FallbackRunner(
+            [("a", a), ("b", b)], on_fallback=events.append, analyze_fn=fn
+        )
+
+        runner.analyze_video(VIDEO_DATA)
+
+        assert len(events) == 1
+        assert events[0]["from_provider"] == "a"
+        assert events[0]["to_provider"] == "b"
+        assert "a exploded" in events[0]["reason"]
+
+    def test_known_error_classification_unchanged_with_unexpected_mixed_in(self):
+        """已知异常分类语义不被泛化：与意外异常混排时仍按原规则归类。"""
+        a, b = FakeProvider(), FakeProvider()
+        fn = _make_fn({
+            a: AIAnalysisError("Error code: 401 - Incorrect API key provided"),
+            b: RuntimeError("parse blew up"),
+        })
+        runner = fr.FallbackRunner([("a", a), ("b", b)], analyze_fn=fn)
+
+        with pytest.raises(fr.FallbackChainError) as exc_info:
+            runner.analyze_video(VIDEO_DATA)
+
+        failures = exc_info.value.failures
+        assert failures[0].category == "credential"
+        assert failures[1].category == fr.ERROR_CATEGORY_UNKNOWN
+
+    def test_single_provider_unexpected_exception_still_passes_through(self):
+        """单 Provider 退化路径不变：意外异常原样冒泡，不包装为链错误。"""
+        provider = FakeProvider()
+        fn = _make_fn({provider: RuntimeError("boom")})
+        runner = fr.FallbackRunner([("only", provider)], analyze_fn=fn)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            runner.analyze_video(VIDEO_DATA)
+
+
 class TestDefaultAnalyzeFn:
     def test_wraps_ticket04_pipeline_path(self):
         """默认分析函数包装工单 04 后的分析调用路径 analyze_video_with_ai。"""
