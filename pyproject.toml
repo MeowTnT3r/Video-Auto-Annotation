@@ -99,11 +99,14 @@ show_error_context = true
 show_column_numbers = true
 ignore_missing_imports = true
 
-# 重型第三方库（sentence-transformers/numpy 存根含 3.12+ 语法，
-# 与 python_version=3.10 配置不兼容）：不跟随分析其内部实现
+# 重型第三方库存根与 python_version=3.10 配置不兼容：
+# numpy 存根含 3.12+ type 语句，sentence-transformers 存根同现；
+# sqlite_vec 一并 skip 保持知识库依赖一致策略。不跟随分析其内部实现
 [[tool.mypy.overrides]]
-module = ["sentence_transformers.*", "sqlite_vec.*"]
+module = ["sentence_transformers.*", "sqlite_vec.*", "numpy", "numpy.*"]
 follow_imports = "skip"
+# numpy 以 .pyi 存根发布：skip 默认不作用于存根文件，需显式开启
+follow_imports_for_stubs = true
 
 [tool.coverage.run]
 source = ["src"]

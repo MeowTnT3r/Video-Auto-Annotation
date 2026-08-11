@@ -5,7 +5,7 @@ import base64
 import json
 import logging
 import time
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, cast
 from pathlib import Path
 
 from openai import OpenAI, APIError, APIConnectionError, APITimeoutError
@@ -176,7 +176,7 @@ class AIClient:
         Returns:
             API 响应结果
         """
-        last_error = None
+        last_error: Optional[Exception] = None
 
         for attempt in range(1, self.MAX_RETRIES + 1):
             try:
@@ -184,13 +184,13 @@ class AIClient:
 
                 response = self.client.chat.completions.create(
                     model=self.model,
-                    messages=messages,
+                    messages=cast(Any, messages),
                     max_tokens=max_tokens,
                 )
 
                 # 提取响应内容
                 if response.choices and len(response.choices) > 0:
-                    result_text = response.choices[0].message.content
+                    result_text = response.choices[0].message.content or ""
                     logger.info(f"API call successful (attempt {attempt})")
                     logger.debug(f"Response: {result_text[:200]}...")
 

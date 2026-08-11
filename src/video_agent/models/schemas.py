@@ -30,7 +30,7 @@ class VideoAnnotation(BaseModel):
     """
     file_path: str = Field(..., description="The absolute or relative path to the video file.")
     description: str = Field(..., max_length=200, description="A concise description of the video content (max 200 chars to be safe, though target is 50 words).")
-    tags: List[TagEnum] = Field(..., min_items=1, max_items=2, description="A list of assigned tags. Max 2 tags per video, except for 'abnormal_video' which is exclusive.")
+    tags: List[TagEnum] = Field(..., min_length=1, max_length=2, description="A list of assigned tags. Max 2 tags per video, except for 'abnormal_video' which is exclusive.")
     duration_seconds: Optional[float] = Field(None, ge=0, description="The duration of the video in seconds. Null if video is abnormal or duration cannot be determined.")
     is_abnormal: bool = Field(False, description="True if the video is abnormal (e.g., too short, corrupted).")
     abnormality_reason: Optional[str] = Field(None, description="Reason why the video is marked as abnormal (e.g., 'Duration < 3s', 'Decoding failed').")
