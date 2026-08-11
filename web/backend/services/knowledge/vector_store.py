@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 GRANULARITY_VIDEO = "video"
 GRANULARITY_SEGMENT = "segment"
 
-#: 向量虚拟表名（业务库内的旁路索引）
-_VECTOR_TABLE = "vec_annotation_vectors"
+#: 向量虚拟表名（业务库内的旁路索引；公开导出供基准/运维脚本计数校验）
+VECTOR_TABLE = "vec_annotation_vectors"
 
 #: vec0 辅助列不允许 NULL：视频级向量的 segment_index 以哨兵值存储，
 #: 读出时还原为 None（对外契约不变）
@@ -115,7 +115,7 @@ class SqliteVecVectorStore(BaseVectorStore):
         with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-                (_VECTOR_TABLE,),
+                (VECTOR_TABLE,),
             ).fetchone()
             needs_create = row is None
             if row is not None:
@@ -132,18 +132,18 @@ class SqliteVecVectorStore(BaseVectorStore):
                         f"{self._dimension} 不一致：清空旧向量表"
                         "（批量重新入库路径，不保留旧维度向量）"
                     )
-                    conn.execute(f"DROP TABLE IF EXISTS {_VECTOR_TABLE}")
+                    conn.execute(f"DROP TABLE IF EXISTS {VECTOR_TABLE}")
                     conn.commit()
                     needs_create = True
             if needs_create:
                 conn.execute(
-                    f"CREATE VIRTUAL TABLE {_VECTOR_TABLE} USING vec0("
+                    f"CREATE VIRTUAL TABLE {VECTOR_TABLE} USING vec0("
                     f"embedding float[{self._dimension}], "
                     "annotation_id integer, granularity text, segment_index integer)"
                 )
                 conn.commit()
                 logger.info(
-                    f"Created vector table '{_VECTOR_TABLE}' (dimension={self._dimension})"
+                    f"Created vector table '{VECTOR_TABLE}' (dimension={self._dimension})"
                 )
 
     # -- 序列化与校验 -----------------------------------------------
@@ -179,7 +179,7 @@ class SqliteVecVectorStore(BaseVectorStore):
         try:
             with closing(self._connect()) as conn:
                 conn.executemany(
-                    f"INSERT INTO {_VECTOR_TABLE}"
+                    f"INSERT INTO {VECTOR_TABLE}"
                     "(embedding, annotation_id, granularity, segment_index) "
                     "VALUES (?, ?, ?, ?)",
                     rows,
@@ -198,7 +198,7 @@ class SqliteVecVectorStore(BaseVectorStore):
             with closing(self._connect()) as conn:
                 cursor = conn.execute(
                     f"SELECT annotation_id, granularity, segment_index, distance "
-                    f"FROM {_VECTOR_TABLE} WHERE embedding MATCH ? AND k = ? "
+                    f"FROM {VECTOR_TABLE} WHERE embedding MATCH ? AND k = ? "
                     "ORDER BY distance",
                     (self._serialize(vector), k),
                 )
@@ -219,14 +219,14 @@ class SqliteVecVectorStore(BaseVectorStore):
         try:
             with closing(self._connect()) as conn:
                 cursor = conn.execute(
-                    f"SELECT rowid FROM {_VECTOR_TABLE} WHERE annotation_id = ?",
+                    f"SELECT rowid FROM {VECTOR_TABLE} WHERE annotation_id = ?",
                     (annotation_id,),
                 )
                 rowids = [(row[0],) for row in cursor.fetchall()]
                 if not rowids:
                     return 0
                 conn.executemany(
-                    f"DELETE FROM {_VECTOR_TABLE} WHERE rowid = ?", rowids
+                    f"DELETE FROM {VECTOR_TABLE} WHERE rowid = ?", rowids
                 )
                 conn.commit()
                 return len(rowids)
@@ -237,7 +237,7 @@ class SqliteVecVectorStore(BaseVectorStore):
         """删表后按原维度重建（避免 vec0 全量 DELETE 的兼容性差异）。"""
         try:
             with closing(self._connect()) as conn:
-                conn.execute(f"DROP TABLE IF EXISTS {_VECTOR_TABLE}")
+                conn.execute(f"DROP TABLE IF EXISTS {VECTOR_TABLE}")
                 conn.commit()
         except sqlite3.Error as e:
             raise VectorStoreError(f"清空向量表失败: {e}") from e
