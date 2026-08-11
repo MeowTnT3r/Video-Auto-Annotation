@@ -5,7 +5,7 @@
 - SentenceTransformerEmbedder：sentence-transformers 本地推理，首次使用才
   加载模型（懒加载），加载失败抛 EmbedderError 且不缓存半成品
 - 模型名取自 Setting 表 embedding_model 键（ADR-0002 配置权威），
-  缺省 bge-small-zh-v1.5；进程内按模型名单例复用，切换模型（如升级
+  缺省 BAAI/bge-small-zh-v1.5；进程内按模型名单例复用，切换模型（如升级
   bge-m3）只需改设置键，加载互不影响
 """
 import logging
@@ -23,8 +23,10 @@ logger = logging.getLogger(__name__)
 #: Setting 表嵌入模型键
 SETTING_KEY_EMBEDDING_MODEL = "embedding_model"
 
-#: 默认嵌入模型（中文语义 + CPU 推理效率均衡；抽检不达标时切 bge-m3）
-DEFAULT_EMBEDDING_MODEL = "bge-small-zh-v1.5"
+#: 默认嵌入模型（中文语义 + CPU 推理效率均衡；抽检不达标时切 bge-m3）。
+#: 必须写完整仓库标识：短名在新环境首次下载时会回退到不存在的
+#: sentence-transformers/ 前缀仓库而 401（真实演示验证，P1 工单 04）
+DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5"
 
 
 class EmbedderError(Exception):

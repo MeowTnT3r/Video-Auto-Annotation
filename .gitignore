@@ -153,3 +153,6 @@ web/data/uploads/
 
 # Agent scratch 冒烟产物（可用 .scratch/p0-foundation/make_smoke_video.py 重新生成）
 .scratch/**/smoke_input/
+
+# 嵌入模型本地缓存（演示时 HF_HOME 指向工作区内避免沙箱写限制）
+.scratch/hf-cache/

@@ -3,7 +3,7 @@ P1 工单 01 — 嵌入与向量存储地基测试。
 
 - 接缝 1：嵌入器抽象由确定性假模型驱动——不下载真实模型、不触网
   （monkeypatch sentence_transformers.SentenceTransformer）；模型名取自
-  Setting 表 embedding_model 键，缺省 bge-small-zh-v1.5；首次使用才加载、
+  Setting 表 embedding_model 键，缺省 BAAI/bge-small-zh-v1.5；首次使用才加载、
   进程内按模型名单例复用。
 - 接缝 2：真实 sqlite-vec 扩展最小往返集成——用确定性假向量验证双粒度
   （视频级/分段级）写入/top-k 查询/删除往返，向量记录携带标注记录标识、
@@ -98,12 +98,12 @@ def _clean_embedder_registry():
 
 
 class TestEmbeddingModelSetting:
-    """模型名经 Setting 表配置，缺省 bge-small-zh-v1.5。"""
+    """模型名经 Setting 表配置，缺省 BAAI/bge-small-zh-v1.5。"""
 
     def test_default_model_name_when_setting_absent(self, file_db):
         db = file_db()
         try:
-            assert get_embedding_model_name(db) == DEFAULT_EMBEDDING_MODEL == "bge-small-zh-v1.5"
+            assert get_embedding_model_name(db) == DEFAULT_EMBEDDING_MODEL == "BAAI/bge-small-zh-v1.5"
         finally:
             db.close()
 
