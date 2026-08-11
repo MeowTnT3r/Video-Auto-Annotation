@@ -8,7 +8,10 @@
   不向调用方抛出。
 - 任务级批量入库：任务状态落定后由任务管线调用 ingest_task，对该任务内
   未入库的已完成标注记录批量入库；失败隔离在单条记录粒度。
-- 检索当前为向量单路召回；关键词召回与 RRF 融合由后续工单扩展。
+- 混合检索（P1 工单 04）：查询文本同时走向量语义召回与 FTS5 关键词召回，
+  标签/时长区间/排除异常作为结构化过滤收敛两路召回，经 RRF（k=60）
+  融合排序；视频级与分段级命中同列表返回，每条结果标明命中的召回路。
+  嵌入器未就绪时向量路降级为空召回，关键词路仍可用并记录告警。
 - 入库入口幂等：先清旧向量与旧 FTS 行再写入，同一入口兼作重新入库
   （Re-ingest）。
 
@@ -17,21 +20,22 @@
 """
 
 import logging
-from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...database import DB_PATH
 from ...models import VideoAnnotationRecord
-from .embedder import BaseEmbedder, get_embedder
+from .embedder import BaseEmbedder, EmbedderError, get_embedder
 from .fts_store import BaseFTSStore, FtsRecord, SqliteFTSStore
 from .vector_store import (
     GRANULARITY_SEGMENT,
     GRANULARITY_VIDEO,
     BaseVectorStore,
     SqliteVecVectorStore,
+    VectorHit,
     VectorRecord,
 )
 
@@ -41,6 +45,17 @@ logger = logging.getLogger(__name__)
 INGEST_INDEXED = "indexed"  # 入库成功，已置 indexed 标记
 INGEST_SKIPPED = "skipped"  # 按规则跳过（异常记录/无描述）
 INGEST_FAILED = "failed"    # 入库失败，记录保持未入库
+
+#: 召回路标识（结果项标明命中来源，便于人工抽检理解排序来源）
+SOURCE_VECTOR = "vector"
+SOURCE_FTS = "fts"
+
+#: RRF（Reciprocal Rank Fusion）常数（决策 3）
+RRF_K = 60
+
+#: 单路召回候选池相对最终 limit 的放大倍数：元数据过滤在召回后收敛，
+#: 需要更大的候选池才能在小命中率下仍凑足 limit 条结果
+_RECALL_MULTIPLIER = 5
 
 
 @dataclass(frozen=True)
@@ -54,9 +69,12 @@ class IngestOutcome:
 
 @dataclass(frozen=True)
 class SearchResult:
-    """一条检索命中：向量回指 + 回源标注记录元数据。
+    """一条检索命中：回指标注记录元数据 + RRF 融合分 + 命中召回路。
 
     segment_index：分段级命中的分段序号；视频级命中为 None。
+    start_seconds/end_seconds/segment_description：分段级命中回源分段
+    的起止秒数与描述；视频级命中均为 None。
+    sources：命中的召回路（SOURCE_VECTOR / SOURCE_FTS）。
     """
 
     annotation_id: int
@@ -64,6 +82,10 @@ class SearchResult:
     granularity: str
     relevance: float
     segment_index: Optional[int] = None
+    start_seconds: Optional[float] = None
+    end_seconds: Optional[float] = None
+    segment_description: Optional[str] = None
+    sources: Tuple[str, ...] = field(default_factory=tuple)
 
 
 def build_video_summary_text(record: VideoAnnotationRecord) -> str:
@@ -90,9 +112,16 @@ def build_segment_texts(record: VideoAnnotationRecord) -> List[Tuple[int, str]]:
     return texts
 
 
-def _relevance_from_distance(distance: float) -> float:
-    """L2 距离 → 相关度（(0, 1]，距离越小越相关；归一化向量距离 ≤ 2）。"""
-    return 1.0 / (1.0 + max(distance, 0.0))
+class HitKey(NamedTuple):
+    """混合检索命中键：RRF 融合的单元（标注记录标识 + 粒度 + 分段序号）。"""
+
+    annotation_id: int
+    granularity: str
+    segment_index: Optional[int]
+
+
+def _hit_key(annotation_id: int, granularity: str, segment_index: Optional[int]) -> HitKey:
+    return HitKey(annotation_id, granularity, segment_index)
 
 
 class KnowledgeService:
@@ -215,44 +244,170 @@ class KnowledgeService:
             )
         return outcomes
 
-    # -- 检索（向量单路召回） ---------------------------------------
+    # -- 混合检索（向量 + FTS5 双路召回，RRF 融合） ------------------
 
-    def search(self, db: Session, query: str, limit: int = 10) -> List[SearchResult]:
-        """查询文本嵌入后向量 top-k 召回，回源标注记录元数据。
+    def search(
+        self,
+        db: Session,
+        query: str,
+        limit: int = 10,
+        tags: Optional[List[str]] = None,
+        min_duration: Optional[float] = None,
+        max_duration: Optional[float] = None,
+        granularity: Optional[str] = None,
+    ) -> List[SearchResult]:
+        """混合检索：向量语义召回 + FTS5 关键词召回，RRF（k=60）融合排序。
 
+        标签、时长区间与排除异常作为结构化过滤收敛两路召回（非独立
+        召回路）；granularity 为粒度偏好（video/segment，缺省不限）。
+        嵌入器未就绪时向量路降级为空召回，关键词路仍可用并记录告警。
         空库/空查询返回空列表而非报错。
         """
         text = (query or "").strip()
         if not text or limit <= 0:
             return []
-        vectors = self._embedder.embed([text])
-        hits = self._vector_store.query(vectors[0], limit)
-        if not hits:
+        recall_k = limit * _RECALL_MULTIPLIER
+
+        vector_keys = [
+            _hit_key(hit.annotation_id, hit.granularity, hit.segment_index)
+            for hit in self._vector_recall(text, recall_k)
+        ]
+        fts_keys = [
+            _hit_key(hit.annotation_id, hit.granularity, hit.segment_index)
+            for hit in self._fts_store.query(text, recall_k)
+        ]
+        if not vector_keys and not fts_keys:
             return []
-        records = db.execute(
-            select(VideoAnnotationRecord).where(
-                VideoAnnotationRecord.id.in_([hit.annotation_id for hit in hits])
-            )
-        ).scalars().all()
-        by_id = {record.id: record for record in records}
-        results: List[SearchResult] = []
-        for hit in hits:
-            record = by_id.get(hit.annotation_id)
+
+        records = self._records_by_id(
+            db, {key.annotation_id for key in vector_keys}
+            | {key.annotation_id for key in fts_keys}
+        )
+
+        def passes(hit_key: HitKey) -> bool:
+            record = records.get(hit_key.annotation_id)
             if record is None:
                 logger.warning(
-                    f"Orphan vector for annotation {hit.annotation_id} ignored"
+                    f"Orphan index hit for annotation {hit_key.annotation_id} ignored"
                 )
-                continue
+                return False
+            if granularity is not None and hit_key.granularity != granularity:
+                return False
+            return self._passes_metadata_filter(
+                record, tags, min_duration, max_duration
+            )
+
+        # 过滤收敛后的两路有序命中（入库保证同一路内命中键唯一）
+        vector_filtered = [key for key in vector_keys if passes(key)]
+        fts_filtered = [key for key in fts_keys if passes(key)]
+
+        scores: Dict[HitKey, float] = {}
+        sources: Dict[HitKey, List[str]] = {}
+        for source, ranked in (
+            (SOURCE_VECTOR, vector_filtered),
+            (SOURCE_FTS, fts_filtered),
+        ):
+            for rank, key in enumerate(ranked, start=1):
+                scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + rank)
+                sources.setdefault(key, []).append(source)
+
+        ordered = sorted(
+            scores.items(),
+            key=lambda item: (
+                -item[1],
+                item[0].annotation_id,
+                item[0].granularity,
+                -1 if item[0].segment_index is None else item[0].segment_index,
+            ),
+        )[:limit]
+
+        results: List[SearchResult] = []
+        for key, score in ordered:
+            record = records[key.annotation_id]
+            start, end, description = self._segment_fields(
+                record, key.granularity, key.segment_index
+            )
             results.append(
                 SearchResult(
-                    annotation_id=hit.annotation_id,
+                    annotation_id=key.annotation_id,
                     file_name=record.file_name,
-                    granularity=hit.granularity,
-                    relevance=_relevance_from_distance(hit.distance),
-                    segment_index=hit.segment_index,
+                    granularity=key.granularity,
+                    relevance=score,
+                    segment_index=key.segment_index,
+                    start_seconds=start,
+                    end_seconds=end,
+                    segment_description=description,
+                    sources=tuple(sources[key]),
                 )
             )
         return results
+
+    def _vector_recall(self, text: str, k: int) -> List[VectorHit]:
+        """向量路召回：嵌入器未就绪时降级为空召回（关键词路不受影响）。"""
+        try:
+            vectors = self._embedder.embed([text])
+            return self._vector_store.query(vectors[0], k)
+        except EmbedderError as e:
+            logger.warning(f"嵌入器未就绪，向量召回降级为空召回: {e}")
+            return []
+
+    @staticmethod
+    def _passes_metadata_filter(
+        record: VideoAnnotationRecord,
+        tags: Optional[List[str]],
+        min_duration: Optional[float],
+        max_duration: Optional[float],
+    ) -> bool:
+        """结构化过滤：异常记录永不进结果；标签命中任一即通过；
+        时长区间闭区间匹配，时长未知的记录在带时长过滤时排除。"""
+        if record.is_abnormal:
+            return False
+        if tags:
+            wanted = {str(tag).strip() for tag in tags if str(tag).strip()}
+            owned = {str(tag).strip() for tag in (record.tags or [])}
+            if wanted and not (wanted & owned):
+                return False
+        if min_duration is not None or max_duration is not None:
+            duration = record.duration_seconds
+            if duration is None:
+                return False
+            if min_duration is not None and duration < min_duration:
+                return False
+            if max_duration is not None and duration > max_duration:
+                return False
+        return True
+
+    @staticmethod
+    def _segment_fields(
+        record: VideoAnnotationRecord, granularity: str, segment_index: Optional[int]
+    ) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+        """分段级命中回源分段的起止秒数与描述；越界/非 dict 时返回 None。"""
+        if granularity != GRANULARITY_SEGMENT or segment_index is None:
+            return None, None, None
+        segments = record.segments if isinstance(record.segments, list) else []
+        if segment_index < 0 or segment_index >= len(segments):
+            return None, None, None
+        segment = segments[segment_index]
+        if not isinstance(segment, dict):
+            return None, None, None
+        return (
+            segment.get("start_seconds"),
+            segment.get("end_seconds"),
+            segment.get("description"),
+        )
+
+    @staticmethod
+    def _records_by_id(
+        db: Session, annotation_ids: set
+    ) -> Dict[int, VideoAnnotationRecord]:
+        if not annotation_ids:
+            return {}
+        rows = db.execute(
+            select(VideoAnnotationRecord).where(
+                VideoAnnotationRecord.id.in_(annotation_ids)
+            )
+        ).scalars().all()
+        return {record.id: record for record in rows}
 
 
 def build_knowledge_service(db: Session) -> KnowledgeService:

@@ -29,6 +29,7 @@ from web.backend.services.knowledge.embedder import BaseEmbedder, EmbedderError
 from web.backend.services.knowledge.fts_store import (
     FTSError,
     BaseFTSStore,
+    FtsHit,
     FtsRecord,
 )
 from web.backend.services.knowledge.service import (
@@ -117,17 +118,36 @@ class FakeVectorStore(BaseVectorStore):
 
 
 class FakeFTSStore(BaseFTSStore):
-    """内存 FTS 存储：记录调用（工单 03 起入库同步落盘 FTS 行）。"""
+    """内存 FTS 存储：记录调用（工单 03 起入库同步落盘 FTS 行）。
+
+    工单 04 起提供关键词召回：以"查询词是文本子串"模拟 trigram
+    的子串召回语义，按落盘顺序返回（确定性）。
+    """
 
     def __init__(self):
         self.records: List[FtsRecord] = []
         self.delete_calls: List[int] = []
+        self.query_calls: List[str] = []
         self.fail_add = False
+        self.fail_query = False
 
     def add(self, records):
         if self.fail_add:
             raise FTSError("FTS 写入失败")
         self.records.extend(records)
+
+    def query(self, text, k):
+        self.query_calls.append(text)
+        if self.fail_query:
+            raise FTSError("FTS 召回失败")
+        phrase = (text or "").strip()
+        if not phrase or k <= 0:
+            return []
+        hits = [r for r in self.records if phrase in r.text]
+        return [
+            FtsHit(r.annotation_id, r.granularity, r.segment_index)
+            for r in hits[:k]
+        ]
 
     def delete_annotation(self, annotation_id):
         self.delete_calls.append(annotation_id)
@@ -351,7 +371,8 @@ class TestVectorSearch:
             db.close()
         assert [r.annotation_id for r in results] == [car_id, person_id]
         assert results[0].file_name == "car.mp4"
-        assert results[0].relevance == pytest.approx(1.0)  # 距离 0
+        # 混合检索（工单 04）：relevance 为 RRF 融合分，单路命中 rank 1 = 1/(60+1)
+        assert results[0].relevance == pytest.approx(1 / 61)
         assert results[0].relevance > results[1].relevance
 
     def test_search_respects_limit(self, memory_db, service):
@@ -573,11 +594,14 @@ class TestSearchEndpoint:
         client, _ = web_client
         assert client.get("/api/search").status_code == 422
 
-    def test_search_embedder_unavailable_returns_503(self, file_db, web_client):
+    def test_search_embedder_unavailable_degrades_to_fts_route(self, file_db, web_client):
+        """工单 04：嵌入器未就绪时向量路降级为空召回，不再 503（详见工单 04 测试）。"""
         client, service = web_client
+        record_id = _seed_record(file_db, description="夜间有车辆经过", tags=[])
+        assert client.post(f"/api/knowledge/ingest/{record_id}").status_code == 200
         service._embedder.fail = True
-        response = client.get("/api/search", params={"q": "车辆"})
-        assert response.status_code == 503
+        response = client.get("/api/search", params={"q": "车辆经过"})
+        assert response.status_code == 200
 
 
 # -- 存量旧库迁移：indexed 列 ------------------------------------------

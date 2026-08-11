@@ -227,14 +227,26 @@ class IngestResponse(BaseModel):
 
 
 class SearchResultItem(BaseModel):
-    """一条检索命中：标注记录标识 + 回源元数据 + 相关度。"""
+    """一条检索命中：标注记录标识 + 回源元数据 + RRF 融合分 + 命中召回路（P1 工单 04）。"""
 
     annotation_id: int
     file_name: str
     granularity: str = Field(description="命中粒度：video / segment")
-    relevance: float = Field(description="相关度（(0, 1]，越大越相关）")
+    relevance: float = Field(description="RRF 融合分（越大越相关）")
     segment_index: Optional[int] = Field(
         default=None, description="分段级命中的分段序号；视频级命中为 null"
+    )
+    start_seconds: Optional[float] = Field(
+        default=None, description="分段级命中的起始秒数；视频级命中为 null"
+    )
+    end_seconds: Optional[float] = Field(
+        default=None, description="分段级命中的结束秒数；视频级命中为 null"
+    )
+    segment_description: Optional[str] = Field(
+        default=None, description="分段级命中的分段描述；视频级命中为 null"
+    )
+    sources: List[str] = Field(
+        default_factory=list, description="命中的召回路：vector / fts"
     )
 
 
