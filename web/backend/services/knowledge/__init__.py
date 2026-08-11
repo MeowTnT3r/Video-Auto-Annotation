@@ -4,6 +4,7 @@
 模块划分（三个可独立替换的抽象）：
 - embedder：嵌入器（文本列表 → 向量列表），本机推理、懒加载单例
 - vector_store：向量存储（双粒度向量写入/查询/删除/清空），首期 sqlite-vec
+- service：知识库服务（编排入库与检索），Web 路由只依赖它
 
 术语遵循根目录 CONTEXT.md 词汇表：知识库指三路索引整体，向量库仅指
 语义索引存储实现。
@@ -18,6 +19,16 @@ from .embedder import (
     get_embedder_by_name,
     get_embedding_model_name,
     reset_embedder_cache,
+)
+from .service import (
+    INGEST_FAILED,
+    INGEST_INDEXED,
+    INGEST_SKIPPED,
+    IngestOutcome,
+    KnowledgeService,
+    SearchResult,
+    build_knowledge_service,
+    build_video_summary_text,
 )
 from .vector_store import (
     GRANULARITY_SEGMENT,
@@ -39,6 +50,14 @@ __all__ = [
     "get_embedder_by_name",
     "get_embedding_model_name",
     "reset_embedder_cache",
+    "INGEST_FAILED",
+    "INGEST_INDEXED",
+    "INGEST_SKIPPED",
+    "IngestOutcome",
+    "KnowledgeService",
+    "SearchResult",
+    "build_knowledge_service",
+    "build_video_summary_text",
     "GRANULARITY_SEGMENT",
     "GRANULARITY_VIDEO",
     "BaseVectorStore",

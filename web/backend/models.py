@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, JSON
+from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, JSON, text
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from datetime import datetime
 from typing import Optional, List
@@ -46,6 +46,8 @@ class VideoAnnotationRecord(Base):
     # 产出来源 Provider 的 preset 名称（工单 05）：仅多 Provider 降级链上写入，
     # 单 Provider（默认配置）时为 NULL，行为与改造前一致；旧记录按 NULL 处理
     provider_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # 知识库入库标记（P1 工单 02）：入库成功置 True；旧记录按未入库处理
+    indexed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     processing_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 

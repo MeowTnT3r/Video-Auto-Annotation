@@ -45,6 +45,7 @@ class VideoAnnotationResponse(BaseModel):
     confidence_scores: Optional[Dict[str, float]] = None
     segments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     provider_name: Optional[str] = None
+    indexed: bool = False
     processing_timestamp: Optional[datetime] = None
     error_message: Optional[str] = None
 
@@ -214,3 +215,27 @@ class AnnotationExportResponse(BaseModel):
     processing_start_time: Optional[datetime] = None
     processing_end_time: Optional[datetime] = None
     export_timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+class IngestResponse(BaseModel):
+    """单条标注记录入库结果（P1 工单 02）：幂等入口，兼作重新入库。"""
+
+    annotation_id: int
+    status: str = Field(description="入库结果：indexed / skipped / failed")
+    indexed: bool = Field(description="入库后标注记录的 indexed 标记")
+    reason: Optional[str] = Field(default=None, description="跳过/失败原因")
+
+
+class SearchResultItem(BaseModel):
+    """一条检索命中：标注记录标识 + 回源元数据 + 相关度。"""
+
+    annotation_id: int
+    file_name: str
+    granularity: str = Field(description="命中粒度：video / segment")
+    relevance: float = Field(description="相关度（(0, 1]，越大越相关）")
+
+
+class SearchResponse(BaseModel):
+    query: str
+    total: int
+    results: List[SearchResultItem]

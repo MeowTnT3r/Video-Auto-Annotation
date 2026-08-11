@@ -46,6 +46,8 @@ def _ensure_schema(target_engine):
     旧记录该列为 NULL，读取时按空分段处理。
     工单 05：video_annotations 新增 provider_name 列（产出来源标识）；
     旧记录该列为 NULL，按无来源标识处理。
+    P1 工单 02：video_annotations 新增 indexed 列（知识库入库标记）；
+    旧记录按未入库处理（默认 false）。
     """
     try:
         inspector = inspect(target_engine)
@@ -64,5 +66,11 @@ def _ensure_schema(target_engine):
                     "ALTER TABLE video_annotations ADD COLUMN provider_name VARCHAR(100)"
                 ))
             logger.info("Migrated video_annotations: added 'provider_name' column")
+        if "indexed" not in columns:
+            with target_engine.begin() as conn:
+                conn.execute(text(
+                    "ALTER TABLE video_annotations ADD COLUMN indexed BOOLEAN NOT NULL DEFAULT 0"
+                ))
+            logger.info("Migrated video_annotations: added 'indexed' column")
     except Exception as e:
         logger.error(f"Schema migration check failed: {e}")
