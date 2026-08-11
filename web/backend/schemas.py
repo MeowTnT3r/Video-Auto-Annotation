@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -224,6 +224,41 @@ class IngestResponse(BaseModel):
     status: str = Field(description="入库结果：indexed / skipped / failed")
     indexed: bool = Field(description="入库后标注记录的 indexed 标记")
     reason: Optional[str] = Field(default=None, description="跳过/失败原因")
+
+
+class SegmentEditItem(BaseModel):
+    """编辑请求中的单个分段：起止秒数 + 描述（与标注记录 segments JSON 形态对齐）。"""
+
+    start_seconds: float = Field(..., ge=0, description="起始秒数")
+    end_seconds: float = Field(..., ge=0, description="结束秒数")
+    description: str = Field(default="", description="分段描述")
+
+
+class AnnotationUpdateRequest(BaseModel):
+    """最小标注编辑请求（P1 工单 05）：描述/标签/分段部分更新，至少提供一个字段。
+
+    写入后该记录的 indexed 标记自动失效，其既有索引条目被清除。"""
+
+    description: Optional[str] = Field(default=None, description="整段描述")
+    tags: Optional[List[str]] = Field(default=None, description="标签列表（整体替换）")
+    segments: Optional[List[SegmentEditItem]] = Field(
+        default=None, description="分段列表（整体替换）"
+    )
+
+    @model_validator(mode="after")
+    def require_at_least_one_field(self):
+        if self.description is None and self.tags is None and self.segments is None:
+            raise ValueError("至少提供一个可编辑字段（description / tags / segments）")
+        return self
+
+
+class ReingestAllResponse(BaseModel):
+    """批量重新入库结果（P1 工单 05）：先清索引、全部记录置未入库后逐条重建。"""
+
+    total: int = Field(description="参与重建的已完成记录数")
+    indexed: int = Field(description="重新入库成功条数")
+    skipped: int = Field(description="按规则跳过条数（异常/无描述）")
+    failed: int = Field(description="重新入库失败条数")
 
 
 class SearchResultItem(BaseModel):

@@ -14,6 +14,10 @@
   嵌入器未就绪时向量路降级为空召回，关键词路仍可用并记录告警。
 - 入库入口幂等：先清旧向量与旧 FTS 行再写入，同一入口兼作重新入库
   （Re-ingest）。
+- 编辑失效（P1 工单 05）：标注记录被修改后清除其既有索引条目并置回
+  未入库，知识库不再检索到过期内容；批量重新入库先清索引、全部记录
+  置未入库后逐条重建，中断后再次调用可续建而非重复；嵌入模型维度
+  切换后走同一条重建路径，不出现新旧向量混存。
 
 术语遵循根目录 CONTEXT.md 词汇表：本模块为"入库/重新入库"，
 不写作"导入/同步/重建索引"。
@@ -23,7 +27,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from ...database import DB_PATH
@@ -65,6 +69,20 @@ class IngestOutcome:
     annotation_id: int
     status: str
     reason: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ReingestSummary:
+    """批量重新入库结果（重建过程与结果可观察）。
+
+    total：参与重建的已完成记录数；indexed/skipped/failed 为各入库
+    结果的条数。
+    """
+
+    total: int
+    indexed: int
+    skipped: int
+    failed: int
 
 
 @dataclass(frozen=True)
@@ -244,6 +262,71 @@ class KnowledgeService:
             )
         return outcomes
 
+    # -- 失效与批量重新入库（P1 工单 05） ---------------------------
+
+    def invalidate_annotation(
+        self, db: Session, record: VideoAnnotationRecord
+    ) -> None:
+        """编辑失效：移除记录的既有索引条目并清除 indexed 标记。
+
+        先删向量与 FTS 行再置未入库并提交；删除失败时向调用方抛出，
+        indexed 保持原值可重试，不留下"已失效但旧内容仍可检索"的脏态。
+        """
+        removed_vectors = self._vector_store.delete_annotation(record.id)
+        removed_fts = self._fts_store.delete_annotation(record.id)
+        record.indexed = False
+        db.commit()
+        logger.info(
+            f"标注记录 {record.id} 已失效：移除 {removed_vectors} 条向量与 "
+            f"{removed_fts} 条 FTS 行，置为未入库"
+        )
+
+    def reingest_all(self, db: Session) -> ReingestSummary:
+        """批量重新入库：先清索引、全部记录置未入库、逐条重建。
+
+        服务嵌入模型升级或索引损坏后的全量重建；重建入口幂等可续建：
+        中断后再次调用先清空再重建，不产生重复写入。嵌入模型维度
+        切换后旧向量表在服务组装时已按重建标志清空，不出现新旧向量
+        混存。重建范围 = 已完成记录 ∪ 已入库记录：后者覆盖非完成态但
+        曾被手工入库的记录，避免索引被清空后静默丢失可检索性；
+        异常/无描述记录仍按既有跳过规则处理。
+        """
+        self._vector_store.clear()
+        self._fts_store.clear()
+        # 重建范围先于置位落定：含置位前已入库的记录，避免非完成态但
+        # 曾被手工入库的记录被清掉索引后静默丢失可检索性
+        indexed_ids = set(
+            db.execute(
+                select(VideoAnnotationRecord.id).where(
+                    VideoAnnotationRecord.indexed == True  # noqa: E712
+                )
+            ).scalars().all()
+        )
+        db.execute(update(VideoAnnotationRecord).values(indexed=False))
+        db.commit()
+        logger.info("批量重新入库：索引已清空，全部记录置未入库，开始逐条重建")
+        records = db.execute(
+            select(VideoAnnotationRecord).where(
+                or_(
+                    VideoAnnotationRecord.status == "completed",
+                    VideoAnnotationRecord.id.in_(indexed_ids),
+                )
+            )
+        ).scalars().all()
+        outcomes = [self.ingest_annotation(db, record) for record in records]
+        summary = ReingestSummary(
+            total=len(outcomes),
+            indexed=sum(1 for o in outcomes if o.status == INGEST_INDEXED),
+            skipped=sum(1 for o in outcomes if o.status == INGEST_SKIPPED),
+            failed=sum(1 for o in outcomes if o.status == INGEST_FAILED),
+        )
+        logger.info(
+            f"批量重新入库完成：{summary.indexed} 入库，"
+            f"{summary.skipped} 跳过，{summary.failed} 失败"
+            f"（共 {summary.total} 条参与重建）"
+        )
+        return summary
+
     # -- 混合检索（向量 + FTS5 双路召回，RRF 融合） ------------------
 
     def search(
@@ -410,9 +493,20 @@ class KnowledgeService:
         return {record.id: record for record in rows}
 
 
-def build_knowledge_service(db: Session) -> KnowledgeService:
-    """组装知识库服务：嵌入器模型名取自 Setting 表，向量与 FTS5 旁路索引建在业务库同文件。"""
+def build_knowledge_service(
+    db: Session, *, reset_vector_table_on_dimension_mismatch: bool = False
+) -> KnowledgeService:
+    """组装知识库服务：嵌入器模型名取自 Setting 表，向量与 FTS5 旁路索引建在业务库同文件。
+
+    reset_vector_table_on_dimension_mismatch：仅供批量重新入库入口使用——
+    嵌入模型维度切换后旧向量表不可复用，置 True 时维度不一致自动清空
+    重建（随后全量重新入库），不出现新旧向量混存。
+    """
     embedder = get_embedder(db)
-    vector_store = SqliteVecVectorStore(DB_PATH, dimension=embedder.dimension())
+    vector_store = SqliteVecVectorStore(
+        DB_PATH,
+        dimension=embedder.dimension(),
+        reset_on_dimension_mismatch=reset_vector_table_on_dimension_mismatch,
+    )
     fts_store = SqliteFTSStore(DB_PATH)
     return KnowledgeService(embedder, vector_store, fts_store)

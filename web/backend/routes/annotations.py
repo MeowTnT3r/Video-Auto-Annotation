@@ -13,9 +13,15 @@ from ..models import Task, VideoAnnotationRecord
 from ..schemas import (
     VideoAnnotationResponse,
     AnnotationExportResponse,
+    AnnotationUpdateRequest,
     MessageResponse,
 )
+from ..services.knowledge.embedder import EmbedderError
+from ..services.knowledge.fts_store import FTSError
+from ..services.knowledge.vector_store import VectorStoreError
 from ..services.task_manager import TaskManager
+from .knowledge import get_knowledge_service
+from ..services.knowledge.service import KnowledgeService
 
 logger = logging.getLogger(__name__)
 
@@ -128,4 +134,39 @@ def get_single_annotation(
     annotation = result.scalar_one_or_none()
     if not annotation:
         raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
+    return VideoAnnotationResponse.model_validate(annotation)
+
+
+@router.patch("/video/{annotation_id}", response_model=VideoAnnotationResponse)
+def update_annotation(
+    annotation_id: int,
+    payload: AnnotationUpdateRequest,
+    db: Session = Depends(get_db),
+    service: KnowledgeService = Depends(get_knowledge_service),
+):
+    """最小标注编辑（P1 工单 05）：部分更新描述/标签/分段。
+
+    写入后该记录的 indexed 标记自动失效，其既有索引条目被清除，
+    知识库不再检索到过期内容；前端编辑界面不在本期。
+    """
+    result = db.execute(
+        select(VideoAnnotationRecord).where(VideoAnnotationRecord.id == annotation_id)
+    )
+    annotation = result.scalar_one_or_none()
+    if not annotation:
+        raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
+
+    if payload.description is not None:
+        annotation.description = payload.description
+    if payload.tags is not None:
+        annotation.tags = payload.tags
+    if payload.segments is not None:
+        annotation.segments = [
+            segment.model_dump() for segment in payload.segments
+        ]
+
+    try:
+        service.invalidate_annotation(db, annotation)
+    except (EmbedderError, VectorStoreError, FTSError) as e:
+        raise HTTPException(status_code=503, detail=f"知识库不可用: {e}") from e
     return VideoAnnotationResponse.model_validate(annotation)

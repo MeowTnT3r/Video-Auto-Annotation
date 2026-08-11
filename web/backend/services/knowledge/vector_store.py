@@ -78,13 +78,25 @@ class BaseVectorStore(ABC):
 
 
 class SqliteVecVectorStore(BaseVectorStore):
-    """sqlite-vec（vec0 虚拟表）实现，建在业务库同文件内。"""
+    """sqlite-vec（vec0 虚拟表）实现，建在业务库同文件内。
 
-    def __init__(self, db_path: Union[str, Path], dimension: int):
+    reset_on_dimension_mismatch：仅供批量重新入库（全量重建）路径使用——
+    嵌入模型维度切换后旧向量表不可复用，置 True 时维度不一致不再抛出
+    而是清空旧表按新维度重建，避免新旧向量混存；默认 False 保持
+    抛出以提示走重新入库路径。
+    """
+
+    def __init__(
+        self,
+        db_path: Union[str, Path],
+        dimension: int,
+        reset_on_dimension_mismatch: bool = False,
+    ):
         self._db_path = str(db_path)
         self._dimension = int(dimension)
         if self._dimension <= 0:
             raise VectorStoreError(f"向量维度必须为正整数: {dimension}")
+        self._reset_on_dimension_mismatch = bool(reset_on_dimension_mismatch)
         self._ensure_table()
 
     # -- 连接与建表 -------------------------------------------------
@@ -105,24 +117,34 @@ class SqliteVecVectorStore(BaseVectorStore):
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
                 (_VECTOR_TABLE,),
             ).fetchone()
+            needs_create = row is None
             if row is not None:
                 match = re.search(r"float\[(\d+)\]", row[0] or "")
                 if match and int(match.group(1)) != self._dimension:
-                    raise VectorStoreError(
-                        f"向量表维度为 {match.group(1)}，与嵌入模型维度 "
-                        f"{self._dimension} 不一致；切换模型维度后需清空向量表"
-                        "并走全量重建路径（重新入库）"
+                    if not self._reset_on_dimension_mismatch:
+                        raise VectorStoreError(
+                            f"向量表维度为 {match.group(1)}，与嵌入模型维度 "
+                            f"{self._dimension} 不一致；切换模型维度后需清空向量表"
+                            "并走全量重建路径（重新入库）"
+                        )
+                    logger.warning(
+                        f"向量表维度 {match.group(1)} 与嵌入模型维度 "
+                        f"{self._dimension} 不一致：清空旧向量表"
+                        "（批量重新入库路径，不保留旧维度向量）"
                     )
-                return
-            conn.execute(
-                f"CREATE VIRTUAL TABLE {_VECTOR_TABLE} USING vec0("
-                f"embedding float[{self._dimension}], "
-                "annotation_id integer, granularity text, segment_index integer)"
-            )
-            conn.commit()
-            logger.info(
-                f"Created vector table '{_VECTOR_TABLE}' (dimension={self._dimension})"
-            )
+                    conn.execute(f"DROP TABLE IF EXISTS {_VECTOR_TABLE}")
+                    conn.commit()
+                    needs_create = True
+            if needs_create:
+                conn.execute(
+                    f"CREATE VIRTUAL TABLE {_VECTOR_TABLE} USING vec0("
+                    f"embedding float[{self._dimension}], "
+                    "annotation_id integer, granularity text, segment_index integer)"
+                )
+                conn.commit()
+                logger.info(
+                    f"Created vector table '{_VECTOR_TABLE}' (dimension={self._dimension})"
+                )
 
     # -- 序列化与校验 -----------------------------------------------
 
