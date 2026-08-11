@@ -22,6 +22,7 @@ from src.video_agent.core.fallback_runner import FallbackRunner
 from src.video_agent.providers import ProviderError
 from src.video_agent.utils.ai_client import AIClientError
 from .provider_registry import create_fallback_runner, ProviderConfigError
+from .knowledge.service import build_knowledge_service
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +308,12 @@ class TaskManager:
                 task.completed_at = datetime.utcnow()
                 db.commit()
 
+            # 入库在任务状态落定之后执行（P1 工单 03）；失败只记日志。
+            # 有意覆盖全部落定状态（含 cancelled/partial/failed）：只要存在
+            # 已完成标注记录就值得入库，入库自身跳过异常/无描述记录，
+            # 失败隔离保证不改变任务状态；重跑任务不会产生重复索引（幂等）
+            _ingest_task_knowledge(db, task_id)
+
             _notify(progress_callback, {
                 "task_id": task_id,
                 "status": task.status if task else "unknown",
@@ -502,6 +509,19 @@ def _notify(
             callback(data)
         except Exception as e:
             logger.error(f"Progress callback error: {e}")
+
+
+def _ingest_task_knowledge(db: Session, task_id: int) -> None:
+    """
+    任务状态落定后自动批量入库（P1 工单 03）：该任务内未入库的已完成
+    标注记录经知识库服务双粒度入库。失败隔离：任何异常（知识库服务组装
+    失败、嵌入/存储故障）只记日志，不回写任务状态、不经任务进度通道报错。
+    """
+    try:
+        service = build_knowledge_service(db)
+        service.ingest_task(db, task_id)
+    except Exception as e:
+        logger.error(f"Task {task_id} auto-ingest failed: {e}")
 
 
 def _build_fallback_notifier(

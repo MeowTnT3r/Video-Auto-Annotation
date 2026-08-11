@@ -1,9 +1,11 @@
 """
-知识库路由（P1 工单 02）：单条标注记录手工入库入口 + 最小检索接口。
+知识库路由：标注记录入库入口 + 检索接口。
 
 路由只依赖知识库服务（KnowledgeService）；入库入口幂等，同时充当
-后续工单的重新入库（Re-ingest）入口。入库失败以结果状态反馈而非
-HTTP 5xx，不影响调用方对任务状态的观察。
+重新入库（Re-ingest）入口。入库为双粒度（视频级 + 分段级）并同时
+落盘 FTS5 旁路索引（P1 工单 03）；入库失败以结果状态反馈而非
+HTTP 5xx，不影响调用方对任务状态的观察。任务完成后的自动批量入库
+由任务管线触发，不经本路由。
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -39,7 +41,7 @@ def ingest_single_annotation(
     db: Session = Depends(get_db),
     service: KnowledgeService = Depends(get_knowledge_service),
 ):
-    """对单条标注记录执行视频级入库（幂等，兼作重新入库入口）。"""
+    """对单条标注记录执行双粒度入库（幂等，兼作重新入库入口）。"""
     record = db.execute(
         select(VideoAnnotationRecord).where(VideoAnnotationRecord.id == annotation_id)
     ).scalar_one_or_none()
@@ -77,6 +79,7 @@ def search_knowledge(
                 file_name=result.file_name,
                 granularity=result.granularity,
                 relevance=result.relevance,
+                segment_index=result.segment_index,
             )
             for result in results
         ],

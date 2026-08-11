@@ -233,6 +233,9 @@ class SearchResultItem(BaseModel):
     file_name: str
     granularity: str = Field(description="命中粒度：video / segment")
     relevance: float = Field(description="相关度（(0, 1]，越大越相关）")
+    segment_index: Optional[int] = Field(
+        default=None, description="分段级命中的分段序号；视频级命中为 null"
+    )
 
 
 class SearchResponse(BaseModel):

@@ -26,6 +26,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 import web.backend.database as db_module
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.services.knowledge.embedder import BaseEmbedder, EmbedderError
+from web.backend.services.knowledge.fts_store import (
+    FTSError,
+    BaseFTSStore,
+    FtsRecord,
+)
 from web.backend.services.knowledge.service import (
     INGEST_FAILED,
     INGEST_INDEXED,
@@ -111,6 +116,29 @@ class FakeVectorStore(BaseVectorStore):
         self.records = []
 
 
+class FakeFTSStore(BaseFTSStore):
+    """内存 FTS 存储：记录调用（工单 03 起入库同步落盘 FTS 行）。"""
+
+    def __init__(self):
+        self.records: List[FtsRecord] = []
+        self.delete_calls: List[int] = []
+        self.fail_add = False
+
+    def add(self, records):
+        if self.fail_add:
+            raise FTSError("FTS 写入失败")
+        self.records.extend(records)
+
+    def delete_annotation(self, annotation_id):
+        self.delete_calls.append(annotation_id)
+        before = len(self.records)
+        self.records = [r for r in self.records if r.annotation_id != annotation_id]
+        return before - len(self.records)
+
+    def clear(self):
+        self.records = []
+
+
 @pytest.fixture
 def memory_db():
     """内存业务库 session 工厂（含 tasks/video_annotations 表）。"""
@@ -165,8 +193,8 @@ def _get_record(factory, record_id) -> VideoAnnotationRecord:
 
 @pytest.fixture
 def service():
-    """接缝 1：假嵌入器 + 假向量存储的知识库服务。"""
-    return KnowledgeService(FakeEmbedder(), FakeVectorStore())
+    """接缝 1：假嵌入器 + 假向量存储 + 假 FTS 存储的知识库服务。"""
+    return KnowledgeService(FakeEmbedder(), FakeVectorStore(), FakeFTSStore())
 
 
 # -- 视频级摘要文本 ---------------------------------------------------
@@ -221,6 +249,8 @@ class TestIngestOrchestration:
             assert stored.annotation_id == record_id
             assert stored.granularity == GRANULARITY_VIDEO
             assert stored.segment_index is None
+            # 同批文本同时落盘 FTS 旁路索引（工单 03）
+            assert len(service._fts_store.records) == 1
         finally:
             db.close()
         assert _get_record(memory_db, record_id).indexed is True
@@ -371,10 +401,12 @@ class TestRealVectorStoreTracer:
 
     @pytest.fixture
     def real_service(self, tmp_path):
+        from web.backend.services.knowledge.fts_store import SqliteFTSStore
         from web.backend.services.knowledge.vector_store import SqliteVecVectorStore
 
         store = SqliteVecVectorStore(tmp_path / "tracer.db", dimension=3)
-        return KnowledgeService(FakeEmbedder(), store)
+        fts_store = SqliteFTSStore(tmp_path / "tracer.db")
+        return KnowledgeService(FakeEmbedder(), store, fts_store)
 
     def test_ingest_then_search_roundtrip(self, memory_db, real_service):
         record_id = _seed_record(memory_db, description="夜间有车辆经过", tags=[], file_name="night_car.mp4")
@@ -438,7 +470,7 @@ def web_client(file_db):
     from web.backend.database import get_db
     from web.backend.routes.knowledge import get_knowledge_service
 
-    service = KnowledgeService(FakeEmbedder(), FakeVectorStore())
+    service = KnowledgeService(FakeEmbedder(), FakeVectorStore(), FakeFTSStore())
 
     def override_get_db():
         db = file_db()
