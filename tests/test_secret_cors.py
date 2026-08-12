@@ -278,6 +278,90 @@ class TestEncryptedPersistence:
             ) == "legacy-plain-key"
 
 
+class TestCreatePresetsEncrypted:
+    """工单 08：provider_presets 被删除后经 POST 重建，落库即为密文。"""
+
+    def test_post_recreate_presets_stores_ciphertext(self, isolated_app):
+        """删除后 POST 重建 presets：直读 Setting 原始值即为密文，无明文窗口。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            # 首启种子已写入 provider_presets：先删除模拟重建场景
+            resp = client.delete(f"/api/settings/{pr.SETTING_KEY_PROVIDER_PRESETS}")
+            assert resp.status_code == 200
+
+            presets = [
+                {
+                    "name": "p1",
+                    "type": "openai_compatible",
+                    "api_key": "plain-key-on-recreate",
+                    "base_url": "https://x.example/v1",
+                    "model": "m",
+                }
+            ]
+            resp = client.post(
+                "/api/settings",
+                json={
+                    "key": pr.SETTING_KEY_PROVIDER_PRESETS,
+                    "value": json.dumps(presets, ensure_ascii=False),
+                },
+            )
+            assert resp.status_code == 201
+
+            raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+            assert raw is not None
+            assert "plain-key-on-recreate" not in raw, "重建落库即为密文，无明文窗口"
+            db = session_factory()
+            try:
+                assert pr.get_presets(db)[0]["api_key"] == "plain-key-on-recreate"
+            finally:
+                db.close()
+
+    def test_post_recreate_response_masks_key_and_marks_encrypted(
+        self, isolated_app
+    ):
+        """POST 重建的响应回显不泄露密钥，encrypted 标记置位。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            client.delete(f"/api/settings/{pr.SETTING_KEY_PROVIDER_PRESETS}")
+            presets = [
+                {"name": "p1", "type": "openai_compatible",
+                 "api_key": "another-plain-key", "model": "m"}
+            ]
+            resp = client.post(
+                "/api/settings",
+                json={
+                    "key": pr.SETTING_KEY_PROVIDER_PRESETS,
+                    "value": json.dumps(presets, ensure_ascii=False),
+                },
+            )
+            assert resp.status_code == 201
+            body = resp.json()
+            assert body["encrypted"] is True
+            assert "another-plain-key" not in body["value"]
+            assert json.loads(body["value"])[0]["api_key"] == "***"
+
+    def test_post_recreate_masked_key_without_existing_rejected(self, isolated_app):
+        """重建时提交掩码且无存量密钥可比对：拒绝写入（工单 09 口径一致）。"""
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            client.delete(f"/api/settings/{pr.SETTING_KEY_PROVIDER_PRESETS}")
+            presets = [
+                {"name": "p1", "type": "openai_compatible",
+                 "api_key": "***", "model": "m"}
+            ]
+            resp = client.post(
+                "/api/settings",
+                json={
+                    "key": pr.SETTING_KEY_PROVIDER_PRESETS,
+                    "value": json.dumps(presets, ensure_ascii=False),
+                },
+            )
+            assert resp.status_code == 400
+            detail = resp.json()["detail"]
+            assert "重新填写" in detail or "重填" in detail
+            assert _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) is None
+
+
 class TestPlaintextMigration:
     def test_legacy_plaintext_preset_migrated_to_ciphertext(self, isolated_app):
         """存量明文 preset 在读取路径上自动加密转换，转换后旧明文不可再被读出。"""

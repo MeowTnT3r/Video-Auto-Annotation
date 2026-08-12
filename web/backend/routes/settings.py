@@ -106,6 +106,24 @@ def _normalize_presets_value(value: str, db: Session) -> str:
     return json.dumps(normalized, ensure_ascii=False)
 
 
+def _write_presets_setting(value: str, db: Session) -> Setting:
+    """provider_presets 写入统一收口（PUT/POST 共用，工单 08）：
+    规范化后经 save_presets 加密入库，返回提交后的设置行。
+
+    Raises:
+        HTTPException(400): 掩码重提交无法比对存量密钥（工单 09）或非法 JSON。
+    """
+    try:
+        normalized = _normalize_presets_value(value, db)
+        save_presets(db, json.loads(normalized))
+    except (ProviderConfigError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return db.execute(
+        select(Setting).where(Setting.key == SETTING_KEY_PROVIDER_PRESETS)
+    ).scalar_one()
+
+
 def _display_value(setting: Setting) -> str | None:
     """对外回显的设置值：provider_presets 做结构化掩码（仅剔除密钥），
     其余加密键整体掩码。"""
@@ -172,12 +190,7 @@ def update_setting(
         raise HTTPException(status_code=404, detail=f"Setting '{key}' not found")
 
     if key == SETTING_KEY_PROVIDER_PRESETS:
-        try:
-            value = _normalize_presets_value(setting_data.value, db)
-            save_presets(db, json.loads(value))
-        except (ProviderConfigError, json.JSONDecodeError) as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        db.commit()
+        result = _write_presets_setting(setting_data.value, db)
         db.refresh(result)
     elif key in _ENCRYPTED_SINGLE_KEYS:
         if _looks_masked(setting_data.value):
@@ -210,19 +223,24 @@ def create_setting(
     if existing:
         raise HTTPException(status_code=400, detail=f"Setting '{setting_data.key}' already exists")
 
-    is_encrypted = setting_data.key in _ENCRYPTED_SINGLE_KEYS
-    value = setting_data.value
-    if setting_data.key in _ENCRYPTED_SINGLE_KEYS and value and not _looks_masked(value):
-        value = secret_store.encrypt_secret(value)
+    if setting_data.key == SETTING_KEY_PROVIDER_PRESETS:
+        # 写入加密统一收口（与 PUT 同路径，工单 08）：内嵌 api_key 落库
+        # 即为密文，无明文窗口；掩码重提交按同一规范化规则拒绝
+        setting = _write_presets_setting(setting_data.value, db)
+    else:
+        is_encrypted = setting_data.key in _ENCRYPTED_SINGLE_KEYS
+        value = setting_data.value
+        if setting_data.key in _ENCRYPTED_SINGLE_KEYS and value and not _looks_masked(value):
+            value = secret_store.encrypt_secret(value)
 
-    setting = Setting(
-        key=setting_data.key,
-        value=value,
-        encrypted=is_encrypted,
-    )
-    db.add(setting)
-    db.commit()
-    db.refresh(setting)
+        setting = Setting(
+            key=setting_data.key,
+            value=value,
+            encrypted=is_encrypted,
+        )
+        db.add(setting)
+        db.commit()
+        db.refresh(setting)
 
     return SettingResponse(
         id=setting.id,
