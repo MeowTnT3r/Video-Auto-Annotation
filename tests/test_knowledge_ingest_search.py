@@ -59,6 +59,7 @@ class FakeEmbedder(BaseEmbedder):
     def __init__(self):
         self.seen_texts: List[str] = []
         self.fail = False
+        self.fail_dimension = False  # 模拟组装期模型加载失败（P1 工单 07）
 
     @property
     def model_name(self) -> str:
@@ -71,6 +72,8 @@ class FakeEmbedder(BaseEmbedder):
         return [[float(k in t) for k in self.KEYWORDS] for t in texts]
 
     def dimension(self) -> int:
+        if self.fail_dimension:
+            raise EmbedderError("嵌入模型加载失败")
         return 3
 
 

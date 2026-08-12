@@ -80,6 +80,10 @@ class BaseVectorStore(ABC):
 class SqliteVecVectorStore(BaseVectorStore):
     """sqlite-vec（vec0 虚拟表）实现，建在业务库同文件内。
 
+    dimension 缺省为 None：嵌入器未就绪拿不到维度时，沿用既有向量表
+    声明的维度；无既有表则进入降级形态（仅提供删除/清空等不依赖维度
+    的操作，写入/查询拒绝），待嵌入器恢复后按真实维度重建。
+
     reset_on_dimension_mismatch：仅供批量重新入库（全量重建）路径使用——
     嵌入模型维度切换后旧向量表不可复用，置 True 时维度不一致不再抛出
     而是清空旧表按新维度重建，避免新旧向量混存；默认 False 保持
@@ -89,14 +93,18 @@ class SqliteVecVectorStore(BaseVectorStore):
     def __init__(
         self,
         db_path: Union[str, Path],
-        dimension: int,
+        dimension: Optional[int] = None,
         reset_on_dimension_mismatch: bool = False,
     ):
         self._db_path = str(db_path)
-        self._dimension = int(dimension)
-        if self._dimension <= 0:
-            raise VectorStoreError(f"向量维度必须为正整数: {dimension}")
         self._reset_on_dimension_mismatch = bool(reset_on_dimension_mismatch)
+        if dimension is None:
+            dimension = self._read_table_dimension()
+        self._dimension: Optional[int] = (
+            None if dimension is None else int(dimension)
+        )
+        if self._dimension is not None and self._dimension <= 0:
+            raise VectorStoreError(f"向量维度必须为正整数: {dimension}")
         self._ensure_table()
 
     # -- 连接与建表 -------------------------------------------------
@@ -110,25 +118,42 @@ class SqliteVecVectorStore(BaseVectorStore):
         conn.enable_load_extension(False)
         return conn
 
+    def _read_table_dimension(self) -> Optional[int]:
+        """读取既有向量表声明的维度；无表、无法解析或读取失败时返回 None。"""
+        try:
+            with closing(self._connect()) as conn:
+                row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    (VECTOR_TABLE,),
+                ).fetchone()
+        except sqlite3.Error as e:
+            logger.warning(f"读取向量表维度失败，按维度未知处理: {e}")
+            return None
+        if row is None:
+            return None
+        match = re.search(r"float\[(\d+)\]", row[0] or "")
+        return int(match.group(1)) if match else None
+
     def _ensure_table(self) -> None:
-        """建 vec0 虚拟表；已存在时校验维度，不一致需走全量重建。"""
+        """建 vec0 虚拟表；已存在时校验维度，不一致需走全量重建。
+
+        维度未知（降级形态）时不建表：等待嵌入器恢复后按真实维度重建。
+        """
+        if self._dimension is None:
+            return
         with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-                (VECTOR_TABLE,),
-            ).fetchone()
-            needs_create = row is None
-            if row is not None:
-                match = re.search(r"float\[(\d+)\]", row[0] or "")
-                if match and int(match.group(1)) != self._dimension:
+            table_dimension = self._read_table_dimension()
+            needs_create = table_dimension is None
+            if table_dimension is not None:
+                if table_dimension != self._dimension:
                     if not self._reset_on_dimension_mismatch:
                         raise VectorStoreError(
-                            f"向量表维度为 {match.group(1)}，与嵌入模型维度 "
+                            f"向量表维度为 {table_dimension}，与嵌入模型维度 "
                             f"{self._dimension} 不一致；切换模型维度后需清空向量表"
                             "并走全量重建路径（重新入库）"
                         )
                     logger.warning(
-                        f"向量表维度 {match.group(1)} 与嵌入模型维度 "
+                        f"向量表维度 {table_dimension} 与嵌入模型维度 "
                         f"{self._dimension} 不一致：清空旧向量表"
                         "（批量重新入库路径，不保留旧维度向量）"
                     )
@@ -155,6 +180,10 @@ class SqliteVecVectorStore(BaseVectorStore):
         return cast(bytes, sqlite_vec.serialize_float32(list(vector)))
 
     def _validate_vector(self, vector: Sequence[float]) -> None:
+        if self._dimension is None:
+            raise VectorStoreError(
+                "向量表未初始化：嵌入器未就绪，无法写入或查询向量"
+            )
         if len(vector) != self._dimension:
             raise VectorStoreError(
                 f"向量维度 {len(vector)} 与向量表维度 {self._dimension} 不一致"
@@ -216,6 +245,8 @@ class SqliteVecVectorStore(BaseVectorStore):
         ]
 
     def delete_annotation(self, annotation_id: int) -> int:
+        if self._dimension is None and self._read_table_dimension() is None:
+            return 0  # 无既有向量表：无向量可删（降级形态）
         try:
             with closing(self._connect()) as conn:
                 cursor = conn.execute(

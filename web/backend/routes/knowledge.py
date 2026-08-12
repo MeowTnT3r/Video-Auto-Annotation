@@ -44,7 +44,7 @@ def _knowledge_unavailable(error: Exception) -> HTTPException:
 
 
 def get_knowledge_service(db: Session = Depends(get_db)) -> KnowledgeService:
-    """按当前配置组装知识库服务（嵌入器首次使用时才加载模型）。"""
+    """按当前配置组装知识库服务（嵌入器未就绪时降级组装，不阻断检索与失效）。"""
     try:
         return build_knowledge_service(db)
     except (EmbedderError, VectorStoreError) as e:

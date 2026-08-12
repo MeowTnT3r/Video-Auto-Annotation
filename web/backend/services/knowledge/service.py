@@ -501,11 +501,20 @@ def build_knowledge_service(
     reset_vector_table_on_dimension_mismatch：仅供批量重新入库入口使用——
     嵌入模型维度切换后旧向量表不可复用，置 True 时维度不一致自动清空
     重建（随后全量重新入库），不出现新旧向量混存。
+
+    嵌入器未就绪（加载失败）不阻断组装：维度未知时向量存储进入降级形态
+    （沿用既有向量表维度），检索向量路降级为空召回并记录告警，关键词路、
+    失效清除与入库结果反馈不受影响；服务按请求组装，嵌入器恢复后自然恢复。
     """
     embedder = get_embedder(db)
+    try:
+        dimension: Optional[int] = embedder.dimension()
+    except EmbedderError as e:
+        logger.warning(f"嵌入器未就绪，向量路降级为空召回: {e}")
+        dimension = None
     vector_store = SqliteVecVectorStore(
         DB_PATH,
-        dimension=embedder.dimension(),
+        dimension=dimension,
         reset_on_dimension_mismatch=reset_vector_table_on_dimension_mismatch,
     )
     fts_store = SqliteFTSStore(DB_PATH)
