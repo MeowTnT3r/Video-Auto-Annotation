@@ -2,16 +2,21 @@
 
 import json
 from collections.abc import Iterator
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..schemas import ChatRequest
-from ..services.agent import AgentService, OpenAIStreamingChatModel, build_agent_service
+from ..services.agent import (
+    AgentService,
+    AgentStateCheckpointer,
+    OpenAIStreamingChatModel,
+    build_agent_service,
+)
 from ..services.chat_provider_config import ChatProviderConfigError, get_chat_provider_config
 
 router = APIRouter(tags=["Chat"])
@@ -46,20 +51,29 @@ class UnavailableAgentService:
     def __init__(self, error: ChatProviderConfigError) -> None:
         self._error = error
 
-    def stream_reply(self, message: str) -> Iterator[str]:
+    def stream_reply(self, message: str, thread_id: str) -> Iterator[str]:
         raise self._error
         yield  # pragma: no cover - makes this method an iterator
 
 
+def get_agent_checkpointer(request: Request) -> AgentStateCheckpointer:
+    """Return the process-wide checkpointer from the app lifespan state."""
+    return cast(AgentStateCheckpointer, request.app.state.agent_checkpointer)
+
+
 def get_agent_service(
     db: Session = Depends(get_db),
+    checkpointer: AgentStateCheckpointer = Depends(get_agent_checkpointer),
 ) -> AgentService | UnavailableAgentService:
     """Assemble the production Agent from the authoritative Setting values."""
     try:
         config = get_chat_provider_config(db)
     except ChatProviderConfigError as error:
         return UnavailableAgentService(error)
-    return build_agent_service(OpenAIStreamingChatModel(config))
+    return build_agent_service(
+        OpenAIStreamingChatModel(config),
+        checkpointer=checkpointer.saver,
+    )
 
 
 def _sse(event: SSEEventName, payload: SSEPayload) -> str:
@@ -78,7 +92,7 @@ def chat(
     def events() -> Iterator[str]:
         sequence = 0
         try:
-            for delta in service.stream_reply(request.message):
+            for delta in service.stream_reply(request.message, thread_id):
                 sequence += 1
                 yield _sse(
                     "text_delta",

@@ -10,6 +10,7 @@ import os
 from .database import init_db, engine, Base
 from .models import Task, VideoAnnotationRecord, Tag, Setting
 from .services.ws_manager import ws_manager
+from .services.agent import create_agent_checkpointer
 from .routes.tags import router as tags_router
 from .routes.tasks import router as tasks_router
 from .routes.annotations import router as annotations_router
@@ -40,8 +41,13 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing database...")
     init_db()
     _init_default_data()
+    agent_checkpointer = create_agent_checkpointer()
+    app.state.agent_checkpointer = agent_checkpointer
     logger.info("Database initialized successfully")
-    yield
+    try:
+        yield
+    finally:
+        agent_checkpointer.close()
     logger.info("Shutting down...")
 
 
