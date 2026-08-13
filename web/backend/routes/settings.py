@@ -26,13 +26,18 @@ from ..services.provider_registry import (
     save_presets,
 )
 from ..services import secret_store
+from ..services.chat_model_config import (
+    ChatModelConfigError,
+    SETTING_KEY_CHAT_API_KEY,
+    validate_chat_model_setting,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
 #: 需要加密持久化的单值设置键（工单 03）
-_ENCRYPTED_SINGLE_KEYS = (LEGACY_KEY_API_KEY,)
+_ENCRYPTED_SINGLE_KEYS = (LEGACY_KEY_API_KEY, SETTING_KEY_CHAT_API_KEY)
 
 
 #: _mask_value 产出的掩码形态：首3位 + 连续星号（≥ 3）+ 尾3位
@@ -50,6 +55,19 @@ def _looks_masked(value: str) -> bool:
     if set(value) <= {"*", "\u2022"}:
         return True
     return bool(_MASK_DISPLAY_RE.match(value))
+
+
+def _validate_chat_setting_submission(key: str, value: str) -> None:
+    """统一校验 PUT/POST 提交的对话模型设置。"""
+    if key == SETTING_KEY_CHAT_API_KEY and _looks_masked(value):
+        raise HTTPException(
+            status_code=400,
+            detail="chat_api_key 不能提交掩码回显值，请重新填写完整密钥。",
+        )
+    try:
+        validate_chat_model_setting(key, value)
+    except ChatModelConfigError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 def _normalize_presets_value(value: str, db: Session) -> str:
@@ -189,6 +207,8 @@ def update_setting(
     if not result:
         raise HTTPException(status_code=404, detail=f"Setting '{key}' not found")
 
+    _validate_chat_setting_submission(key, setting_data.value)
+
     if key == SETTING_KEY_PROVIDER_PRESETS:
         result = _write_presets_setting(setting_data.value, db)
         db.refresh(result)
@@ -222,6 +242,8 @@ def create_setting(
     existing = db.execute(select(Setting).where(Setting.key == setting_data.key)).scalar_one_or_none()
     if existing:
         raise HTTPException(status_code=400, detail=f"Setting '{setting_data.key}' already exists")
+
+    _validate_chat_setting_submission(setting_data.key, setting_data.value)
 
     if setting_data.key == SETTING_KEY_PROVIDER_PRESETS:
         # 写入加密统一收口（与 PUT 同路径，工单 08）：内嵌 api_key 落库

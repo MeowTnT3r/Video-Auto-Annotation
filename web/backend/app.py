@@ -130,9 +130,11 @@ def _init_default_data():
     # 此后 Setting 表为配置唯一权威（ADR-0002）；
     # 存量明文密钥在种子/迁移路径上自动加密转换（工单 03）
     from .services.provider_registry import ensure_secrets_encrypted, seed_provider_settings
+    from .services.chat_model_config import ensure_chat_model_settings
 
     seed_db: Session = SessionLocal()
     try:
+        ensure_chat_model_settings(seed_db)
         seed_provider_settings(seed_db)
         ensure_secrets_encrypted(seed_db)
     except Exception as e:
