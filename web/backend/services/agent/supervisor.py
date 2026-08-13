@@ -20,8 +20,8 @@ from .service import (
     AgentService,
     ChatTurn,
     ConversationState,
-    _inject_memories,
-    _messages_to_prompt,
+    inject_memories,
+    messages_to_prompt,
 )
 from .store import recall_memories
 from .task_tools import ToolSpec
@@ -81,7 +81,7 @@ class ToolSet(Protocol):
 class SupervisorState(ConversationState):
     """Conversation state plus the supervisor's routing decision."""
 
-    route: str
+    route: Literal["task", "chat"]
 
 
 class ToolCallStartEvent(TypedDict):
@@ -108,9 +108,9 @@ def _latest_user_message(messages: Sequence[ChatTurn]) -> str:
 
 
 def _base_prompt(messages: Sequence[ChatTurn], store) -> str:
-    prompt = _messages_to_prompt(list(messages))
+    prompt = messages_to_prompt(list(messages))
     if store is not None:
-        prompt = _inject_memories(prompt, recall_memories(store))
+        prompt = inject_memories(prompt, recall_memories(store))
     return prompt
 
 
@@ -150,7 +150,9 @@ def build_supervisor_agent_service(
 
     def supervisor(state: SupervisorState) -> dict[str, str]:
         route = model.classify(_latest_user_message(state["messages"])).strip().lower()
-        return {"route": route if route in {"task", "chat"} else "chat"}
+        if route in {"task", "chat"}:
+            return {"route": route}
+        return {"route": "chat"}
 
     def chat_agent(
         state: SupervisorState,

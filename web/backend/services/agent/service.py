@@ -44,7 +44,7 @@ class AgentService:
         )
 
 
-def _messages_to_prompt(messages: list[ChatTurn]) -> str:
+def messages_to_prompt(messages: list[ChatTurn]) -> str:
     """Render persisted turns into one prompt for the chat model.
 
     The first user turn is passed through unchanged to preserve the existing
@@ -62,7 +62,7 @@ def _messages_to_prompt(messages: list[ChatTurn]) -> str:
     return "\n".join(lines)
 
 
-def _inject_memories(prompt: str, memories: list[str]) -> str:
+def inject_memories(prompt: str, memories: list[str]) -> str:
     """Prefix recalled long-term memories so the model can use them."""
     if not memories:
         return prompt
@@ -85,9 +85,9 @@ def build_agent_service(
     """
 
     def respond(state: ConversationState, writer: StreamWriter) -> dict[str, object]:
-        prompt = _messages_to_prompt(state["messages"])
+        prompt = messages_to_prompt(state["messages"])
         if store is not None:
-            prompt = _inject_memories(prompt, recall_memories(store))
+            prompt = inject_memories(prompt, recall_memories(store))
         deltas: list[str] = []
         for delta in model.stream(prompt):
             deltas.append(delta)
