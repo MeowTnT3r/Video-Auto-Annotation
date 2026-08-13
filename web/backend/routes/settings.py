@@ -58,7 +58,7 @@ def _looks_masked(value: str) -> bool:
 
 
 def _validate_chat_setting_submission(key: str, value: str) -> None:
-    """统一校验 PUT/POST 提交的对话模型设置。"""
+    """统一校验 PUT/POST 提交的对话 Provider 设置。"""
     if key == SETTING_KEY_CHAT_API_KEY and _looks_masked(value):
         raise HTTPException(
             status_code=400,
