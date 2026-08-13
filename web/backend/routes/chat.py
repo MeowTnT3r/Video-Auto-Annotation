@@ -15,14 +15,21 @@ from ..services.agent import (
     AgentService,
     AgentStateCheckpointer,
     LongTermMemoryStore,
-    OpenAIStreamingChatModel,
-    build_agent_service,
+    OpenAISupervisorChatModel,
+    TaskToolSet,
+    build_supervisor_agent_service,
 )
 from ..services.chat_provider_config import ChatProviderConfigError, get_chat_provider_config
 
 router = APIRouter(tags=["Chat"])
 
-SSEEventName = Literal["text_delta", "error", "done"]
+SSEEventName = Literal[
+    "text_delta",
+    "tool_call_start",
+    "tool_call_result",
+    "error",
+    "done",
+]
 
 
 class TextDeltaPayload(TypedDict):
@@ -43,7 +50,27 @@ class DonePayload(TypedDict):
     sequence: int
 
 
-SSEPayload = TextDeltaPayload | ErrorPayload | DonePayload
+class ToolCallStartPayload(TypedDict):
+    thread_id: str
+    sequence: int
+    name: str
+    arguments: dict
+
+
+class ToolCallResultPayload(TypedDict):
+    thread_id: str
+    sequence: int
+    name: str
+    result: dict
+
+
+SSEPayload = (
+    TextDeltaPayload
+    | ToolCallStartPayload
+    | ToolCallResultPayload
+    | ErrorPayload
+    | DonePayload
+)
 
 
 class UnavailableAgentService:
@@ -77,8 +104,9 @@ def get_agent_service(
         config = get_chat_provider_config(db)
     except ChatProviderConfigError as error:
         return UnavailableAgentService(error)
-    return build_agent_service(
-        OpenAIStreamingChatModel(config),
+    return build_supervisor_agent_service(
+        OpenAISupervisorChatModel(config),
+        TaskToolSet(db),
         checkpointer=checkpointer.saver,
         store=store.store,
     )
@@ -100,12 +128,9 @@ def chat(
     def events() -> Iterator[str]:
         sequence = 0
         try:
-            for delta in service.stream_reply(request.message, thread_id):
+            for item in service.stream_reply(request.message, thread_id):
                 sequence += 1
-                yield _sse(
-                    "text_delta",
-                    {"thread_id": thread_id, "sequence": sequence, "delta": delta},
-                )
+                yield _stream_item_sse(item, thread_id, sequence)
         except ChatProviderConfigError as error:
             sequence += 1
             yield _sse(
@@ -124,4 +149,49 @@ def chat(
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
+    """Serialize one graph stream item into its SSE event."""
+    if isinstance(item, str):
+        return _sse(
+            "text_delta",
+            {"thread_id": thread_id, "sequence": sequence, "delta": item},
+        )
+    if not isinstance(item, dict):
+        return _unrecognized_item_sse(thread_id, sequence)
+    kind = item.get("type")
+    if kind == "tool_call_start":
+        return _sse(
+            "tool_call_start",
+            {
+                "thread_id": thread_id,
+                "sequence": sequence,
+                "name": cast(str, item.get("name")),
+                "arguments": cast(dict, item.get("arguments", {})),
+            },
+        )
+    if kind == "tool_call_result":
+        return _sse(
+            "tool_call_result",
+            {
+                "thread_id": thread_id,
+                "sequence": sequence,
+                "name": cast(str, item.get("name")),
+                "result": cast(dict, item.get("result")),
+            },
+        )
+    return _unrecognized_item_sse(thread_id, sequence)
+
+
+def _unrecognized_item_sse(thread_id: str, sequence: int) -> str:
+    return _sse(
+        "error",
+        {
+            "thread_id": thread_id,
+            "sequence": sequence,
+            "code": "internal_stream_error",
+            "message": "对话服务返回了无法识别的事件。",
+        },
     )

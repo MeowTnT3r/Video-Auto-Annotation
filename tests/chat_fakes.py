@@ -11,3 +11,45 @@ class ScriptedStreamingChatModel:
     def stream(self, prompt: str):
         self.prompts.append(prompt)
         yield from self._chunks
+
+
+class ScriptedSupervisorModel:
+    """Deterministic Supervisor replacement: scripted routes, tool calls, answers."""
+
+    def __init__(
+        self,
+        routes: list[str] | None = None,
+        tool_calls: list[list[object]] | None = None,
+        answers: list[list[str]] | None = None,
+    ) -> None:
+        self._routes = list(routes or [])
+        self._tool_calls = [list(calls) for calls in (tool_calls or [])]
+        self._answers = [list(chunks) for chunks in (answers or [])]
+        self.classify_prompts: list[str] = []
+        self.choose_prompts: list[str] = []
+        self.stream_prompts: list[str] = []
+
+    def classify(self, prompt: str) -> str:
+        self.classify_prompts.append(prompt)
+        return self._routes.pop(0) if self._routes else "chat"
+
+    def choose_tool(self, prompt: str, tools):
+        self.choose_prompts.append(prompt)
+        return self._tool_calls.pop(0) if self._tool_calls else []
+
+    def stream(self, prompt: str):
+        self.stream_prompts.append(prompt)
+        yield from (self._answers.pop(0) if self._answers else [""])
+
+
+class StubToolSet:
+    """Tool-set replacement: records calls and returns scripted results."""
+
+    def __init__(self, results: dict[str, dict] | None = None) -> None:
+        self.specs: list = []
+        self._results = dict(results or {})
+        self.calls: list[tuple[str, dict]] = []
+
+    def execute(self, name: str, arguments: dict) -> dict:
+        self.calls.append((name, arguments))
+        return self._results[name]

@@ -8,12 +8,19 @@ from .checkpoint import (
 )
 from .foundation import ChatModel, build_minimal_agent_graph
 from .openai_model import OpenAIStreamingChatModel
+from .openai_model import OpenAISupervisorChatModel
 from .service import (
     AgentService,
     ChatTurn,
     ConversationState,
     StreamingChatModel,
     build_agent_service,
+)
+from .supervisor import (
+    MAX_TOOL_STEPS,
+    SupervisorChatModel,
+    ToolCall,
+    build_supervisor_agent_service,
 )
 from .store import (
     DEFAULT_MEMORY_NAMESPACE,
@@ -22,6 +29,7 @@ from .store import (
     recall_memories,
     write_memory,
 )
+from .task_tools import TaskToolError, TaskToolSet, ToolSpec
 
 __all__ = [
     "AgentService",
@@ -32,10 +40,18 @@ __all__ = [
     "DEFAULT_MEMORY_NAMESPACE",
     "DEFAULT_AGENT_STATE_PATH",
     "LongTermMemoryStore",
+    "MAX_TOOL_STEPS",
+    "OpenAISupervisorChatModel",
     "OpenAIStreamingChatModel",
     "StreamingChatModel",
+    "SupervisorChatModel",
+    "TaskToolError",
+    "TaskToolSet",
+    "ToolCall",
+    "ToolSpec",
     "build_agent_service",
     "build_minimal_agent_graph",
+    "build_supervisor_agent_service",
     "create_agent_checkpointer",
     "create_long_term_memory_store",
     "get_agent_state_path",

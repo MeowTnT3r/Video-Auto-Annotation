@@ -1,10 +1,18 @@
-"""OpenAI-compatible streaming model adapter for conversations."""
+"""OpenAI-compatible model adapters for conversations."""
 
-from collections.abc import Iterator
+import json
+from collections.abc import Iterator, Sequence
 
 from openai import OpenAI
+from openai.types.chat import ChatCompletionFunctionToolParam
 
 from ..chat_provider_config import ChatProviderConfig
+from .supervisor import (
+    SUPERVISOR_SYSTEM_PROMPT,
+    TASK_AGENT_SYSTEM_PROMPT,
+    ToolCall,
+)
+from .task_tools import ToolSpec
 
 
 class OpenAIStreamingChatModel:
@@ -23,3 +31,70 @@ class OpenAIStreamingChatModel:
         for chunk in stream:
             if chunk.choices and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
+
+
+def _to_openai_tool(spec: ToolSpec) -> ChatCompletionFunctionToolParam:
+    return {
+        "type": "function",
+        "function": {
+            "name": spec.name,
+            "description": spec.description,
+            "parameters": spec.parameters,
+        },
+    }
+
+
+def _parse_tool_arguments(raw: str | None) -> dict:
+    try:
+        parsed = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
+    """Supervisor contract backed by one OpenAI-compatible chat endpoint."""
+
+    def classify(self, prompt: str) -> str:
+        response = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": SUPERVISOR_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.0,
+            max_tokens=8,
+        )
+        text = (response.choices[0].message.content or "").strip().lower()
+        return "task" if text.startswith("task") else "chat"
+
+    def choose_tool(
+        self,
+        prompt: str,
+        tools: Sequence[ToolSpec],
+    ) -> list[ToolCall]:
+        response = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": TASK_AGENT_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            tools=[_to_openai_tool(spec) for spec in tools],
+            tool_choice="auto",
+            temperature=0.0,
+        )
+        message = response.choices[0].message
+        if not message.tool_calls:
+            return []
+        calls: list[ToolCall] = []
+        for tool_call in message.tool_calls:
+            function = getattr(tool_call, "function", None)
+            if function is None:
+                continue
+            calls.append(
+                ToolCall(
+                    name=function.name,
+                    arguments=_parse_tool_arguments(function.arguments),
+                )
+            )
+        return calls
