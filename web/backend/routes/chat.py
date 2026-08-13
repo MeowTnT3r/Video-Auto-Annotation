@@ -14,6 +14,7 @@ from ..schemas import ChatRequest
 from ..services.agent import (
     AgentService,
     AgentStateCheckpointer,
+    LongTermMemoryStore,
     OpenAIStreamingChatModel,
     build_agent_service,
 )
@@ -61,9 +62,15 @@ def get_agent_checkpointer(request: Request) -> AgentStateCheckpointer:
     return cast(AgentStateCheckpointer, request.app.state.agent_checkpointer)
 
 
+def get_agent_store(request: Request) -> LongTermMemoryStore:
+    """Return the process-wide long-term memory store from the app lifespan state."""
+    return cast(LongTermMemoryStore, request.app.state.agent_store)
+
+
 def get_agent_service(
     db: Session = Depends(get_db),
     checkpointer: AgentStateCheckpointer = Depends(get_agent_checkpointer),
+    store: LongTermMemoryStore = Depends(get_agent_store),
 ) -> AgentService | UnavailableAgentService:
     """Assemble the production Agent from the authoritative Setting values."""
     try:
@@ -73,6 +80,7 @@ def get_agent_service(
     return build_agent_service(
         OpenAIStreamingChatModel(config),
         checkpointer=checkpointer.saver,
+        store=store.store,
     )
 
 

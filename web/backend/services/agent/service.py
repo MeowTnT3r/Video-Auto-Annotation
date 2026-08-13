@@ -7,6 +7,8 @@ from typing import Annotated, Literal, Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
 
+from .store import recall_memories
+
 
 class StreamingChatModel(Protocol):
     """Small streaming contract shared by production and deterministic models."""
@@ -60,16 +62,32 @@ def _messages_to_prompt(messages: list[ChatTurn]) -> str:
     return "\n".join(lines)
 
 
-def build_agent_service(model: StreamingChatModel, checkpointer=None) -> AgentService:
+def _inject_memories(prompt: str, memories: list[str]) -> str:
+    """Prefix recalled long-term memories so the model can use them."""
+    if not memories:
+        return prompt
+    rendered = "\n".join(f"- {memory}" for memory in memories)
+    return f"以下是此前记住的长期记忆，回答时可参考：\n{rendered}\n\n{prompt}"
+
+
+def build_agent_service(
+    model: StreamingChatModel,
+    checkpointer=None,
+    store=None,
+) -> AgentService:
     """Assemble the conversation graph around an injected model.
 
     When a LangGraph checkpointer is supplied, the graph persists and restores
     ``messages`` by ``thread_id``. Without one the service remains useful for
-    contract tests that only inspect streaming behavior.
+    contract tests that only inspect streaming behavior. When a LangGraph
+    ``SqliteStore`` is supplied, remembered preferences and facts are recalled
+    by namespace and injected into the prompt before the model answers.
     """
 
     def respond(state: ConversationState, writer: StreamWriter) -> dict[str, object]:
         prompt = _messages_to_prompt(state["messages"])
+        if store is not None:
+            prompt = _inject_memories(prompt, recall_memories(store))
         deltas: list[str] = []
         for delta in model.stream(prompt):
             deltas.append(delta)

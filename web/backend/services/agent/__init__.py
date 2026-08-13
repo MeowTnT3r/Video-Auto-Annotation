@@ -15,6 +15,13 @@ from .service import (
     StreamingChatModel,
     build_agent_service,
 )
+from .store import (
+    DEFAULT_MEMORY_NAMESPACE,
+    LongTermMemoryStore,
+    create_long_term_memory_store,
+    recall_memories,
+    write_memory,
+)
 
 __all__ = [
     "AgentService",
@@ -22,11 +29,16 @@ __all__ = [
     "ChatModel",
     "ChatTurn",
     "ConversationState",
+    "DEFAULT_MEMORY_NAMESPACE",
     "DEFAULT_AGENT_STATE_PATH",
+    "LongTermMemoryStore",
     "OpenAIStreamingChatModel",
     "StreamingChatModel",
     "build_agent_service",
     "build_minimal_agent_graph",
     "create_agent_checkpointer",
+    "create_long_term_memory_store",
     "get_agent_state_path",
+    "recall_memories",
+    "write_memory",
 ]
