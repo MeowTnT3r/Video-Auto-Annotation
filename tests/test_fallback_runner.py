@@ -34,7 +34,7 @@ from web.backend.services import provider_registry as pr
 
 
 class FakeProvider(BaseProvider):
-    """测试用假 Provider：不触网，analyze_video_sync 返回合法分段载荷。"""
+    """测试用假 Provider：不触网，analyze 返回统一结构。"""
 
     name = "fake"
 
@@ -54,18 +54,14 @@ class FakeProvider(BaseProvider):
         self.model = model
 
     def analyze(self, prompt, image_paths, max_tokens=1024):
-        raise NotImplementedError
-
-    def analyze_video_sync(self, prompt, image_paths, max_tokens=1024):
-        payload = json.dumps({
+        return {
             "description": "fake description",
             "tags": [],
             "segments": [
                 {"start_seconds": 0, "end_seconds": 5, "description": "有人走过"},
             ],
-            "confidence_scores": None,
-        })
-        return {"content": [{"type": "text", "text": payload}]}
+            "confidence": None,
+        }
 
     def test_connection(self):
         return True
@@ -325,12 +321,51 @@ class TestUnexpectedExceptionScope:
 
 
 class TestDefaultAnalyzeFn:
-    def test_wraps_ticket04_pipeline_path(self):
-        """默认分析函数包装工单 04 后的分析调用路径 analyze_video_with_ai。"""
+    def test_consumes_provider_unified_analysis_result(self):
+        """生产降级链只调用 Provider 统一分析入口，不读取原始响应。"""
+
+        class UnifiedProvider(FakeProvider):
+            def __init__(self):
+                super().__init__()
+                self.analyze_calls = 0
+
+            def analyze(self, prompt, image_paths, max_tokens=1024):
+                self.analyze_calls += 1
+                return {
+                    "description": "structured description",
+                    "tags": ["daily_activity"],
+                    "segments": [
+                        {
+                            "start_seconds": 0.0,
+                            "end_seconds": 5.0,
+                            "description": "有人走过",
+                        }
+                    ],
+                    "confidence": {"daily_activity": 0.9},
+                }
+
+            def analyze_video_sync(self, prompt, image_paths, max_tokens=1024):
+                raise AssertionError("raw response entry must not be called")
+
+        provider = UnifiedProvider()
+        runner = fr.FallbackRunner([("only", provider)])
+
+        result = runner.analyze_video(
+            VIDEO_DATA, predefined_tags=["daily_activity"]
+        )
+
+        assert provider.analyze_calls == 1
+        assert result["description"] == "structured description"
+        assert result["tags"] == ["daily_activity"]
+        assert result["segments"][0]["end_seconds"] == 5.0
+        assert result["confidence_scores"] == {"daily_activity": 0.9}
+
+    def test_falls_back_between_unified_provider_entries(self):
+        """默认分析函数在统一 Provider 分析入口失败后执行降级。"""
         a, b = FakeProvider(), FakeProvider()
 
         class BrokenProvider(FakeProvider):
-            def analyze_video_sync(self, prompt, image_paths, max_tokens=1024):
+            def analyze(self, prompt, image_paths, max_tokens=1024):
                 raise fr.AIClientError("Failed after 3 retries. Last error: down")
 
         runner = fr.FallbackRunner([("broken", BrokenProvider()), ("fake-b", b)])
@@ -420,7 +455,7 @@ class TestCreateFallbackRunner:
         from src.video_agent.providers import default_registry
 
         class FailingFakeProvider(FakeProvider):
-            def analyze_video_sync(self, prompt, image_paths, max_tokens=1024):
+            def analyze(self, prompt, image_paths, max_tokens=1024):
                 raise RuntimeError("provider 'p-a' is down")
 
         default_registry.register("fake", FakeProvider)

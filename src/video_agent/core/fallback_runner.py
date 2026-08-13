@@ -1,7 +1,7 @@
 """
 FallbackRunner：降级链（Fallback Chain）执行器（工单 05）。
 
-包装工单 04 完成后的分析调用路径（analyze_video_with_ai）：
+通过 analyze_video_with_ai 消费 Provider 统一分析入口：
 - 主 Provider 重试耗尽（分析抛出异常）后，按降级链顺序切换到候选 Provider 继续执行
 - 分析环节的任何异常都视为该 Provider 失败并触发切换：已知异常按关键词归类，
   非预期异常归为通用失败（工单 10），不得跳过整条降级链直接冒泡
@@ -96,7 +96,7 @@ def _default_analyze(
     provider: BaseProvider,
     predefined_tags: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """默认分析函数：工单 04 后的分析调用路径（含分段重试/降级）。"""
+    """默认分析函数：消费 Provider 统一结果并保留分段重试/降级。"""
     return analyze_video_with_ai(
         video_data, client=provider, predefined_tags=predefined_tags
     )

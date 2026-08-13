@@ -8,7 +8,7 @@ from pathlib import Path
 # Assuming config.py and schemas.py are in the parent directory structure
 from ..core.config import settings, PROMPT_TEMPLATE
 from ..models.schemas import TagEnum, APIResponsePayload, VideoAnnotation
-from ..providers.base import ProviderCapabilities
+from ..providers.base import BaseProvider, ProviderCapabilities
 from ..providers.openai_compat import OPENAI_COMPATIBLE_CAPABILITIES
 from ..utils.ai_client import AIClient, AIClientError
 from .transport import TransportResult, select_transport_strategy
@@ -228,7 +228,7 @@ def analyze_with_ai(
     
     Args:
         video_data: Video processing data（含关键帧元数据：帧序号/fps/时间戳）
-        client: 分析客户端（AIClient 或实现 analyze_video_sync 的 BaseProvider）
+        client: 分析客户端（AIClient 或 BaseProvider）
         predefined_tags: Optional list of tag values to use in the prompt.
                         If None, falls back to TagEnum.get_all_values().
         
@@ -260,9 +260,19 @@ def analyze_with_ai(
 
     try:
         logger.info(f"Sending AI request for: {video_data['file_path']}")
-        result = client.analyze_video_sync(prompt, image_paths)
-        
-        parsed_result = AIResponseParser.parse(result)
+        if isinstance(client, BaseProvider):
+            provider_result = client.analyze(prompt, image_paths)
+            segments = provider_result.get("segments", [])
+            return {
+                "description": provider_result.get("description", ""),
+                "tags": provider_result.get("tags", []),
+                "confidence_scores": provider_result.get("confidence"),
+                "segments": segments,
+                "segments_parsed": bool(segments),
+            }
+
+        raw_result = client.analyze_video_sync(prompt, image_paths)
+        parsed_result = AIResponseParser.parse(raw_result)
         
         return {
             "description": parsed_result["description"],
@@ -333,7 +343,7 @@ def analyze_video_with_ai(
                     - "abnormality_reason": Optional[str]
                     - "duration_seconds": Optional[float]
                     - "keyframe_paths": List[str]
-        client: 分析客户端（AIClient 或实现 analyze_video_sync 的 BaseProvider）；
+        client: 分析客户端（AIClient 或 BaseProvider）；
                 为 None 时从 .env 配置创建 AIClient（仅 CLI 路径使用）。
         predefined_tags: Optional list of tag values for validation and prompt generation.
                         If None, falls back to TagEnum.get_all_values().

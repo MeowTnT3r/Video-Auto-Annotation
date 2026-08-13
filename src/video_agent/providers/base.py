@@ -98,12 +98,3 @@ class BaseProvider(abc.ABC):
         Returns:
             连接是否可用；不可用时抛出 ProviderError 并携带明确原因。
         """
-
-    def analyze_video_sync(
-        self,
-        prompt: str,
-        image_paths: List[str],
-        max_tokens: int = 1024,
-    ) -> Dict[str, Any]:
-        """兼容旧调用方的原始响应入口（返回未经结构化解析的载荷）。"""
-        raise NotImplementedError

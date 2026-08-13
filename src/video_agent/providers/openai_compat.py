@@ -78,15 +78,6 @@ class OpenAICompatibleProvider(BaseProvider):
             "confidence": parsed.get("confidence_scores"),
         }
 
-    def analyze_video_sync(
-        self,
-        prompt: str,
-        image_paths: List[str],
-        max_tokens: int = 1024,
-    ) -> Dict[str, Any]:
-        """兼容旧调用方的原始响应入口（委托给内部 AIClient）。"""
-        return self.client.analyze_video_sync(prompt, image_paths, max_tokens)
-
     def test_connection(self) -> bool:
         """
         连通性测试：向端点发起一次轻量 models 列表请求验证凭据与网络。
