@@ -193,6 +193,15 @@ class MessageResponse(BaseModel):
     data: Optional[Dict[str, Any]] = None
 
 
+class ChatRequest(BaseModel):
+    """One user turn sent to the SSE conversation endpoint."""
+
+    message: str = Field(..., min_length=1, description="用户消息")
+    thread_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=255, description="会话标识"
+    )
+
+
 class ErrorResponse(BaseModel):
     detail: str
     success: bool = False

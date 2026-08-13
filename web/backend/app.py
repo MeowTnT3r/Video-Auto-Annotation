@@ -15,6 +15,7 @@ from .routes.tasks import router as tasks_router
 from .routes.annotations import router as annotations_router
 from .routes.settings import router as settings_router
 from .routes.knowledge import router as knowledge_router
+from .routes.chat import router as chat_router
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ app.include_router(tasks_router)
 app.include_router(annotations_router)
 app.include_router(settings_router)
 app.include_router(knowledge_router)
+app.include_router(chat_router)
 
 
 def _init_default_data():
