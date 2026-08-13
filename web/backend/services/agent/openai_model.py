@@ -9,7 +9,6 @@ from openai.types.chat import ChatCompletionFunctionToolParam
 from ..chat_provider_config import ChatProviderConfig
 from .supervisor import (
     SUPERVISOR_SYSTEM_PROMPT,
-    TASK_AGENT_SYSTEM_PROMPT,
     ToolCall,
 )
 from .task_tools import ToolSpec
@@ -66,17 +65,22 @@ class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
             max_tokens=8,
         )
         text = (response.choices[0].message.content or "").strip().lower()
-        return "task" if text.startswith("task") else "chat"
+        if text.startswith("task"):
+            return "task"
+        if text.startswith("search"):
+            return "search"
+        return "chat"
 
     def choose_tool(
         self,
         prompt: str,
         tools: Sequence[ToolSpec],
+        system_prompt: str,
     ) -> list[ToolCall]:
         response = self._client.chat.completions.create(
             model=self._model,
             messages=[
-                {"role": "system", "content": TASK_AGENT_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ],
             tools=[_to_openai_tool(spec) for spec in tools],

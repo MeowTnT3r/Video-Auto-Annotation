@@ -16,6 +16,7 @@ from ..services.agent import (
     AgentStateCheckpointer,
     LongTermMemoryStore,
     OpenAISupervisorChatModel,
+    RetrievalToolSet,
     TaskToolSet,
     build_supervisor_agent_service,
 )
@@ -107,6 +108,7 @@ def get_agent_service(
     return build_supervisor_agent_service(
         OpenAISupervisorChatModel(config),
         TaskToolSet(db),
+        retrieval_tools=RetrievalToolSet(db),
         checkpointer=checkpointer.saver,
         store=store.store,
     )

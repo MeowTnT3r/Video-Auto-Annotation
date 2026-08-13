@@ -9,6 +9,7 @@ from .checkpoint import (
 from .foundation import ChatModel, build_minimal_agent_graph
 from .openai_model import OpenAIStreamingChatModel
 from .openai_model import OpenAISupervisorChatModel
+from .retrieval_tools import RetrievalToolError, RetrievalToolSet
 from .service import (
     AgentService,
     ChatTurn,
@@ -42,6 +43,8 @@ __all__ = [
     "LongTermMemoryStore",
     "MAX_TOOL_STEPS",
     "OpenAISupervisorChatModel",
+    "RetrievalToolError",
+    "RetrievalToolSet",
     "OpenAIStreamingChatModel",
     "StreamingChatModel",
     "SupervisorChatModel",

@@ -1,9 +1,8 @@
 """Supervisor graph: intent routing to sub-agents with a tool-calling loop.
 
-The supervisor classifies the latest user message and routes it either to the
-chat sub-agent (plain streaming answer) or the task-management sub-agent
-(function-calling loop over thin task-engine tools). Later P2 slices plug
-additional sub-agents into the same conditional routing seam.
+The supervisor classifies the latest user message and routes it to the chat
+sub-agent (plain streaming answer), the task-management sub-agent, or the
+retrieval sub-agent (function-calling loops over thin engine wrappers).
 """
 
 from __future__ import annotations
@@ -31,7 +30,9 @@ MAX_TOOL_STEPS = 6
 
 SUPERVISOR_SYSTEM_PROMPT = (
     "你是视频标注系统的消息路由器。判断用户最新消息的意图："
-    "若涉及标注任务的创建、查询、重试或取消，回答 task；否则回答 chat。"
+    "若涉及标注任务的创建、查询、重试或取消，回答 task；"
+    "若涉及知识库检索（找素材、问视频内容）或重新入库，回答 search；"
+    "其他回答 chat。"
     "只输出一个单词，不要输出其他内容。"
 )
 
@@ -39,6 +40,13 @@ TASK_AGENT_SYSTEM_PROMPT = (
     "你是视频标注系统的任务管理助手。根据用户需求调用可用工具完成标注任务的"
     "创建、查询、重试或取消；工具执行结果会回传给你，若工具失败请用中文向用户"
     "说明原因，不要输出技术错误码；最终用自然语言中文总结结果。"
+)
+
+RETRIEVAL_AGENT_SYSTEM_PROMPT = (
+    "你是视频标注系统的检索助手。用户询问视频素材时先调用 search_videos "
+    "检索知识库，再根据结果用中文回答并引用来源编号；需要让入库失败的"
+    "标注记录重新入库时调用 reingest_annotation。没有命中时明确告知用户"
+    "没有匹配素材；工具失败时用中文说明原因，不要输出技术错误码。"
 )
 
 
@@ -64,6 +72,7 @@ class SupervisorChatModel(Protocol):
         self,
         prompt: str,
         tools: Sequence[ToolSpec],
+        system_prompt: str,
     ) -> list[ToolCall]: ...
 
     def stream(self, prompt: str) -> Iterator[str]: ...
@@ -81,7 +90,7 @@ class ToolSet(Protocol):
 class SupervisorState(ConversationState):
     """Conversation state plus the supervisor's routing decision."""
 
-    route: Literal["task", "chat"]
+    route: Literal["task", "search", "chat"]
 
 
 class ToolCallStartEvent(TypedDict):
@@ -122,6 +131,31 @@ def _render_tool_result(name: str, result: dict[str, Any]) -> str:
     return f"工具 {name} 调用失败：{error}"
 
 
+def _format_seconds(value: Any) -> str:
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _render_citations(results: Sequence[dict[str, Any]]) -> str:
+    """Deterministic source-citation footer derived from actual search hits."""
+    if not results:
+        return ""
+    lines = ["来源引用："]
+    for result in results:
+        number = result.get("citation")
+        file_name = str(result.get("file_name") or "未知文件")
+        annotation_id = result.get("annotation_id")
+        detail = ""
+        start = result.get("start_seconds")
+        end = result.get("end_seconds")
+        if start is not None and end is not None:
+            detail = f"，分段 {_format_seconds(start)}–{_format_seconds(end)} 秒"
+        lines.append(f"{number}. {file_name}（标注记录 #{annotation_id}{detail}）")
+    return "\n".join(lines)
+
+
 def _stream_answer(
     model: SupervisorChatModel,
     prompt: str,
@@ -134,10 +168,74 @@ def _stream_answer(
     return {"messages": [{"role": "assistant", "content": "".join(deltas)}]}
 
 
+def _run_tool_loop(
+    model: SupervisorChatModel,
+    tools: ToolSet,
+    prompt: str,
+    system_prompt: str,
+    writer: StreamWriter,
+) -> tuple[str, int, list[tuple[str, dict[str, Any]]]]:
+    """Shared function-calling loop: emit tool events, feed results back.
+
+    Returns the accumulated prompt, the number of tool-calling iterations, and
+    the ordered ``(name, result)`` pairs so sub-agents can post-process the
+    last successful call of a given tool without duplicating the loop.
+    """
+    steps = 0
+    results: list[tuple[str, dict[str, Any]]] = []
+    while steps < MAX_TOOL_STEPS:
+        calls = model.choose_tool(prompt, list(tools.specs), system_prompt)
+        if not calls:
+            break
+        for call in calls:
+            writer(
+                {
+                    "type": "tool_call_start",
+                    "name": call.name,
+                    "arguments": call.arguments,
+                }
+            )
+            result = tools.execute(call.name, call.arguments)
+            writer(
+                {
+                    "type": "tool_call_result",
+                    "name": call.name,
+                    "result": result,
+                }
+            )
+            results.append((call.name, result))
+            prompt = f"{prompt}\n\n{_render_tool_result(call.name, result)}"
+        steps += 1
+    return prompt, steps, results
+
+
+def _last_successful_search(
+    results: Sequence[tuple[str, dict[str, Any]]],
+) -> dict[str, Any] | None:
+    """Most recent successful ``search_videos`` data, if any."""
+    for name, result in reversed(results):
+        if name != "search_videos" or not result.get("ok"):
+            continue
+        data = result.get("data")
+        if isinstance(data, dict) and isinstance(data.get("total"), int):
+            return data
+    return None
+
+
+class _EmptyToolSet:
+    """Fallback registry when no retrieval tools are injected (contract tests)."""
+
+    specs: Sequence[ToolSpec] = ()
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": False, "error": f"未知工具：{name}"}
+
+
 def build_supervisor_agent_service(
     model: SupervisorChatModel,
     tools: ToolSet,
     *,
+    retrieval_tools: ToolSet | None = None,
     checkpointer=None,
     store=None,
 ) -> AgentService:
@@ -147,10 +245,11 @@ def build_supervisor_agent_service(
     ``build_agent_service``: without them the graph still runs for contract
     tests that only inspect streaming and routing behavior.
     """
+    retrieval = retrieval_tools if retrieval_tools is not None else _EmptyToolSet()
 
     def supervisor(state: SupervisorState) -> dict[str, str]:
         route = model.classify(_latest_user_message(state["messages"])).strip().lower()
-        if route in {"task", "chat"}:
+        if route in {"task", "search", "chat"}:
             return {"route": route}
         return {"route": "chat"}
 
@@ -165,29 +264,9 @@ def build_supervisor_agent_service(
         writer: StreamWriter,
     ) -> dict[str, object]:
         prompt = _base_prompt(state["messages"], store)
-        steps = 0
-        while steps < MAX_TOOL_STEPS:
-            calls = model.choose_tool(prompt, list(tools.specs))
-            if not calls:
-                break
-            for call in calls:
-                writer(
-                    {
-                        "type": "tool_call_start",
-                        "name": call.name,
-                        "arguments": call.arguments,
-                    }
-                )
-                result = tools.execute(call.name, call.arguments)
-                writer(
-                    {
-                        "type": "tool_call_result",
-                        "name": call.name,
-                        "result": result,
-                    }
-                )
-                prompt = f"{prompt}\n\n{_render_tool_result(call.name, result)}"
-            steps += 1
+        prompt, steps, _results = _run_tool_loop(
+            model, tools, prompt, TASK_AGENT_SYSTEM_PROMPT, writer
+        )
 
         if steps >= MAX_TOOL_STEPS:
             answer = "抱歉，任务操作连续多次调用工具仍未完成，请稍后重试。"
@@ -195,16 +274,57 @@ def build_supervisor_agent_service(
             return {"messages": [{"role": "assistant", "content": answer}]}
         return _stream_answer(model, prompt, writer)
 
+    def search_agent(
+        state: SupervisorState,
+        writer: StreamWriter,
+    ) -> dict[str, object]:
+        prompt = _base_prompt(state["messages"], store)
+        prompt, steps, results = _run_tool_loop(
+            model, retrieval, prompt, RETRIEVAL_AGENT_SYSTEM_PROMPT, writer
+        )
+        last_search = _last_successful_search(results)
+
+        if steps >= MAX_TOOL_STEPS:
+            answer = "抱歉，检索操作连续多次调用工具仍未完成，请稍后重试。"
+            writer(answer)
+            return {"messages": [{"role": "assistant", "content": answer}]}
+
+        # 空库/无命中：确定性回答，不依赖模型措辞，也不以错误事件呈现。
+        if last_search is not None and not last_search.get("total"):
+            answer = "知识库中没有匹配的素材。"
+            writer(answer)
+            return {"messages": [{"role": "assistant", "content": answer}]}
+
+        if last_search is not None:
+            prompt = (
+                f"{prompt}\n\n请根据上述检索结果回答用户问题，"
+                "并在回答中引用来源编号（如 [1]）。"
+            )
+
+        deltas = list(model.stream(prompt))
+        for delta in deltas:
+            writer(delta)
+        content = "".join(deltas)
+        if last_search is not None and last_search.get("total"):
+            citations = _render_citations(last_search.get("results", []))
+            if citations:
+                suffix = "\n\n" + citations
+                content += suffix
+                writer(suffix)
+        return {"messages": [{"role": "assistant", "content": content}]}
+
     builder = StateGraph(SupervisorState)
     builder.add_node("supervisor", supervisor)
     builder.add_node("chat_agent", chat_agent)
     builder.add_node("task_agent", task_agent)
+    builder.add_node("search_agent", search_agent)
     builder.add_edge(START, "supervisor")
     builder.add_conditional_edges(
         "supervisor",
         lambda state: state["route"],
-        {"chat": "chat_agent", "task": "task_agent"},
+        {"chat": "chat_agent", "task": "task_agent", "search": "search_agent"},
     )
     builder.add_edge("chat_agent", END)
     builder.add_edge("task_agent", END)
+    builder.add_edge("search_agent", END)
     return AgentService(builder.compile(checkpointer=checkpointer))

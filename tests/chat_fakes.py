@@ -27,14 +27,16 @@ class ScriptedSupervisorModel:
         self._answers = [list(chunks) for chunks in (answers or [])]
         self.classify_prompts: list[str] = []
         self.choose_prompts: list[str] = []
+        self.choose_system_prompts: list[str] = []
         self.stream_prompts: list[str] = []
 
     def classify(self, prompt: str) -> str:
         self.classify_prompts.append(prompt)
         return self._routes.pop(0) if self._routes else "chat"
 
-    def choose_tool(self, prompt: str, tools):
+    def choose_tool(self, prompt: str, tools, system_prompt: str = ""):
         self.choose_prompts.append(prompt)
+        self.choose_system_prompts.append(system_prompt)
         return self._tool_calls.pop(0) if self._tool_calls else []
 
     def stream(self, prompt: str):
