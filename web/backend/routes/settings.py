@@ -26,10 +26,10 @@ from ..services.provider_registry import (
     save_presets,
 )
 from ..services import secret_store
-from ..services.chat_model_config import (
-    ChatModelConfigError,
+from ..services.chat_provider_config import (
+    ChatProviderConfigError,
     SETTING_KEY_CHAT_API_KEY,
-    validate_chat_model_setting,
+    validate_chat_provider_setting,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,8 +65,8 @@ def _validate_chat_setting_submission(key: str, value: str) -> None:
             detail="chat_api_key 不能提交掩码回显值，请重新填写完整密钥。",
         )
     try:
-        validate_chat_model_setting(key, value)
-    except ChatModelConfigError as e:
+        validate_chat_provider_setting(key, value)
+    except ChatProviderConfigError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 

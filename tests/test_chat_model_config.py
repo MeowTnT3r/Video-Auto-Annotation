@@ -1,4 +1,4 @@
-"""对话模型配置的设置 API 与配置读取接缝测试。"""
+"""对话 Provider 配置的设置 API 与配置读取接缝测试。"""
 
 import os
 import sys
@@ -13,6 +13,22 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import web.backend.database as db_module
 from web.backend.models import Setting
+
+
+def _configure_chat_provider(client, api_key="authoritative-chat-secret"):
+    """经公共设置 API 写入一套完整对话 Provider 配置。"""
+    assert client.put(
+        "/api/settings/chat_base_url",
+        json={"value": "https://chat.example/v1"},
+    ).status_code == 200
+    assert client.put(
+        "/api/settings/chat_model",
+        json={"value": "chat-model-v1"},
+    ).status_code == 200
+    assert client.put(
+        "/api/settings/chat_api_key",
+        json={"value": api_key},
+    ).status_code == 200
 
 
 @pytest.fixture
@@ -144,9 +160,9 @@ def test_settings_api_rejects_invalid_chat_endpoint_with_clear_error(isolated_ap
 
 def test_config_reader_reports_missing_chat_settings_clearly(isolated_app):
     """下游组装读取未配置值时得到领域错误，而不是底层异常。"""
-    from web.backend.services.chat_model_config import (
-        ChatModelConfigError,
-        get_chat_model_config,
+    from web.backend.services.chat_provider_config import (
+        ChatProviderConfigError,
+        get_chat_provider_config,
     )
 
     app, session_factory = isolated_app
@@ -155,8 +171,8 @@ def test_config_reader_reports_missing_chat_settings_clearly(isolated_app):
 
     db = session_factory()
     try:
-        with pytest.raises(ChatModelConfigError, match="对话模型配置缺失"):
-            get_chat_model_config(db)
+        with pytest.raises(ChatProviderConfigError, match="对话 Provider 配置缺失"):
+            get_chat_provider_config(db)
     finally:
         db.close()
 
@@ -172,6 +188,33 @@ def test_settings_api_rejects_whitespace_chat_model(isolated_app):
 
     assert response.status_code == 400
     assert "chat_model" in response.json()["detail"]
+
+
+def test_settings_api_rejects_whitespace_chat_api_key(isolated_app):
+    """纯空白密钥不是有效凭据，设置 API 返回明确的 400。"""
+    app, _session_factory = isolated_app
+    with TestClient(app) as client:
+        response = client.put(
+            "/api/settings/chat_api_key",
+            json={"value": "   "},
+        )
+
+    assert response.status_code == 400
+    assert "chat_api_key" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("endpoint", ["http://[bad", "https://example.com:bad"])
+def test_settings_api_translates_malformed_chat_endpoint(isolated_app, endpoint):
+    """会使 URL 解析器抛错的端点也被翻译为明确的 400。"""
+    app, _session_factory = isolated_app
+    with TestClient(app) as client:
+        response = client.put(
+            "/api/settings/chat_base_url",
+            json={"value": endpoint},
+        )
+
+    assert response.status_code == 400
+    assert "chat_base_url" in response.json()["detail"]
 
 
 def test_settings_api_rejects_mask_when_recreating_chat_key(isolated_app):
@@ -190,23 +233,15 @@ def test_settings_api_rejects_mask_when_recreating_chat_key(isolated_app):
 
 def test_config_reader_returns_decrypted_authoritative_values(isolated_app):
     """下游只需一次读取即可得到经校验、解密后的权威对话配置。"""
-    from web.backend.services.chat_model_config import get_chat_model_config
+    from web.backend.services.chat_provider_config import get_chat_provider_config
 
     app, session_factory = isolated_app
     with TestClient(app) as client:
-        client.put(
-            "/api/settings/chat_base_url",
-            json={"value": "https://chat.example/v1"},
-        )
-        client.put("/api/settings/chat_model", json={"value": "chat-model-v1"})
-        client.put(
-            "/api/settings/chat_api_key",
-            json={"value": "authoritative-chat-secret"},
-        )
+        _configure_chat_provider(client)
 
     db = session_factory()
     try:
-        config = get_chat_model_config(db)
+        config = get_chat_provider_config(db)
     finally:
         db.close()
 
@@ -217,22 +252,14 @@ def test_config_reader_returns_decrypted_authoritative_values(isolated_app):
 
 def test_config_reader_translates_unreadable_secret(isolated_app, monkeypatch, tmp_path):
     """Fernet 密钥文件丢失时返回对话配置错误，不泄漏底层异常。"""
-    from web.backend.services.chat_model_config import (
-        ChatModelConfigError,
-        get_chat_model_config,
+    from web.backend.services.chat_provider_config import (
+        ChatProviderConfigError,
+        get_chat_provider_config,
     )
 
     app, session_factory = isolated_app
     with TestClient(app) as client:
-        client.put(
-            "/api/settings/chat_base_url",
-            json={"value": "https://chat.example/v1"},
-        )
-        client.put("/api/settings/chat_model", json={"value": "chat-model-v1"})
-        client.put(
-            "/api/settings/chat_api_key",
-            json={"value": "soon-unreadable-secret"},
-        )
+        _configure_chat_provider(client, api_key="soon-unreadable-secret")
 
     monkeypatch.setenv(
         "VA_SECRET_KEY_FILE",
@@ -240,7 +267,7 @@ def test_config_reader_translates_unreadable_secret(isolated_app, monkeypatch, t
     )
     db = session_factory()
     try:
-        with pytest.raises(ChatModelConfigError, match="对话模型密钥不可用"):
-            get_chat_model_config(db)
+        with pytest.raises(ChatProviderConfigError, match="对话 Provider 密钥不可用"):
+            get_chat_provider_config(db)
     finally:
         db.close()

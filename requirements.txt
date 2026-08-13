@@ -47,3 +47,8 @@ openai>=1.0.0
 sentence-transformers==5.7.0
 # sqlite-vec 向量索引扩展（vec0 虚拟表，建在业务库内）
 sqlite-vec==0.1.9
+
+# Agent Orchestration (P2)
+# ========================
+langgraph==1.2.11
+langgraph-checkpoint-sqlite==3.1.1
