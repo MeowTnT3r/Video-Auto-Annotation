@@ -1,12 +1,13 @@
-"""Serial material-matching subgraph: script breakdown first, retrieval next."""
+"""Material-matching subgraph: storyboard breakdown and parallel retrieval."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Protocol, TypedDict
+from operator import add
+from typing import Annotated, Any, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import StreamWriter
+from langgraph.types import Send, StreamWriter
 
 from ..secret_store import redact_sensitive_fields
 
@@ -45,9 +46,18 @@ class MaterialMatchingState(TypedDict, total=False):
     """Public input/output state of the material-matching subgraph."""
 
     script: str
+    top_n: int
     storyboards: list[StoryboardQuery]
+    raw_matches: Annotated[list[dict[str, Any]], add]
     matches: list[dict[str, Any]]
     output: str
+
+
+class MaterialRetrievalState(TypedDict):
+    """One parallel retrieval packet emitted for a storyboard."""
+
+    storyboard_index: int
+    storyboard: StoryboardQuery
 
 
 def _valid_storyboard(value: Any) -> StoryboardQuery | None:
@@ -122,7 +132,124 @@ def _render_candidate(result: dict[str, Any]) -> str:
     else:
         location = "，未提供分段时间"
     description = str(result.get("segment_description") or "命中相关素材")
-    return f"- {file_name}（标注记录 #{annotation_id}{location}）：{description}"
+    reason = str(result.get("recommendation_reason") or "与分镜检索意图相关")
+    return (
+        f"- {file_name}（标注记录 #{annotation_id}{location}）：{description}；"
+        f"推荐理由：{reason}"
+    )
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _segment_range(candidate: dict[str, Any]) -> tuple[float, float] | None:
+    start = _number(candidate.get("start_seconds"))
+    end = _number(candidate.get("end_seconds"))
+    if start is None or end is None or end <= start:
+        return None
+    return start, end
+
+
+def _availability(candidate: dict[str, Any]) -> int:
+    """Score deterministic editing usability without inventing new metadata."""
+    score = 0
+    if str(candidate.get("file_name") or "").strip():
+        score += 1
+    if str(candidate.get("segment_description") or "").strip():
+        score += 1
+    if _segment_range(candidate) is not None:
+        score += 2
+    return score
+
+
+def _recommendation_reason(candidate: dict[str, Any]) -> str:
+    relevance = _number(candidate.get("relevance"))
+    relevance_text = "未知" if relevance is None else f"{relevance:g}"
+    segment_range = _segment_range(candidate)
+    if segment_range is None:
+        availability_text = "未提供完整分段时间，使用前需确认定位"
+    else:
+        start, end = segment_range
+        availability_text = (
+            f"命中分段 {_format_seconds(start)}–{_format_seconds(end)} 秒，可直接定位使用"
+        )
+    return f"相关度 {relevance_text}；{availability_text}"
+
+
+def _material_identity(candidate: dict[str, Any]) -> tuple[str, str] | None:
+    annotation_id = candidate.get("annotation_id")
+    if annotation_id is not None:
+        return "annotation", str(annotation_id)
+    file_name = str(candidate.get("file_name") or "").strip()
+    return ("file", file_name) if file_name else None
+
+
+def _rank_and_deduplicate(
+    matches: Sequence[dict[str, Any]],
+    top_n: int,
+) -> list[dict[str, Any]]:
+    """Allocate each material to its strongest storyboard, then cap each list."""
+    ordered_matches = sorted(
+        matches,
+        key=lambda match: match.get("storyboard_index", 0),
+    )
+    candidates: list[tuple[float, int, int, int, dict[str, Any]]] = []
+    for match_position, match in enumerate(ordered_matches):
+        result = match.get("result")
+        data = result.get("data") if isinstance(result, dict) else None
+        values = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(values, list):
+            continue
+        for candidate_position, candidate in enumerate(values):
+            if not isinstance(candidate, dict):
+                continue
+            relevance = _number(candidate.get("relevance"))
+            candidates.append(
+                (
+                    relevance if relevance is not None else float("-inf"),
+                    _availability(candidate),
+                    match_position,
+                    candidate_position,
+                    candidate,
+                )
+            )
+
+    candidates.sort(
+        key=lambda item: (-item[0], -item[1], item[2], item[3])
+    )
+    selected: dict[int, list[dict[str, Any]]] = {
+        index: [] for index in range(len(ordered_matches))
+    }
+    seen_materials: set[tuple[str, str]] = set()
+    for _, _, match_position, _, candidate in candidates:
+        if len(selected[match_position]) >= top_n:
+            continue
+        identity = _material_identity(candidate)
+        if identity is not None and identity in seen_materials:
+            continue
+        recommended = dict(candidate)
+        recommended["recommendation_reason"] = _recommendation_reason(candidate)
+        selected[match_position].append(recommended)
+        if identity is not None:
+            seen_materials.add(identity)
+
+    ranked_matches: list[dict[str, Any]] = []
+    for match_position, match in enumerate(ordered_matches):
+        ranked_match = dict(match)
+        result = match.get("result")
+        if isinstance(result, dict) and result.get("ok"):
+            ranked_result = dict(result)
+            data = result.get("data")
+            ranked_data = dict(data) if isinstance(data, dict) else {}
+            ranked_data["results"] = selected[match_position]
+            ranked_data["total"] = len(selected[match_position])
+            ranked_result["data"] = ranked_data
+            ranked_match["result"] = ranked_result
+        ranked_matches.append(ranked_match)
+    return ranked_matches
 
 
 def render_material_matches(matches: Sequence[dict[str, Any]]) -> str:
@@ -165,37 +292,71 @@ def build_material_matching_subgraph(
         writer(output)
         return {"storyboards": storyboards, "output": output}
 
+    def fan_out_retrievals(
+        state: MaterialMatchingState,
+    ) -> list[Send] | str:
+        storyboards = state.get("storyboards", [])
+        if not storyboards:
+            return "rank"
+        return [
+            Send(
+                "retrieve",
+                {"storyboard_index": index, "storyboard": storyboard},
+            )
+            for index, storyboard in enumerate(storyboards)
+        ]
+
     def retrieve(
+        state: MaterialRetrievalState,
+        writer: StreamWriter,
+    ) -> dict[str, object]:
+        storyboard = state["storyboard"]
+        arguments = {
+            "query": storyboard["semantic_description"],
+            "limit": 5,
+            "granularity": "segment",
+        }
+        if storyboard["domain_tags"]:
+            arguments["tags"] = storyboard["domain_tags"]
+        writer(
+            {
+                "type": "tool_call_start",
+                "name": "search_videos",
+                "arguments": arguments,
+            }
+        )
+        result = retrieval_tools.execute("search_videos", arguments)
+        safe_result = redact_sensitive_fields(result)
+        writer(
+            {
+                "type": "tool_call_result",
+                "name": "search_videos",
+                "result": safe_result,
+            }
+        )
+        return {
+            "raw_matches": [
+                {
+                    "storyboard_index": state["storyboard_index"],
+                    "storyboard": storyboard,
+                    "result": safe_result,
+                }
+            ]
+        }
+
+    def rank(
         state: MaterialMatchingState,
         writer: StreamWriter,
     ) -> dict[str, object]:
-        storyboards = state.get("storyboards", [])
-        if not storyboards:
-            return {"matches": []}
-        matches: list[dict[str, Any]] = []
-        for storyboard in storyboards:
-            arguments = {
-                "query": storyboard["semantic_description"],
-                "limit": 5,
-                "granularity": "segment",
-            }
-            writer(
-                {
-                    "type": "tool_call_start",
-                    "name": "search_videos",
-                    "arguments": arguments,
-                }
-            )
-            result = retrieval_tools.execute("search_videos", arguments)
-            safe_result = redact_sensitive_fields(result)
-            writer(
-                {
-                    "type": "tool_call_result",
-                    "name": "search_videos",
-                    "result": safe_result,
-                }
-            )
-            matches.append({"storyboard": storyboard, "result": safe_result})
+        requested_top_n = state.get("top_n", 3)
+        top_n = (
+            requested_top_n
+            if isinstance(requested_top_n, int)
+            and not isinstance(requested_top_n, bool)
+            and 1 <= requested_top_n <= 5
+            else 3
+        )
+        matches = _rank_and_deduplicate(state.get("raw_matches", []), top_n)
         output = render_material_matches(matches)
         writer(output)
         return {"matches": matches, "output": output}
@@ -203,7 +364,13 @@ def build_material_matching_subgraph(
     builder = StateGraph(MaterialMatchingState)
     builder.add_node("decompose", decompose)
     builder.add_node("retrieve", retrieve)
+    builder.add_node("rank", rank)
     builder.add_edge(START, "decompose")
-    builder.add_edge("decompose", "retrieve")
-    builder.add_edge("retrieve", END)
+    builder.add_conditional_edges(
+        "decompose",
+        fan_out_retrievals,
+        ["retrieve", "rank"],
+    )
+    builder.add_edge("retrieve", "rank")
+    builder.add_edge("rank", END)
     return builder.compile()

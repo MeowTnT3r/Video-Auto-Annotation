@@ -95,13 +95,15 @@ def test_chat_sse_streams_storyboard_plan_search_and_recommendation() -> None:
             "query": "夜间车流驶过城市路口",
             "limit": 5,
             "granularity": "segment",
+            "tags": ["交通"],
         },
     }
     assert events[2][1]["result"] == search_result
     assert events[3][1]["delta"] == (
         "素材推荐：\n"
         "分镜 1：\n"
-        "- night.mp4（标注记录 #12，分段 12.5–18.5 秒）：夜间车流驶过路口"
+        "- night.mp4（标注记录 #12，分段 12.5–18.5 秒）：夜间车流驶过路口；"
+        "推荐理由：相关度 0.82；命中分段 12.5–18.5 秒，可直接定位使用"
     )
     assert events[4] == (
         "done",
