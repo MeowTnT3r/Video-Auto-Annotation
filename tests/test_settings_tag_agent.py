@@ -50,3 +50,47 @@ def test_supervisor_routes_tag_request_to_settings_tools() -> None:
         "当前启用的标签有：夜间、交通。",
     ]
     assert settings_tools.calls == [("list_tags", {"active_only": True})]
+
+
+def test_supervisor_routes_explicit_memory_write_to_settings_tools() -> None:
+    model = ScriptedSupervisorModel(
+        routes=["settings"],
+        tool_calls=[
+            [
+                ToolCall(
+                    "remember_memory",
+                    {"key": "material-preference", "text": "用户偏好夜间车流素材"},
+                )
+            ],
+            [],
+        ],
+        answers=[["已记住你的素材偏好。"]],
+    )
+    settings_tools = StubToolSet(
+        {
+            "remember_memory": {
+                "ok": True,
+                "data": {
+                    "key": "material-preference",
+                    "memory": "用户偏好夜间车流素材",
+                },
+            }
+        }
+    )
+    service = build_supervisor_agent_service(
+        model,
+        StubToolSet(),
+        settings_tools=settings_tools,
+    )
+
+    items = list(
+        service.stream_reply("请长期记住我偏好夜间车流素材", "thread-remember")
+    )
+
+    assert items[-1] == "已记住你的素材偏好。"
+    assert settings_tools.calls == [
+        (
+            "remember_memory",
+            {"key": "material-preference", "text": "用户偏好夜间车流素材"},
+        )
+    ]

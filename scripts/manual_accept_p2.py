@@ -192,7 +192,8 @@ def run_acceptance(runtime_dir: Path) -> None:
                     "thread_id": search_thread,
                     "message": (
                         "请调用 search_videos 查询知识库并自然语言回答，必须附来源引用。"
-                        f"查询内容：{SYNTHETIC_DESCRIPTION}"
+                        "search_videos 的 query 参数必须原样使用以下查询内容："
+                        f"{SYNTHETIC_DESCRIPTION}"
                     ),
                 },
             )

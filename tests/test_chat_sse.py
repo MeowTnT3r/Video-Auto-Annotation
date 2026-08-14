@@ -39,6 +39,14 @@ class FailingOnceStreamingChatModel:
         yield "重试成功"
 
 
+def _sse_ids(response) -> list[str]:
+    return [
+        line.removeprefix("id: ")
+        for line in response.iter_lines()
+        if line.startswith("id: ")
+    ]
+
+
 def test_chat_streams_text_deltas_then_done_for_caller_thread(
     agent_client, parse_sse
 ) -> None:
@@ -64,6 +72,29 @@ def test_chat_streams_text_deltas_then_done_for_caller_thread(
         ),
         ("done", {"thread_id": "thread-fixed", "sequence": 3}),
     ]
+
+
+def test_chat_sse_event_ids_are_unique_across_turns_in_same_thread(
+    agent_client,
+) -> None:
+    service = build_agent_service(ScriptedStreamingChatModel(["收到"]))
+    with agent_client(service) as client:
+        first = client.post(
+            "/api/chat",
+            json={"message": "第一轮", "thread_id": "thread-event-id"},
+        )
+        second = client.post(
+            "/api/chat",
+            json={"message": "第二轮", "thread_id": "thread-event-id"},
+        )
+
+    first_ids = _sse_ids(first)
+    second_ids = _sse_ids(second)
+    assert len(first_ids) == 2
+    assert len(second_ids) == 2
+    assert len(set(first_ids + second_ids)) == 4
+    assert all(event_id.startswith("thread-event-id:") for event_id in first_ids)
+    assert all(event_id.startswith("thread-event-id:") for event_id in second_ids)
 
 
 def test_chat_reports_missing_model_config_and_generates_thread_id(

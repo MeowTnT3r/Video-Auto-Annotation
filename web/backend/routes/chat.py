@@ -43,38 +43,36 @@ SSEEventName = Literal[
 ]
 
 
-class TextDeltaPayload(TypedDict):
+class SSEEventEnvelope(TypedDict):
+    """Identity shared by every event in one conversation response."""
+
     thread_id: str
     sequence: int
+
+
+class TextDeltaPayload(SSEEventEnvelope):
     delta: str
 
 
-class ErrorPayload(TypedDict):
-    thread_id: str
-    sequence: int
+class ErrorPayload(SSEEventEnvelope):
     code: AgentStreamErrorCode
     message: str
 
 
-class DonePayload(TypedDict):
-    thread_id: str
-    sequence: int
+class DonePayload(SSEEventEnvelope):
+    pass
 
 
 class CancelledDonePayload(DonePayload):
     reason: Literal["cancelled"]
 
 
-class ToolCallStartPayload(TypedDict):
-    thread_id: str
-    sequence: int
+class ToolCallStartPayload(SSEEventEnvelope):
     name: str
     arguments: dict
 
 
-class ToolCallResultPayload(TypedDict):
-    thread_id: str
-    sequence: int
+class ToolCallResultPayload(SSEEventEnvelope):
     name: str
     result: dict
 
@@ -134,15 +132,15 @@ def get_agent_service(
         OpenAISupervisorChatModel(config),
         TaskToolSet(db),
         retrieval_tools=RetrievalToolSet(db, session_factory=SessionLocal),
-        settings_tools=SettingsTagToolSet(db),
+        settings_tools=SettingsTagToolSet(db, store=store.store),
         checkpointer=checkpointer.saver,
         store=store.store,
     )
 
 
-def _sse(event: SSEEventName, payload: SSEPayload) -> str:
+def _sse(event: SSEEventName, payload: SSEPayload, event_id: str) -> str:
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    return f"event: {event}\ndata: {data}\n\n"
+    return f"id: {event_id}\nevent: {event}\ndata: {data}\n\n"
 
 
 @router.post("/api/chat")
@@ -153,6 +151,10 @@ def chat(
 ):
     """Stream one graph reply as replayable, ordered SSE events."""
     thread_id = request.thread_id or str(uuid4())
+    run_id = str(uuid4())
+
+    def event_id(sequence: int) -> str:
+        return f"{thread_id}:{run_id}:{sequence}"
 
     def events() -> Iterator[str]:
         sequence = 0
@@ -164,7 +166,9 @@ def chat(
                     if cancellation.is_set():
                         break
                     sequence += 1
-                    yield _stream_item_sse(item, thread_id, sequence)
+                    yield _stream_item_sse(
+                        item, thread_id, sequence, event_id(sequence)
+                    )
             except (ChatProviderConfigError, ChatModelUnavailableError) as error:
                 sequence += 1
                 yield _sse(
@@ -175,6 +179,7 @@ def chat(
                         "code": CHAT_MODEL_UNAVAILABLE_CODE,
                         "message": str(error),
                     },
+                    event_id(sequence),
                 )
             except AgentGenerationCancelled:
                 cancellation.set()
@@ -185,7 +190,7 @@ def chat(
             }
             if cancellation.is_set():
                 done = {**done, "reason": "cancelled"}
-            yield _sse("done", done)
+            yield _sse("done", done, event_id(sequence))
 
     return StreamingResponse(
         events(),
@@ -206,15 +211,18 @@ def cancel_chat(
     )
 
 
-def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
+def _stream_item_sse(
+    item, thread_id: str, sequence: int, event_id: str
+) -> str:
     """Serialize one graph stream item into its SSE event."""
     if isinstance(item, str):
         return _sse(
             "text_delta",
             {"thread_id": thread_id, "sequence": sequence, "delta": item},
+            event_id,
         )
     if not isinstance(item, dict):
-        return _unrecognized_item_sse(thread_id, sequence)
+        return _unrecognized_item_sse(thread_id, sequence, event_id)
     kind = item.get("type")
     if kind == "tool_call_start":
         return _sse(
@@ -225,6 +233,7 @@ def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
                 "name": cast(str, item.get("name")),
                 "arguments": cast(dict, redact_sensitive_fields(item.get("arguments", {}))),
             },
+            event_id,
         )
     if kind == "tool_call_result":
         return _sse(
@@ -235,6 +244,7 @@ def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
                 "name": cast(str, item.get("name")),
                 "result": cast(dict, redact_sensitive_fields(item.get("result"))),
             },
+            event_id,
         )
     if kind == "error":
         code = (
@@ -250,11 +260,14 @@ def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
                 "code": code,
                 "message": str(item.get("message") or "对话服务发生错误。"),
             },
+            event_id,
         )
-    return _unrecognized_item_sse(thread_id, sequence)
+    return _unrecognized_item_sse(thread_id, sequence, event_id)
 
 
-def _unrecognized_item_sse(thread_id: str, sequence: int) -> str:
+def _unrecognized_item_sse(
+    thread_id: str, sequence: int, event_id: str
+) -> str:
     return _sse(
         "error",
         {
@@ -263,4 +276,5 @@ def _unrecognized_item_sse(thread_id: str, sequence: int) -> str:
             "code": INTERNAL_STREAM_ERROR_CODE,
             "message": "对话服务返回了无法识别的事件。",
         },
+        event_id,
     )

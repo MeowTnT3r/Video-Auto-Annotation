@@ -1,6 +1,7 @@
 """Conversation Agent service assembled around the tracer LangGraph."""
 
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from operator import add
 from threading import Event
 from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict
@@ -31,10 +32,11 @@ class ChatModelUnavailableError(RuntimeError):
 ModelResult = TypeVar("ModelResult")
 
 
-def invoke_chat_model(operation: Callable[[], ModelResult]) -> ModelResult:
-    """Run one non-streaming Provider operation under the Agent error contract."""
+@contextmanager
+def _translate_chat_model_errors() -> Iterator[None]:
+    """Apply the shared Agent error contract around one Provider operation."""
     try:
-        return run_cancellable(operation)
+        yield
     except AgentGenerationCancelled:
         raise
     except ChatModelUnavailableError:
@@ -43,20 +45,19 @@ def invoke_chat_model(operation: Callable[[], ModelResult]) -> ModelResult:
         raise ChatModelUnavailableError(
             "对话 Provider 暂时不可用，请稍后重试。"
         ) from error
+
+
+def invoke_chat_model(operation: Callable[[], ModelResult]) -> ModelResult:
+    """Run one non-streaming Provider operation under the Agent error contract."""
+    with _translate_chat_model_errors():
+        return run_cancellable(operation)
+    raise AssertionError("unreachable")
 
 
 def stream_model_reply(model: StreamingChatModel, prompt: str) -> Iterator[str]:
     """Translate Provider failures into the Agent service error contract."""
-    try:
+    with _translate_chat_model_errors():
         yield from iterate_cancellable(lambda: model.stream(prompt))
-    except AgentGenerationCancelled:
-        raise
-    except ChatModelUnavailableError:
-        raise
-    except Exception as error:
-        raise ChatModelUnavailableError(
-            "对话 Provider 暂时不可用，请稍后重试。"
-        ) from error
 
 
 class ChatTurn(TypedDict):

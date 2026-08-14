@@ -3,7 +3,11 @@
 import json
 
 from web.backend.models import Setting, Tag
-from web.backend.services.agent import SettingsTagToolSet
+from web.backend.services.agent import (
+    SettingsTagToolSet,
+    create_long_term_memory_store,
+    recall_memories,
+)
 from web.backend.services import secret_store
 from web.backend.services.provider_registry import save_presets
 
@@ -102,3 +106,27 @@ def test_provider_status_reports_invalid_configuration(db_session) -> None:
     assert result["data"]["chat"]["configured"] is False
     assert result["data"]["visual"]["diagnostic"]
     assert result["data"]["chat"]["diagnostic"]
+
+
+def test_remember_memory_tool_persists_explicit_preference(
+    db_session, tmp_path
+) -> None:
+    memory = create_long_term_memory_store(tmp_path / "agent-state.db")
+    try:
+        toolset = SettingsTagToolSet(db_session, store=memory.store)
+
+        result = toolset.execute(
+            "remember_memory",
+            {"key": "material-preference", "text": "用户偏好夜间车流素材"},
+        )
+
+        assert result == {
+            "ok": True,
+            "data": {
+                "key": "material-preference",
+                "memory": "用户偏好夜间车流素材",
+            },
+        }
+        assert recall_memories(memory.store) == ["用户偏好夜间车流素材"]
+    finally:
+        memory.close()

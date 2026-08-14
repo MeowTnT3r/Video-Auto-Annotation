@@ -35,6 +35,7 @@ from ..provider_registry import (
 )
 from ..secret_store import redact_sensitive_fields
 from ..tag_manager import TagManager
+from .store import write_memory
 from .task_tools import ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,25 @@ SETTINGS_TAG_TOOL_SPECS: tuple[ToolSpec, ...] = (
         ),
         parameters={"type": "object", "properties": {}},
     ),
+)
+
+REMEMBER_MEMORY_TOOL_SPEC = ToolSpec(
+    name="remember_memory",
+    description="显式记住一条值得跨会话保留的用户偏好或事实。",
+    parameters={
+        "type": "object",
+        "properties": {
+            "key": {
+                "type": "string",
+                "description": "稳定且简短的记忆标识，例如 material-preference",
+            },
+            "text": {
+                "type": "string",
+                "description": "需要长期记住的偏好或事实原文",
+            },
+        },
+        "required": ["key", "text"],
+    },
 )
 
 
@@ -223,14 +243,19 @@ _HANDLERS = {
 class SettingsTagToolSet:
     """Settings/tag registry for the shared sub-agent tool loop."""
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, *, store=None) -> None:
         self._db = db
+        self._store = store
 
     @property
     def specs(self) -> Sequence[ToolSpec]:
-        return SETTINGS_TAG_TOOL_SPECS
+        if self._store is None:
+            return SETTINGS_TAG_TOOL_SPECS
+        return (*SETTINGS_TAG_TOOL_SPECS, REMEMBER_MEMORY_TOOL_SPEC)
 
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == REMEMBER_MEMORY_TOOL_SPEC.name:
+            return self._remember_memory(arguments)
         handler = _HANDLERS.get(name)
         if handler is None:
             return {"ok": False, "error": f"未知工具：{name}"}
@@ -242,3 +267,24 @@ class SettingsTagToolSet:
             self._db.rollback()
             logger.exception("设置/标签工具 %s 执行失败", name)
             return {"ok": False, "error": "设置或标签操作失败，请稍后重试。"}
+
+    def _remember_memory(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self._store is None:
+            return {"ok": False, "error": "长期记忆服务当前不可用。"}
+        key = arguments.get("key")
+        text = arguments.get("text")
+        if not isinstance(key, str) or not key.strip():
+            return {"ok": False, "error": "记忆写入需要有效的 key（记忆标识）。"}
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "记忆写入需要有效的 text（偏好或事实）。"}
+        normalized_key = key.strip()
+        normalized_text = text.strip()
+        try:
+            write_memory(self._store, normalized_key, normalized_text)
+        except Exception:
+            logger.exception("长期记忆写入失败")
+            return {"ok": False, "error": "长期记忆写入失败，请稍后重试。"}
+        return {
+            "ok": True,
+            "data": {"key": normalized_key, "memory": normalized_text},
+        }
