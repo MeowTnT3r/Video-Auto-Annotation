@@ -6,7 +6,14 @@ from .checkpoint import (
     create_agent_checkpointer,
     get_agent_state_path,
 )
+from .cancellation import AgentGenerationCancelled, AgentRunRegistry
 from .foundation import ChatModel, build_minimal_agent_graph
+from .events import (
+    AgentStreamErrorCode,
+    CHAT_MODEL_UNAVAILABLE_CODE,
+    INTERNAL_STREAM_ERROR_CODE,
+    TOOL_FAILURE_CODE,
+)
 from .openai_model import OpenAIStreamingChatModel
 from .openai_model import OpenAISupervisorChatModel
 from .material_matching import (
@@ -16,6 +23,7 @@ from .material_matching import (
 from .retrieval_tools import RetrievalToolError, RetrievalToolSet
 from .service import (
     AgentService,
+    ChatModelUnavailableError,
     ChatTurn,
     ConversationState,
     StreamingChatModel,
@@ -42,13 +50,19 @@ from .task_tools import TaskToolError, TaskToolSet, ToolSpec
 __all__ = [
     "AgentService",
     "AgentRoute",
+    "AgentGenerationCancelled",
+    "AgentRunRegistry",
     "AgentStateCheckpointer",
+    "AgentStreamErrorCode",
     "ChatModel",
+    "ChatModelUnavailableError",
+    "CHAT_MODEL_UNAVAILABLE_CODE",
     "ChatTurn",
     "ConversationState",
     "DEFAULT_MEMORY_NAMESPACE",
     "DEFAULT_AGENT_STATE_PATH",
     "LongTermMemoryStore",
+    "INTERNAL_STREAM_ERROR_CODE",
     "MAX_TOOL_STEPS",
     "OpenAISupervisorChatModel",
     "StoryboardQuery",
@@ -63,6 +77,7 @@ __all__ = [
     "TaskToolSet",
     "ToolCall",
     "ToolSpec",
+    "TOOL_FAILURE_CODE",
     "build_agent_service",
     "build_material_matching_subgraph",
     "build_minimal_agent_graph",

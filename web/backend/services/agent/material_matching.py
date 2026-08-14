@@ -9,7 +9,8 @@ from typing import Annotated, Any, Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, StreamWriter
 
-from ..secret_store import redact_sensitive_fields
+from .service import invoke_chat_model
+from .tool_execution import execute_tool_with_events
 
 
 MATERIAL_DECOMPOSITION_SYSTEM_PROMPT = (
@@ -290,7 +291,9 @@ def build_material_matching_subgraph(
         writer: StreamWriter,
     ) -> dict[str, object]:
         storyboards = normalize_storyboards(
-            model.decompose_storyboards(state.get("script", ""))
+            invoke_chat_model(
+                lambda: model.decompose_storyboards(state.get("script", ""))
+            )
         )
         output = render_storyboard_plan(storyboards)
         writer(output)
@@ -322,21 +325,12 @@ def build_material_matching_subgraph(
         }
         if storyboard["domain_tags"]:
             arguments["tags"] = storyboard["domain_tags"]
-        writer(
-            {
-                "type": "tool_call_start",
-                "name": "search_videos",
-                "arguments": arguments,
-            }
-        )
-        result = retrieval_tools.execute("search_videos", arguments)
-        safe_result = redact_sensitive_fields(result)
-        writer(
-            {
-                "type": "tool_call_result",
-                "name": "search_videos",
-                "result": safe_result,
-            }
+        _result, safe_result = execute_tool_with_events(
+            name="search_videos",
+            arguments=arguments,
+            operation=lambda: retrieval_tools.execute("search_videos", arguments),
+            failure_message="素材检索失败，请稍后重试。",
+            writer=writer,
         )
         return {
             "raw_matches": [

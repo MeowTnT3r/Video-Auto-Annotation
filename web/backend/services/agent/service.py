@@ -2,11 +2,18 @@
 
 from collections.abc import Iterable, Iterator
 from operator import add
-from typing import Annotated, Literal, Protocol, TypedDict
+from threading import Event
+from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
 
+from .cancellation import (
+    AgentGenerationCancelled,
+    cancellation_scope,
+    iterate_cancellable,
+    run_cancellable,
+)
 from .store import recall_memories
 
 
@@ -15,6 +22,41 @@ class StreamingChatModel(Protocol):
 
     def stream(self, prompt: str) -> Iterable[str]:
         """Yield ordered text deltas for one user prompt."""
+
+
+class ChatModelUnavailableError(RuntimeError):
+    """A configured conversation Provider failed during a graph run."""
+
+
+ModelResult = TypeVar("ModelResult")
+
+
+def invoke_chat_model(operation: Callable[[], ModelResult]) -> ModelResult:
+    """Run one non-streaming Provider operation under the Agent error contract."""
+    try:
+        return run_cancellable(operation)
+    except AgentGenerationCancelled:
+        raise
+    except ChatModelUnavailableError:
+        raise
+    except Exception as error:
+        raise ChatModelUnavailableError(
+            "对话 Provider 暂时不可用，请稍后重试。"
+        ) from error
+
+
+def stream_model_reply(model: StreamingChatModel, prompt: str) -> Iterator[str]:
+    """Translate Provider failures into the Agent service error contract."""
+    try:
+        yield from iterate_cancellable(lambda: model.stream(prompt))
+    except AgentGenerationCancelled:
+        raise
+    except ChatModelUnavailableError:
+        raise
+    except Exception as error:
+        raise ChatModelUnavailableError(
+            "对话 Provider 暂时不可用，请稍后重试。"
+        ) from error
 
 
 class ChatTurn(TypedDict):
@@ -36,12 +78,26 @@ class AgentService:
     def __init__(self, graph) -> None:
         self._graph = graph
 
-    def stream_reply(self, message: str, thread_id: str) -> Iterator[str]:
-        yield from self._graph.stream(
-            {"messages": [{"role": "user", "content": message}]},
-            {"configurable": {"thread_id": thread_id}},
-            stream_mode="custom",
+    def stream_reply(
+        self,
+        message: str,
+        thread_id: str,
+        cancellation: Event | None = None,
+    ) -> Iterator[str]:
+        stream = iter(
+            self._graph.stream(
+                {"messages": [{"role": "user", "content": message}]},
+                {"configurable": {"thread_id": thread_id}},
+                stream_mode="custom",
+            )
         )
+        while True:
+            with cancellation_scope(cancellation):
+                try:
+                    item = next(stream)
+                except StopIteration:
+                    return
+            yield item
 
 
 def messages_to_prompt(messages: list[ChatTurn]) -> str:
@@ -89,7 +145,7 @@ def build_agent_service(
         if store is not None:
             prompt = inject_memories(prompt, recall_memories(store))
         deltas: list[str] = []
-        for delta in model.stream(prompt):
+        for delta in stream_model_reply(model, prompt):
             deltas.append(delta)
             writer(delta)
         return {

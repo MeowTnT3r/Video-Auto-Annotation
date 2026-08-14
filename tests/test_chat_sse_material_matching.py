@@ -109,3 +109,58 @@ def test_chat_sse_streams_storyboard_plan_search_and_recommendation() -> None:
         "done",
         {"thread_id": "thread-material-sse", "sequence": 5},
     )
+
+
+def test_material_search_failure_is_a_structured_sse_error() -> None:
+    model = ScriptedSupervisorModel(
+        routes=["material"],
+        storyboards=[
+            [
+                {
+                    "semantic_description": "雨夜道路",
+                    "domain_tags": ["交通"],
+                    "duration_seconds": 5,
+                    "scene": "雨夜",
+                }
+            ]
+        ],
+    )
+    search_result = {"ok": False, "error": "知识库暂时不可用。"}
+    service = build_supervisor_agent_service(
+        model,
+        StubToolSet(),
+        retrieval_tools=StubToolSet({"search_videos": search_result}),
+    )
+    app.dependency_overrides[get_agent_service] = lambda: service
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/chat",
+                json={
+                    "message": "按分镜为雨夜道路推荐素材",
+                    "thread_id": "thread-material-error",
+                },
+            )
+    finally:
+        app.dependency_overrides.pop(get_agent_service, None)
+
+    assert response.status_code == 200
+    events = _parse_sse(response)
+    assert [name for name, _payload in events] == [
+        "text_delta",
+        "tool_call_start",
+        "tool_call_result",
+        "error",
+        "text_delta",
+        "done",
+    ]
+    assert events[3] == (
+        "error",
+        {
+            "thread_id": "thread-material-error",
+            "sequence": 4,
+            "code": "tool_failure",
+            "message": "知识库暂时不可用。",
+        },
+    )
+    assert "检索失败：知识库暂时不可用。" in events[4][1]["delta"]

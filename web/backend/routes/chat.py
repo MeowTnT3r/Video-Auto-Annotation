@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterator
+from threading import Event
 from typing import Literal, TypedDict, cast
 from uuid import uuid4
 
@@ -10,14 +11,21 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..database import SessionLocal, get_db
-from ..schemas import ChatRequest
+from ..schemas import ChatCancelRequest, ChatCancelResponse, ChatRequest
 from ..services.agent import (
+    AgentRunRegistry,
+    AgentGenerationCancelled,
     AgentService,
     AgentStateCheckpointer,
+    AgentStreamErrorCode,
+    CHAT_MODEL_UNAVAILABLE_CODE,
+    ChatModelUnavailableError,
     LongTermMemoryStore,
+    INTERNAL_STREAM_ERROR_CODE,
     OpenAISupervisorChatModel,
     RetrievalToolSet,
     SettingsTagToolSet,
+    TOOL_FAILURE_CODE,
     TaskToolSet,
     build_supervisor_agent_service,
 )
@@ -44,13 +52,17 @@ class TextDeltaPayload(TypedDict):
 class ErrorPayload(TypedDict):
     thread_id: str
     sequence: int
-    code: str
+    code: AgentStreamErrorCode
     message: str
 
 
 class DonePayload(TypedDict):
     thread_id: str
     sequence: int
+
+
+class CancelledDonePayload(DonePayload):
+    reason: Literal["cancelled"]
 
 
 class ToolCallStartPayload(TypedDict):
@@ -73,6 +85,7 @@ SSEPayload = (
     | ToolCallResultPayload
     | ErrorPayload
     | DonePayload
+    | CancelledDonePayload
 )
 
 
@@ -82,7 +95,12 @@ class UnavailableAgentService:
     def __init__(self, error: ChatProviderConfigError) -> None:
         self._error = error
 
-    def stream_reply(self, message: str, thread_id: str) -> Iterator[str]:
+    def stream_reply(
+        self,
+        message: str,
+        thread_id: str,
+        cancellation: Event | None = None,
+    ) -> Iterator[str]:
         raise self._error
         yield  # pragma: no cover - makes this method an iterator
 
@@ -95,6 +113,11 @@ def get_agent_checkpointer(request: Request) -> AgentStateCheckpointer:
 def get_agent_store(request: Request) -> LongTermMemoryStore:
     """Return the process-wide long-term memory store from the app lifespan state."""
     return cast(LongTermMemoryStore, request.app.state.agent_store)
+
+
+def get_agent_run_registry(request: Request) -> AgentRunRegistry:
+    """Return the process-wide registry shared by chat and cancellation requests."""
+    return cast(AgentRunRegistry, request.app.state.agent_run_registry)
 
 
 def get_agent_service(
@@ -126,34 +149,60 @@ def _sse(event: SSEEventName, payload: SSEPayload) -> str:
 def chat(
     request: ChatRequest,
     service: AgentService | UnavailableAgentService = Depends(get_agent_service),
+    runs: AgentRunRegistry = Depends(get_agent_run_registry),
 ):
     """Stream one graph reply as replayable, ordered SSE events."""
     thread_id = request.thread_id or str(uuid4())
 
     def events() -> Iterator[str]:
         sequence = 0
-        try:
-            for item in service.stream_reply(request.message, thread_id):
+        with runs.track(thread_id) as cancellation:
+            try:
+                for item in service.stream_reply(
+                    request.message, thread_id, cancellation
+                ):
+                    if cancellation.is_set():
+                        break
+                    sequence += 1
+                    yield _stream_item_sse(item, thread_id, sequence)
+            except (ChatProviderConfigError, ChatModelUnavailableError) as error:
                 sequence += 1
-                yield _stream_item_sse(item, thread_id, sequence)
-        except ChatProviderConfigError as error:
+                yield _sse(
+                    "error",
+                    {
+                        "thread_id": thread_id,
+                        "sequence": sequence,
+                        "code": CHAT_MODEL_UNAVAILABLE_CODE,
+                        "message": str(error),
+                    },
+                )
+            except AgentGenerationCancelled:
+                cancellation.set()
             sequence += 1
-            yield _sse(
-                "error",
-                {
-                    "thread_id": thread_id,
-                    "sequence": sequence,
-                    "code": "chat_model_unavailable",
-                    "message": str(error),
-                },
-            )
-        sequence += 1
-        yield _sse("done", {"thread_id": thread_id, "sequence": sequence})
+            done: DonePayload | CancelledDonePayload = {
+                "thread_id": thread_id,
+                "sequence": sequence,
+            }
+            if cancellation.is_set():
+                done = {**done, "reason": "cancelled"}
+            yield _sse("done", done)
 
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/api/chat/cancel", response_model=ChatCancelResponse)
+def cancel_chat(
+    request: ChatCancelRequest,
+    runs: AgentRunRegistry = Depends(get_agent_run_registry),
+) -> ChatCancelResponse:
+    """Stop active generation for one conversation without touching task progress."""
+    return ChatCancelResponse(
+        thread_id=request.thread_id,
+        cancelled=runs.cancel(request.thread_id),
     )
 
 
@@ -187,6 +236,21 @@ def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
                 "result": cast(dict, redact_sensitive_fields(item.get("result"))),
             },
         )
+    if kind == "error":
+        code = (
+            TOOL_FAILURE_CODE
+            if item.get("code") == TOOL_FAILURE_CODE
+            else INTERNAL_STREAM_ERROR_CODE
+        )
+        return _sse(
+            "error",
+            {
+                "thread_id": thread_id,
+                "sequence": sequence,
+                "code": code,
+                "message": str(item.get("message") or "对话服务发生错误。"),
+            },
+        )
     return _unrecognized_item_sse(thread_id, sequence)
 
 
@@ -196,7 +260,7 @@ def _unrecognized_item_sse(thread_id: str, sequence: int) -> str:
         {
             "thread_id": thread_id,
             "sequence": sequence,
-            "code": "internal_stream_error",
+            "code": INTERNAL_STREAM_ERROR_CODE,
             "message": "对话服务返回了无法识别的事件。",
         },
     )

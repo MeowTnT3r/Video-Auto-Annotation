@@ -202,6 +202,19 @@ class ChatRequest(BaseModel):
     )
 
 
+class ChatCancelRequest(BaseModel):
+    """Identify the active conversation run that should stop generating."""
+
+    thread_id: str = Field(..., min_length=1, max_length=255, description="会话标识")
+
+
+class ChatCancelResponse(BaseModel):
+    """Report whether an active run accepted the cancellation signal."""
+
+    thread_id: str
+    cancelled: bool
+
+
 class ErrorResponse(BaseModel):
     detail: str
     success: bool = False

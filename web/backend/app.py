@@ -10,7 +10,11 @@ import os
 from .database import init_db, engine, Base
 from .models import Task, VideoAnnotationRecord, Tag, Setting
 from .services.ws_manager import ws_manager
-from .services.agent import create_agent_checkpointer, create_long_term_memory_store
+from .services.agent import (
+    AgentRunRegistry,
+    create_agent_checkpointer,
+    create_long_term_memory_store,
+)
 from .routes.tags import router as tags_router
 from .routes.tasks import router as tasks_router
 from .routes.annotations import router as annotations_router
@@ -45,6 +49,7 @@ async def lifespan(app: FastAPI):
     agent_store = create_long_term_memory_store()
     app.state.agent_checkpointer = agent_checkpointer
     app.state.agent_store = agent_store
+    app.state.agent_run_registry = AgentRunRegistry()
     logger.info("Database initialized successfully")
     try:
         yield

@@ -20,12 +20,14 @@ from .service import (
     ChatTurn,
     ConversationState,
     inject_memories,
+    invoke_chat_model,
     messages_to_prompt,
+    stream_model_reply,
 )
 from .material_matching import build_material_matching_subgraph
 from .store import recall_memories
 from .task_tools import ToolSpec
-from ..secret_store import redact_sensitive_fields
+from .tool_execution import execute_tool_with_events
 
 #: 任务工具循环的安全阀：连续调用超过该次数后直接收束，防止模型空转。
 MAX_TOOL_STEPS = 6
@@ -142,6 +144,14 @@ class ToolCallResultEvent(TypedDict):
     result: dict[str, Any]
 
 
+class ToolFailureEvent(TypedDict):
+    """SSE-facing error emitted when a business tool reports failure."""
+
+    type: Literal["error"]
+    code: Literal["tool_failure"]
+    message: str
+
+
 def _latest_user_message(messages: Sequence[ChatTurn]) -> str:
     for turn in reversed(messages):
         if turn["role"] == "user":
@@ -195,7 +205,7 @@ def _stream_answer(
     writer: StreamWriter,
 ) -> dict[str, object]:
     deltas: list[str] = []
-    for delta in model.stream(prompt):
+    for delta in stream_model_reply(model, prompt):
         deltas.append(delta)
         writer(delta)
     return {"messages": [{"role": "assistant", "content": "".join(deltas)}]}
@@ -217,26 +227,18 @@ def _run_tool_loop(
     steps = 0
     results: list[tuple[str, dict[str, Any]]] = []
     while steps < MAX_TOOL_STEPS:
-        calls = model.choose_tool(prompt, list(tools.specs), system_prompt)
+        calls = invoke_chat_model(
+            lambda: model.choose_tool(prompt, list(tools.specs), system_prompt)
+        )
         if not calls:
             break
         for call in calls:
-            safe_arguments = redact_sensitive_fields(call.arguments)
-            writer(
-                {
-                    "type": "tool_call_start",
-                    "name": call.name,
-                    "arguments": safe_arguments,
-                }
-            )
-            result = tools.execute(call.name, call.arguments)
-            safe_result = redact_sensitive_fields(result)
-            writer(
-                {
-                    "type": "tool_call_result",
-                    "name": call.name,
-                    "result": safe_result,
-                }
+            result, safe_result = execute_tool_with_events(
+                name=call.name,
+                arguments=call.arguments,
+                operation=lambda: tools.execute(call.name, call.arguments),
+                failure_message="工具执行失败，请稍后重试。",
+                writer=writer,
             )
             results.append((call.name, result))
             prompt = f"{prompt}\n\n{_render_tool_result(call.name, safe_result)}"
@@ -308,7 +310,9 @@ def build_supervisor_agent_service(
     def supervisor(state: SupervisorState) -> dict[str, str]:
         return {
             "route": parse_agent_route(
-                model.classify(_latest_user_message(state["messages"]))
+                invoke_chat_model(
+                    lambda: model.classify(_latest_user_message(state["messages"]))
+                )
             )
         }
 
@@ -359,7 +363,7 @@ def build_supervisor_agent_service(
                 "并在回答中引用来源编号（如 [1]）。"
             )
 
-        deltas = list(model.stream(prompt))
+        deltas = list(stream_model_reply(model, prompt))
         for delta in deltas:
             writer(delta)
         content = "".join(deltas)
