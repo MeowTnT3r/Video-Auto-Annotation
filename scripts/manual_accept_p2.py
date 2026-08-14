@@ -6,6 +6,7 @@ credentials and deletes its temporary business and Agent-state databases.
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 from pathlib import Path
@@ -41,7 +42,12 @@ def require_successful_tool(
 ) -> dict[str, Any]:
     started = [payload for event, payload in events if event == "tool_call_start"]
     if not any(payload.get("name") == name for payload in started):
-        raise AssertionError(f"missing tool_call_start({name})")
+        event_names = [event for event, _payload in events]
+        answer = combined_text(events).strip()[:500]
+        raise AssertionError(
+            f"missing tool_call_start({name}); events={event_names!r}; "
+            f"answer={answer!r}"
+        )
     results = [
         payload["result"]
         for event, payload in events
@@ -125,17 +131,57 @@ def seed_synthetic_search_record(session_factory, db_path: Path) -> int:
     return annotation_id
 
 
+def build_offline_knowledge_service(db_path: Path):
+    """Use the production hybrid-search service with vector recall disabled.
+
+    The acceptance record is deliberately seeded into FTS. Injecting an
+    embedder that fails locally verifies the documented FTS degradation path
+    without allowing sentence-transformers to contact Hugging Face.
+    """
+    from web.backend.services.knowledge import (
+        BaseEmbedder,
+        EmbedderError,
+        KnowledgeService,
+        SqliteFTSStore,
+        SqliteVecVectorStore,
+    )
+
+    class OfflineAcceptanceEmbedder(BaseEmbedder):
+        @property
+        def model_name(self) -> str:
+            return "p2-acceptance-offline"
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            raise EmbedderError("P2 验收显式禁用外部嵌入模型访问")
+
+        def dimension(self) -> int:
+            raise EmbedderError("P2 验收显式禁用外部嵌入模型访问")
+
+    return KnowledgeService(
+        OfflineAcceptanceEmbedder(),
+        SqliteVecVectorStore(db_path, dimension=None),
+        SqliteFTSStore(db_path),
+    )
+
+
 def cleanup(client: TestClient, task_id: int | None) -> None:
+    failures: list[str] = []
     if task_id is not None:
         response = client.delete(f"/api/tasks/{task_id}")
-        if response.status_code != 200:
+        if response.status_code not in (200, 404):
             print(f"cleanup_task=FAIL http={response.status_code}")
+            failures.append(f"cleanup_task HTTP {response.status_code}")
         else:
             print("cleanup_task=PASS")
     for key in CHAT_SETTING_KEYS:
         response = client.delete(f"/api/settings/{key}")
         if response.status_code not in (200, 404):
             print(f"cleanup_setting_{key}=FAIL http={response.status_code}")
+            failures.append(
+                f"cleanup_setting_{key} HTTP {response.status_code}"
+            )
+    if failures:
+        raise AssertionError("acceptance cleanup failed: " + "; ".join(failures))
     print("cleanup_chat_settings=PASS")
 
 
@@ -144,10 +190,23 @@ def run_acceptance(runtime_dir: Path) -> None:
     os.environ["VA_DB_PATH"] = str(db_path)
     os.environ["VA_AGENT_STATE_PATH"] = str(runtime_dir / "agent_state.db")
     os.environ["VA_SECRET_KEY_FILE"] = str(runtime_dir / ".secret_key")
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
     # These imports must happen after the isolated paths are configured.
+    from sqlalchemy.orm import close_all_sessions
+
     from web.backend.app import app
-    from web.backend.database import SessionLocal
+    from web.backend.database import SessionLocal, engine
+    from web.backend.services.agent import retrieval_tools as retrieval_module
+
+    offline_knowledge = build_offline_knowledge_service(db_path)
+    original_builder = retrieval_module.build_knowledge_service
+    setattr(
+        retrieval_module,
+        "build_knowledge_service",
+        lambda _db: offline_knowledge,
+    )
 
     task_name = f"P2合成验收任务-{uuid4().hex[:8]}"
     task_thread = f"p2-accept-task-{uuid4()}"
@@ -242,9 +301,18 @@ def run_acceptance(runtime_dir: Path) -> None:
             configured = False
             task_id = None
     finally:
-        if configured or task_id is not None:
-            with TestClient(app) as cleanup_client:
-                cleanup(cleanup_client, task_id)
+        try:
+            if configured or task_id is not None:
+                with TestClient(app) as cleanup_client:
+                    cleanup(cleanup_client, task_id)
+        finally:
+            # SQLAlchemy retains pooled SQLite handles after request sessions close.
+            # Releasing the pool is required before TemporaryDirectory can remove
+            # the isolated database on Windows.
+            setattr(retrieval_module, "build_knowledge_service", original_builder)
+            close_all_sessions()
+            engine.dispose()
+            gc.collect()
     print("P2_ACCEPTANCE_COMPLETE")
 
 

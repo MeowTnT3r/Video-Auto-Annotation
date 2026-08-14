@@ -15,10 +15,12 @@ from .material_matching import (
 )
 from .supervisor import (
     AgentRoute,
+    ROUTE_NODE_NAMES,
     SUPERVISOR_SYSTEM_PROMPT,
     ToolCall,
     parse_agent_route,
 )
+from .service import ChatModelUnavailableError
 from .task_tools import ToolSpec
 
 
@@ -70,9 +72,21 @@ class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
                 {"role": "user", "content": prompt},
             ],
             temperature=0.0,
-            max_tokens=8,
+            # Reasoning-capable providers can spend part of this budget before
+            # emitting the final one-word route. Eight tokens made MiMo V2.5
+            # finish without a route and silently fall back to plain chat.
+            max_tokens=1024,
         )
-        text = (response.choices[0].message.content or "").strip().lower()
+        choice = response.choices[0]
+        text = (choice.message.content or "").strip().lower()
+        if choice.finish_reason == "length":
+            raise ChatModelUnavailableError(
+                "对话 Provider 路由响应被截断，请稍后重试。"
+            )
+        if not any(text.startswith(route) for route in ROUTE_NODE_NAMES):
+            raise ChatModelUnavailableError(
+                "对话 Provider 路由响应无效，请稍后重试。"
+            )
         return parse_agent_route(text)
 
     def choose_tool(
