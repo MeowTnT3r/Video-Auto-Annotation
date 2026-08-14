@@ -20,6 +20,10 @@ MATERIAL_DECOMPOSITION_SYSTEM_PROMPT = (
     "不要省略任何字段；无法判断时 domain_tags 使用空列表，duration_seconds 使用 null。"
 )
 
+# Fetch the tool's maximum page so cross-storyboard de-duplication can backfill
+# each final Top-N list instead of exhausting a five-item tracer result.
+MATERIAL_SEARCH_LIMIT = 20
+
 
 class StoryboardQuery(TypedDict):
     """One visible, structured material query produced from a script."""
@@ -139,15 +143,15 @@ def _render_candidate(result: dict[str, Any]) -> str:
     )
 
 
-def _number(value: Any) -> float | None:
+def _optional_float(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
 
 
 def _segment_range(candidate: dict[str, Any]) -> tuple[float, float] | None:
-    start = _number(candidate.get("start_seconds"))
-    end = _number(candidate.get("end_seconds"))
+    start = _optional_float(candidate.get("start_seconds"))
+    end = _optional_float(candidate.get("end_seconds"))
     if start is None or end is None or end <= start:
         return None
     return start, end
@@ -166,7 +170,7 @@ def _availability(candidate: dict[str, Any]) -> int:
 
 
 def _recommendation_reason(candidate: dict[str, Any]) -> str:
-    relevance = _number(candidate.get("relevance"))
+    relevance = _optional_float(candidate.get("relevance"))
     relevance_text = "未知" if relevance is None else f"{relevance:g}"
     segment_range = _segment_range(candidate)
     if segment_range is None:
@@ -206,7 +210,7 @@ def _rank_and_deduplicate(
         for candidate_position, candidate in enumerate(values):
             if not isinstance(candidate, dict):
                 continue
-            relevance = _number(candidate.get("relevance"))
+            relevance = _optional_float(candidate.get("relevance"))
             candidates.append(
                 (
                     relevance if relevance is not None else float("-inf"),
@@ -313,7 +317,7 @@ def build_material_matching_subgraph(
         storyboard = state["storyboard"]
         arguments = {
             "query": storyboard["semantic_description"],
-            "limit": 5,
+            "limit": MATERIAL_SEARCH_LIMIT,
             "granularity": "segment",
         }
         if storyboard["domain_tags"]:

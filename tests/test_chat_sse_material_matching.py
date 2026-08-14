@@ -93,7 +93,7 @@ def test_chat_sse_streams_storyboard_plan_search_and_recommendation() -> None:
         "name": "search_videos",
         "arguments": {
             "query": "夜间车流驶过城市路口",
-            "limit": 5,
+            "limit": 20,
             "granularity": "segment",
             "tags": ["交通"],
         },

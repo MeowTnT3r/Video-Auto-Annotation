@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from ..schemas import ChatRequest
 from ..services.agent import (
     AgentService,
@@ -110,7 +110,7 @@ def get_agent_service(
     return build_supervisor_agent_service(
         OpenAISupervisorChatModel(config),
         TaskToolSet(db),
-        retrieval_tools=RetrievalToolSet(db),
+        retrieval_tools=RetrievalToolSet(db, session_factory=SessionLocal),
         settings_tools=SettingsTagToolSet(db),
         checkpointer=checkpointer.saver,
         store=store.store,

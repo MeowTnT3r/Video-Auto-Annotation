@@ -11,20 +11,6 @@ from web.backend.services.agent import (
 from .chat_fakes import ScriptedSupervisorModel, StubToolSet
 
 
-class SequenceToolSet:
-    """Knowledge-base boundary fake returning one result per serial query."""
-
-    specs: list = []
-
-    def __init__(self, results: list[dict]) -> None:
-        self._results = list(results)
-        self.calls: list[tuple[str, dict]] = []
-
-    def execute(self, name: str, arguments: dict) -> dict:
-        self.calls.append((name, arguments))
-        return self._results.pop(0)
-
-
 class ConcurrentToolSet:
     """Knowledge-base fake that exposes overlapping public tool executions."""
 
@@ -154,7 +140,7 @@ def test_material_subgraph_searches_storyboards_in_parallel_with_domain_filters(
             "search_videos",
             {
                 "query": "夜间车流驶过城市路口",
-                "limit": 5,
+                "limit": 20,
                 "granularity": "segment",
                 "tags": ["交通"],
             },
@@ -163,7 +149,7 @@ def test_material_subgraph_searches_storyboards_in_parallel_with_domain_filters(
             "search_videos",
             {
                 "query": "监控中心工作人员查看屏幕",
-                "limit": 5,
+                "limit": 20,
                 "granularity": "segment",
                 "tags": ["安防"],
             },
@@ -315,7 +301,12 @@ def test_material_subgraph_retrieves_and_renders_each_storyboard() -> None:
             "results": [],
         },
     }
-    retrieval = SequenceToolSet([first_result, second_result])
+    retrieval = QueryToolSet(
+        {
+            "夜间车流驶过城市路口": first_result,
+            "监控中心工作人员查看屏幕": second_result,
+        }
+    )
     graph = build_material_matching_subgraph(model, retrieval)
 
     items = list(
@@ -325,18 +316,15 @@ def test_material_subgraph_retrieves_and_renders_each_storyboard() -> None:
         )
     )
 
-    assert [item["type"] for item in items if isinstance(item, dict)] == [
-        "tool_call_start",
-        "tool_call_result",
-        "tool_call_start",
-        "tool_call_result",
-    ]
-    assert retrieval.calls == [
+    event_types = [item["type"] for item in items if isinstance(item, dict)]
+    assert event_types.count("tool_call_start") == 2
+    assert event_types.count("tool_call_result") == 2
+    assert sorted(retrieval.calls, key=lambda call: call[1]["query"]) == [
         (
             "search_videos",
             {
                 "query": "夜间车流驶过城市路口",
-                "limit": 5,
+                "limit": 20,
                 "granularity": "segment",
                 "tags": ["交通"],
             },
@@ -345,7 +333,7 @@ def test_material_subgraph_retrieves_and_renders_each_storyboard() -> None:
             "search_videos",
             {
                 "query": "监控中心工作人员查看屏幕",
-                "limit": 5,
+                "limit": 20,
                 "granularity": "segment",
                 "tags": ["安防"],
             },

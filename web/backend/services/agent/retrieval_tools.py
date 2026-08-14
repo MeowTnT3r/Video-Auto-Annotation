@@ -11,6 +11,8 @@ conversation never surfaces technical error text.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from threading import Lock
 from typing import Any, Sequence
 
 from sqlalchemy import select
@@ -213,6 +215,11 @@ _HANDLERS = {
     "reingest_annotation": _handle_reingest,
 }
 
+RetrievalHandler = Callable[
+    [Session, KnowledgeService, dict[str, Any]],
+    dict[str, Any],
+]
+
 
 class RetrievalToolSet:
     """Retrieval-tool registry: specs for the model, execution for the graph.
@@ -223,31 +230,42 @@ class RetrievalToolSet:
     """
 
     def __init__(
-        self, db: Session, knowledge_service: KnowledgeService | None = None
+        self,
+        db: Session,
+        knowledge_service: KnowledgeService | None = None,
+        *,
+        session_factory: Callable[[], Session] | None = None,
     ) -> None:
         self._db = db
         self._service = knowledge_service
+        self._session_factory = session_factory
+        self._service_lock = Lock()
 
     @property
     def specs(self) -> Sequence[ToolSpec]:
         return RETRIEVAL_TOOL_SPECS
 
-    def _ensure_service(self) -> KnowledgeService:
+    def _ensure_service(self, db: Session) -> KnowledgeService:
         if self._service is None:
-            self._service = build_knowledge_service(self._db)
+            with self._service_lock:
+                if self._service is None:
+                    self._service = build_knowledge_service(db)
         return self._service
 
-    def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        handler = _HANDLERS.get(name)
-        if handler is None:
-            return {"ok": False, "error": f"未知工具：{name}"}
+    def _execute_with_session(
+        self,
+        name: str,
+        handler: RetrievalHandler,
+        arguments: dict[str, Any],
+        db: Session,
+    ) -> dict[str, Any]:
         try:
-            service = self._ensure_service()
+            service = self._ensure_service(db)
         except (EmbedderError, VectorStoreError) as error:
             logger.warning("知识库组装失败，检索工具不可用: %s", error)
             return {"ok": False, "error": f"知识库不可用：{error}"}
         try:
-            return handler(self._db, service, arguments)
+            return handler(db, service, arguments)
         except RetrievalToolError as error:
             return {"ok": False, "error": str(error)}
         except (EmbedderError, VectorStoreError, FTSError) as error:
@@ -256,3 +274,12 @@ class RetrievalToolSet:
         except Exception:
             logger.exception("检索工具 %s 执行失败", name)
             return {"ok": False, "error": "检索操作失败，请稍后重试。"}
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        handler: RetrievalHandler | None = _HANDLERS.get(name)
+        if handler is None:
+            return {"ok": False, "error": f"未知工具：{name}"}
+        if self._session_factory is None:
+            return self._execute_with_session(name, handler, arguments, self._db)
+        with self._session_factory() as db:
+            return self._execute_with_session(name, handler, arguments, db)

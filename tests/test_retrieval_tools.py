@@ -1,5 +1,8 @@
 """Retrieval-tool thin-wrapper tests: REST-consistent search and re-ingest."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -146,6 +149,37 @@ def test_search_videos_shapes_results_with_citations(db_session) -> None:
     assert data["results"][1]["citation"] == 2
     assert data["results"][1]["start_seconds"] is None
     assert data["results"][1]["sources"] == ["fts"]
+
+
+def test_search_videos_uses_independent_sessions_for_parallel_calls(db_session) -> None:
+    barrier = Barrier(2)
+
+    class ConcurrentKnowledgeService(FakeKnowledgeService):
+        def search(self, db, query, limit=10, **filters):
+            self.search_calls.append({"db": db, "query": query})
+            barrier.wait(timeout=1)
+            return []
+
+    fake = ConcurrentKnowledgeService()
+    factory = sessionmaker(bind=db_session.get_bind())
+    toolset = RetrievalToolSet(
+        db_session,
+        knowledge_service=fake,
+        session_factory=factory,
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(
+            executor.map(
+                lambda query: toolset.execute("search_videos", {"query": query}),
+                ["夜间车流", "监控人员"],
+            )
+        )
+
+    assert all(result["ok"] for result in results)
+    sessions = [call["db"] for call in fake.search_calls]
+    assert len({id(session) for session in sessions}) == 2
+    assert all(session is not db_session for session in sessions)
 
 
 def test_search_videos_blank_query_is_chinese(db_session) -> None:
