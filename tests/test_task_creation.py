@@ -9,28 +9,12 @@ import os
 import sys
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import web.backend.database as db_module
 from web.backend.services import task_manager as task_manager_module
 from web.backend.services.task_manager import TaskManager
-
-
-@pytest.fixture
-def file_db(monkeypatch, tmp_path):
-    """把后端数据库切换到临时文件库，返回 (engine, session_factory)。"""
-    db_path = tmp_path / "test_task_creation.db"
-    engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
-    )
-    factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    monkeypatch.setattr(db_module, "engine", engine)
-    monkeypatch.setattr(db_module, "SessionLocal", factory)
-    yield engine, factory
-    engine.dispose()
 
 
 class TestCreateTaskTotalVideos:

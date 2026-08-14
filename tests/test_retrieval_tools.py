@@ -3,12 +3,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from web.backend.database import Base
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.services.agent import RetrievalToolSet
 from web.backend.services.knowledge.fts_store import FTSError
@@ -21,23 +17,6 @@ from web.backend.services.knowledge.vector_store import (
     GRANULARITY_SEGMENT,
     GRANULARITY_VIDEO,
 )
-
-
-@pytest.fixture
-def db_session():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    factory = sessionmaker(bind=engine)
-    db = factory()
-    try:
-        yield db
-    finally:
-        db.close()
-        engine.dispose()
 
 
 class FakeKnowledgeService:

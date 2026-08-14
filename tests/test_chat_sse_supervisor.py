@@ -1,11 +1,5 @@
 """Supervisor-backed SSE contract tests at the FastAPI TestClient seam."""
 
-import json
-
-from fastapi.testclient import TestClient
-
-from web.backend.app import app
-from web.backend.routes.chat import get_agent_service
 from web.backend.services.agent import (
     ToolCall,
     build_supervisor_agent_service,
@@ -22,19 +16,9 @@ class FailingClassifierSupervisorModel(ScriptedSupervisorModel):
         raise ConnectionError("supervisor provider unavailable")
 
 
-def _parse_sse(response) -> list[tuple[str, dict]]:
-    events = []
-    event_name = None
-    for line in response.iter_lines():
-        if line.startswith("event: "):
-            event_name = line.removeprefix("event: ")
-        elif line.startswith("data: "):
-            assert event_name is not None
-            events.append((event_name, json.loads(line.removeprefix("data: "))))
-    return events
-
-
-def test_chat_sse_emits_tool_events_between_text_and_done() -> None:
+def test_chat_sse_emits_tool_events_between_text_and_done(
+    agent_client, parse_sse
+) -> None:
     model = ScriptedSupervisorModel(
         routes=["task"],
         tool_calls=[
@@ -47,17 +31,13 @@ def test_chat_sse_emits_tool_events_between_text_and_done() -> None:
         {"create_task": {"ok": True, "data": {"task_id": 7, "name": "巡检"}}}
     )
     service = build_supervisor_agent_service(model, tools)
-    app.dependency_overrides[get_agent_service] = lambda: service
-    try:
-        with TestClient(app) as client:
-            with client.stream(
-                "POST",
-                "/api/chat",
-                json={"message": "创建一个巡检任务", "thread_id": "thread-sse"},
-            ) as response:
-                events = _parse_sse(response)
-    finally:
-        app.dependency_overrides.pop(get_agent_service, None)
+    with agent_client(service) as client:
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={"message": "创建一个巡检任务", "thread_id": "thread-sse"},
+        ) as response:
+            events = parse_sse(response)
 
     assert response.status_code == 200
     assert events == [
@@ -87,20 +67,16 @@ def test_chat_sse_emits_tool_events_between_text_and_done() -> None:
     ]
 
 
-def test_chat_sse_still_streams_plain_chat_deltas() -> None:
+def test_chat_sse_still_streams_plain_chat_deltas(agent_client, parse_sse) -> None:
     model = ScriptedSupervisorModel(routes=["chat"], answers=[["你", "好"]])
     service = build_supervisor_agent_service(model, StubToolSet())
-    app.dependency_overrides[get_agent_service] = lambda: service
-    try:
-        with TestClient(app) as client:
-            with client.stream(
-                "POST",
-                "/api/chat",
-                json={"message": "打招呼", "thread_id": "thread-plain"},
-            ) as response:
-                events = _parse_sse(response)
-    finally:
-        app.dependency_overrides.pop(get_agent_service, None)
+    with agent_client(service) as client:
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={"message": "打招呼", "thread_id": "thread-plain"},
+        ) as response:
+            events = parse_sse(response)
 
     assert events == [
         (
@@ -115,22 +91,20 @@ def test_chat_sse_still_streams_plain_chat_deltas() -> None:
     ]
 
 
-def test_supervisor_model_failure_is_a_structured_chinese_sse_error() -> None:
+def test_supervisor_model_failure_is_a_structured_chinese_sse_error(
+    agent_client, parse_sse
+) -> None:
     service = build_supervisor_agent_service(
         FailingClassifierSupervisorModel(), StubToolSet()
     )
-    app.dependency_overrides[get_agent_service] = lambda: service
-    try:
-        with TestClient(app, raise_server_exceptions=False) as client:
-            response = client.post(
-                "/api/chat",
-                json={"message": "你好", "thread_id": "thread-model-error"},
-            )
-    finally:
-        app.dependency_overrides.pop(get_agent_service, None)
+    with agent_client(service, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/api/chat",
+            json={"message": "你好", "thread_id": "thread-model-error"},
+        )
 
     assert response.status_code == 200
-    assert _parse_sse(response) == [
+    assert parse_sse(response) == [
         (
             "error",
             {
@@ -144,7 +118,9 @@ def test_supervisor_model_failure_is_a_structured_chinese_sse_error() -> None:
     ]
 
 
-def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(tmp_path) -> None:
+def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(
+    tmp_path, agent_client, parse_sse
+) -> None:
     model = ScriptedSupervisorModel(
         routes=["task", "chat"],
         tool_calls=[
@@ -163,9 +139,8 @@ def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(tmp_path) ->
     service = build_supervisor_agent_service(
         model, tools, checkpointer=checkpointer.saver
     )
-    app.dependency_overrides[get_agent_service] = lambda: service
     try:
-        with TestClient(app) as client:
+        with agent_client(service) as client:
             response = client.post(
                 "/api/chat",
                 json={"message": "查询任务 999", "thread_id": "thread-tool-error"},
@@ -175,11 +150,10 @@ def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(tmp_path) ->
                 json={"message": "换个问题", "thread_id": "thread-tool-error"},
             )
     finally:
-        app.dependency_overrides.pop(get_agent_service, None)
         checkpointer.close()
 
     assert response.status_code == 200
-    assert _parse_sse(response) == [
+    assert parse_sse(response) == [
         (
             "tool_call_start",
             {
@@ -217,7 +191,7 @@ def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(tmp_path) ->
         ),
         ("done", {"thread_id": "thread-tool-error", "sequence": 5}),
     ]
-    assert _parse_sse(retried) == [
+    assert parse_sse(retried) == [
         (
             "text_delta",
             {

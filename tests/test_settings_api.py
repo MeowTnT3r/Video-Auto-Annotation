@@ -13,13 +13,9 @@ import sys
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-import web.backend.database as db_module
 from web.backend.models import Setting
 from web.backend.services import provider_registry as pr
 from src.video_agent.providers import BaseProvider, ProviderError, default_registry
@@ -48,36 +44,6 @@ def _isolate_default_registry():
     snapshot = dict(default_registry._types)
     yield
     default_registry._types = snapshot
-
-
-@pytest.fixture
-def isolated_app(monkeypatch, tmp_path):
-    """把后端数据库切换到进程内内存库，返回 (app, session_factory)。
-
-    TestClient 由测试自行创建，以便在启动（种子）前布置环境变量。
-    加密密钥文件重定向到临时目录（工单 03），避免污染真实数据目录。
-    """
-    # 先于任何 .env 加载之前覆盖 MIMO 变量，避免真实 .env 污染种子测试
-    monkeypatch.setenv("MIMO_API_KEY", "fixture-key")
-    monkeypatch.setenv("MIMO_BASE_URL", "https://fixture.example/v1")
-    monkeypatch.setenv("MIMO_MODEL", "fixture/model")
-    monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / ".secret_key"))
-
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    testing_session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-    monkeypatch.setattr(db_module, "engine", engine)
-    monkeypatch.setattr(db_module, "SessionLocal", testing_session)
-
-    from web.backend.app import app
-
-    yield app, testing_session
-
-    engine.dispose()
 
 
 def _get_setting(session_factory, key):

@@ -2,32 +2,10 @@
 
 import json
 
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-
-from web.backend.database import Base
 from web.backend.models import Setting, Tag
 from web.backend.services.agent import SettingsTagToolSet
 from web.backend.services import secret_store
 from web.backend.services.provider_registry import save_presets
-
-
-@pytest.fixture
-def db_session():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    db = sessionmaker(bind=engine)()
-    try:
-        yield db
-    finally:
-        db.close()
-        engine.dispose()
 
 
 def test_tag_tools_list_create_and_toggle_existing_tags(db_session) -> None:

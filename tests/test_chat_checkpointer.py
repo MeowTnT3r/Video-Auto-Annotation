@@ -1,12 +1,6 @@
 """Checkpointer persistence and HTTP-visible conversation memory tests."""
 
-import json
-
-from fastapi.testclient import TestClient
-
-from web.backend.app import app
 from web.backend.database import DB_PATH
-from web.backend.routes.chat import get_agent_service
 from web.backend.services.agent import (
     DEFAULT_AGENT_STATE_PATH,
     build_agent_service,
@@ -24,18 +18,6 @@ class RecordingStreamingChatModel:
     def stream(self, prompt: str):
         self.prompts.append(prompt)
         yield self.reply
-
-
-def _parse_sse(response) -> list[tuple[str, dict]]:
-    events = []
-    event_name = None
-    for line in response.iter_lines():
-        if line.startswith("event: "):
-            event_name = line.removeprefix("event: ")
-        elif line.startswith("data: "):
-            assert event_name is not None
-            events.append((event_name, json.loads(line.removeprefix("data: "))))
-    return events
 
 
 def test_agent_state_path_is_separate_from_business_database() -> None:
@@ -135,39 +117,35 @@ def test_checkpointer_restores_state_after_reopen(tmp_path) -> None:
         second_checkpointer.close()
 
 
-def test_chat_http_uses_thread_memory_across_requests(tmp_path) -> None:
+def test_chat_http_uses_thread_memory_across_requests(
+    tmp_path, agent_client, parse_sse
+) -> None:
     checkpointer = create_agent_checkpointer(tmp_path / "http.db")
     first_model = RecordingStreamingChatModel("HTTP 第一次回答")
     first_service = build_agent_service(first_model, checkpointer=checkpointer.saver)
 
-    app.dependency_overrides[get_agent_service] = lambda: first_service
-    try:
-        with TestClient(app) as client:
-            with client.stream(
-                "POST",
-                "/api/chat",
-                json={"message": "HTTP 第一次提问", "thread_id": "thread-http"},
-            ) as response:
-                first_events = _parse_sse(response)
-    finally:
-        app.dependency_overrides.pop(get_agent_service, None)
+    with agent_client(first_service) as client:
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={"message": "HTTP 第一次提问", "thread_id": "thread-http"},
+        ) as response:
+            first_events = parse_sse(response)
 
     assert [name for name, _payload in first_events] == ["text_delta", "done"]
     assert first_events[0][1]["delta"] == "HTTP 第一次回答"
 
     second_model = RecordingStreamingChatModel("HTTP 第二次回答")
     second_service = build_agent_service(second_model, checkpointer=checkpointer.saver)
-    app.dependency_overrides[get_agent_service] = lambda: second_service
     try:
-        with TestClient(app) as client:
+        with agent_client(second_service) as client:
             with client.stream(
                 "POST",
                 "/api/chat",
                 json={"message": "接着上一条", "thread_id": "thread-http"},
             ) as response:
-                second_events = _parse_sse(response)
+                second_events = parse_sse(response)
     finally:
-        app.dependency_overrides.pop(get_agent_service, None)
         checkpointer.close()
 
     assert [name for name, _payload in second_events] == ["text_delta", "done"]

@@ -1,29 +1,13 @@
 """SSE contract for the material-matching tracer path."""
 
-import json
-
-from fastapi.testclient import TestClient
-
-from web.backend.app import app
-from web.backend.routes.chat import get_agent_service
 from web.backend.services.agent import build_supervisor_agent_service
 
 from .chat_fakes import ScriptedSupervisorModel, StubToolSet
 
 
-def _parse_sse(response) -> list[tuple[str, dict]]:
-    events = []
-    event_name = None
-    for line in response.iter_lines():
-        if line.startswith("event: "):
-            event_name = line.removeprefix("event: ")
-        elif line.startswith("data: "):
-            assert event_name is not None
-            events.append((event_name, json.loads(line.removeprefix("data: "))))
-    return events
-
-
-def test_chat_sse_streams_storyboard_plan_search_and_recommendation() -> None:
+def test_chat_sse_streams_storyboard_plan_search_and_recommendation(
+    agent_client, parse_sse
+) -> None:
     model = ScriptedSupervisorModel(
         routes=["material"],
         storyboards=[
@@ -63,20 +47,16 @@ def test_chat_sse_streams_storyboard_plan_search_and_recommendation() -> None:
         StubToolSet(),
         retrieval_tools=StubToolSet({"search_videos": search_result}),
     )
-    app.dependency_overrides[get_agent_service] = lambda: service
-    try:
-        with TestClient(app) as client:
-            with client.stream(
-                "POST",
-                "/api/chat",
-                json={
-                    "message": "按分镜为这段文案推荐素材：夜间车流驶过城市路口。",
-                    "thread_id": "thread-material-sse",
-                },
-            ) as response:
-                events = _parse_sse(response)
-    finally:
-        app.dependency_overrides.pop(get_agent_service, None)
+    with agent_client(service) as client:
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={
+                "message": "按分镜为这段文案推荐素材：夜间车流驶过城市路口。",
+                "thread_id": "thread-material-sse",
+            },
+        ) as response:
+            events = parse_sse(response)
 
     assert response.status_code == 200
     assert [name for name, _payload in events] == [
@@ -111,7 +91,9 @@ def test_chat_sse_streams_storyboard_plan_search_and_recommendation() -> None:
     )
 
 
-def test_material_search_failure_is_a_structured_sse_error() -> None:
+def test_material_search_failure_is_a_structured_sse_error(
+    agent_client, parse_sse
+) -> None:
     model = ScriptedSupervisorModel(
         routes=["material"],
         storyboards=[
@@ -131,21 +113,17 @@ def test_material_search_failure_is_a_structured_sse_error() -> None:
         StubToolSet(),
         retrieval_tools=StubToolSet({"search_videos": search_result}),
     )
-    app.dependency_overrides[get_agent_service] = lambda: service
-    try:
-        with TestClient(app) as client:
-            response = client.post(
-                "/api/chat",
-                json={
-                    "message": "按分镜为雨夜道路推荐素材",
-                    "thread_id": "thread-material-error",
-                },
-            )
-    finally:
-        app.dependency_overrides.pop(get_agent_service, None)
+    with agent_client(service) as client:
+        response = client.post(
+            "/api/chat",
+            json={
+                "message": "按分镜为雨夜道路推荐素材",
+                "thread_id": "thread-material-error",
+            },
+        )
 
     assert response.status_code == 200
-    events = _parse_sse(response)
+    events = parse_sse(response)
     assert [name for name, _payload in events] == [
         "text_delta",
         "tool_call_start",

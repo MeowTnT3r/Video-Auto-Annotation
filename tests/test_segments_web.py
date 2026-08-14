@@ -6,28 +6,13 @@ import os
 import sys
 
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import text
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import web.backend.database as db_module
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.schemas import VideoAnnotationResponse
-
-
-@pytest.fixture
-def file_db(monkeypatch, tmp_path):
-    """把后端数据库切换到临时文件库，返回 (engine, session_factory)。"""
-    db_path = tmp_path / "test_segments.db"
-    engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
-    )
-    factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    monkeypatch.setattr(db_module, "engine", engine)
-    monkeypatch.setattr(db_module, "SessionLocal", factory)
-    yield engine, factory
-    engine.dispose()
 
 
 def _seed_completed_record(session_factory) -> int:

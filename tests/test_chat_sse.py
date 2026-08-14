@@ -1,15 +1,10 @@
 """Public SSE conversation contract tests."""
 
-import json
 from threading import Event, Thread
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from web.backend.app import app
-from web.backend.database import Base, get_db
 from web.backend.services.agent import build_agent_service
 from web.backend.services.agent import create_agent_checkpointer
 from web.backend.routes.chat import get_agent_service
@@ -44,31 +39,17 @@ class FailingOnceStreamingChatModel:
         yield "重试成功"
 
 
-def _parse_sse(response) -> list[tuple[str, dict]]:
-    events = []
-    event_name = None
-    for line in response.iter_lines():
-        if line.startswith("event: "):
-            event_name = line.removeprefix("event: ")
-        elif line.startswith("data: "):
-            assert event_name is not None
-            events.append((event_name, json.loads(line.removeprefix("data: "))))
-    return events
-
-
-def test_chat_streams_text_deltas_then_done_for_caller_thread() -> None:
+def test_chat_streams_text_deltas_then_done_for_caller_thread(
+    agent_client, parse_sse
+) -> None:
     service = build_agent_service(ScriptedStreamingChatModel(["你", "好"]))
-    app.dependency_overrides[get_agent_service] = lambda: service
-    try:
-        with TestClient(app) as client:
-            with client.stream(
-                "POST",
-                "/api/chat",
-                json={"message": "请打招呼", "thread_id": "thread-fixed"},
-            ) as response:
-                events = _parse_sse(response)
-    finally:
-        app.dependency_overrides.pop(get_agent_service, None)
+    with agent_client(service) as client:
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={"message": "请打招呼", "thread_id": "thread-fixed"},
+        ) as response:
+            events = parse_sse(response)
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -85,30 +66,12 @@ def test_chat_streams_text_deltas_then_done_for_caller_thread() -> None:
     ]
 
 
-def test_chat_reports_missing_model_config_and_generates_thread_id() -> None:
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    testing_session = sessionmaker(bind=engine)
-
-    def override_get_db():
-        db = testing_session()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    app.dependency_overrides[get_db] = override_get_db
-    try:
-        with TestClient(app) as client:
-            response = client.post("/api/chat", json={"message": "你好"})
-            events = _parse_sse(response)
-    finally:
-        app.dependency_overrides.pop(get_db, None)
-        engine.dispose()
+def test_chat_reports_missing_model_config_and_generates_thread_id(
+    route_client, parse_sse
+) -> None:
+    client, _session_factory = route_client
+    response = client.post("/api/chat", json={"message": "你好"})
+    events = parse_sse(response)
 
     error_name, error = events[0]
     done_name, done = events[1]
@@ -122,7 +85,9 @@ def test_chat_reports_missing_model_config_and_generates_thread_id() -> None:
     assert done == {"thread_id": error["thread_id"], "sequence": 2}
 
 
-def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(tmp_path) -> None:
+def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(
+    tmp_path, parse_sse
+) -> None:
     checkpointer = create_agent_checkpointer(tmp_path / "cancel.db")
     remembered_model = ScriptedStreamingChatModel(["已记住"])
     remembered_service = build_agent_service(
@@ -171,7 +136,7 @@ def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(tmp_path) -> No
         app.dependency_overrides.pop(get_agent_service, None)
         checkpointer.close()
 
-    assert [name for name, _payload in _parse_sse(first_response)] == [
+    assert [name for name, _payload in parse_sse(first_response)] == [
         "text_delta",
         "done",
     ]
@@ -181,7 +146,7 @@ def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(tmp_path) -> No
         "cancelled": True,
     }
     assert len(chat_response) == 1
-    assert _parse_sse(chat_response[0]) == [
+    assert parse_sse(chat_response[0]) == [
         (
             "text_delta",
             {"thread_id": "thread-cancel", "sequence": 1, "delta": "第一段"},
@@ -191,7 +156,7 @@ def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(tmp_path) -> No
             {"thread_id": "thread-cancel", "sequence": 2, "reason": "cancelled"},
         ),
     ]
-    assert _parse_sse(retry_response) == [
+    assert parse_sse(retry_response) == [
         (
             "text_delta",
             {
@@ -207,15 +172,13 @@ def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(tmp_path) -> No
 
 
 def test_chat_reports_model_connectivity_failure_and_same_thread_can_retry(
-    tmp_path,
+    tmp_path, agent_client, parse_sse
 ) -> None:
     checkpointer = create_agent_checkpointer(tmp_path / "model-error.db")
     model = FailingOnceStreamingChatModel()
     service = build_agent_service(model, checkpointer=checkpointer.saver)
-    app.dependency_overrides[get_agent_service] = lambda: service
-
     try:
-        with TestClient(app, raise_server_exceptions=False) as client:
+        with agent_client(service, raise_server_exceptions=False) as client:
             failed = client.post(
                 "/api/chat",
                 json={"message": "第一次提问", "thread_id": "thread-retry"},
@@ -225,11 +188,10 @@ def test_chat_reports_model_connectivity_failure_and_same_thread_can_retry(
                 json={"message": "请重试", "thread_id": "thread-retry"},
             )
     finally:
-        app.dependency_overrides.pop(get_agent_service, None)
         checkpointer.close()
 
     assert failed.status_code == 200
-    assert _parse_sse(failed) == [
+    assert parse_sse(failed) == [
         (
             "error",
             {
@@ -242,7 +204,7 @@ def test_chat_reports_model_connectivity_failure_and_same_thread_can_retry(
         ("done", {"thread_id": "thread-retry", "sequence": 2}),
     ]
     assert retried.status_code == 200
-    assert _parse_sse(retried) == [
+    assert parse_sse(retried) == [
         (
             "text_delta",
             {"thread_id": "thread-retry", "sequence": 1, "delta": "重试成功"},

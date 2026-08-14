@@ -5,9 +5,6 @@ import sys
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -29,27 +26,6 @@ def _configure_chat_provider(client, api_key="authoritative-chat-secret"):
         "/api/settings/chat_api_key",
         json={"value": api_key},
     ).status_code == 200
-
-
-@pytest.fixture
-def isolated_app(monkeypatch, tmp_path):
-    """以内存业务库和临时 Fernet 密钥文件运行设置 API。"""
-    monkeypatch.setenv("MIMO_API_KEY", "fixture-vision-key")
-    monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / ".secret_key"))
-
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    testing_session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    monkeypatch.setattr(db_module, "engine", engine)
-    monkeypatch.setattr(db_module, "SessionLocal", testing_session)
-
-    from web.backend.app import app
-
-    yield app, testing_session
-    engine.dispose()
 
 
 def test_startup_adds_chat_model_keys_without_changing_existing_visual_config(isolated_app):

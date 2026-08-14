@@ -1,31 +1,10 @@
 """Task-tool thin-wrapper tests: REST-consistent behavior and Chinese failures."""
 
-import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import select
 
-from web.backend.database import Base
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.services.agent import TaskToolSet
 from web.backend.services.task_manager import TaskManager
-
-
-@pytest.fixture
-def db_session():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    factory = sessionmaker(bind=engine)
-    db = factory()
-    try:
-        yield db
-    finally:
-        db.close()
-        engine.dispose()
 
 
 def _make_task(db, name="测试任务", status="pending", **kwargs) -> Task:
