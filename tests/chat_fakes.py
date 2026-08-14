@@ -21,14 +21,17 @@ class ScriptedSupervisorModel:
         routes: list[str] | None = None,
         tool_calls: list[list[object]] | None = None,
         answers: list[list[str]] | None = None,
+        storyboards: list[list[dict]] | None = None,
     ) -> None:
         self._routes = list(routes or [])
         self._tool_calls = [list(calls) for calls in (tool_calls or [])]
         self._answers = [list(chunks) for chunks in (answers or [])]
+        self._storyboards = [list(items) for items in (storyboards or [])]
         self.classify_prompts: list[str] = []
         self.choose_prompts: list[str] = []
         self.choose_system_prompts: list[str] = []
         self.stream_prompts: list[str] = []
+        self.decompose_prompts: list[str] = []
 
     def classify(self, prompt: str) -> str:
         self.classify_prompts.append(prompt)
@@ -42,6 +45,10 @@ class ScriptedSupervisorModel:
     def stream(self, prompt: str):
         self.stream_prompts.append(prompt)
         yield from (self._answers.pop(0) if self._answers else [""])
+
+    def decompose_storyboards(self, prompt: str) -> list[dict]:
+        self.decompose_prompts.append(prompt)
+        return self._storyboards.pop(0) if self._storyboards else []
 
 
 class StubToolSet:

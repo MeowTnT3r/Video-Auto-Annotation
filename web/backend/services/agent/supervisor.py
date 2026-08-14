@@ -22,6 +22,7 @@ from .service import (
     inject_memories,
     messages_to_prompt,
 )
+from .material_matching import build_material_matching_subgraph
 from .store import recall_memories
 from .task_tools import ToolSpec
 from ..secret_store import redact_sensitive_fields
@@ -33,6 +34,7 @@ SUPERVISOR_SYSTEM_PROMPT = (
     "你是视频标注系统的消息路由器。判断用户最新消息的意图："
     "若涉及标注任务的创建、查询、重试或取消，回答 task；"
     "若涉及知识库检索（找素材、问视频内容）或重新入库，回答 search；"
+    "若用户提交脚本或文案并要求按分镜推荐素材，回答 material；"
     "若涉及标签的查询、创建、启停或 Provider 配置状态，回答 settings；"
     "其他回答 chat。"
     "只输出一个单词，不要输出其他内容。"
@@ -86,6 +88,8 @@ class SupervisorChatModel(Protocol):
 
     def stream(self, prompt: str) -> Iterator[str]: ...
 
+    def decompose_storyboards(self, prompt: str) -> Sequence[Any]: ...
+
 
 class ToolSet(Protocol):
     """Registry of tools the task sub-agent may call."""
@@ -99,7 +103,7 @@ class ToolSet(Protocol):
 class SupervisorState(ConversationState):
     """Conversation state plus the supervisor's routing decision."""
 
-    route: Literal["task", "search", "settings", "chat"]
+    route: Literal["task", "search", "material", "settings", "chat"]
 
 
 class ToolCallStartEvent(TypedDict):
@@ -279,10 +283,11 @@ def build_supervisor_agent_service(
     """
     retrieval = retrieval_tools if retrieval_tools is not None else _EmptyToolSet()
     settings = settings_tools if settings_tools is not None else _EmptyToolSet()
+    material_graph = build_material_matching_subgraph(model, retrieval)
 
     def supervisor(state: SupervisorState) -> dict[str, str]:
         route = model.classify(_latest_user_message(state["messages"])).strip().lower()
-        if route in {"task", "search", "settings", "chat"}:
+        if route in {"task", "search", "material", "settings", "chat"}:
             return {"route": route}
         return {"route": "chat"}
 
@@ -359,11 +364,28 @@ def build_supervisor_agent_service(
             store,
         )
 
+    def material_agent(
+        state: SupervisorState,
+        writer: StreamWriter,
+    ) -> dict[str, object]:
+        text_items: list[str] = []
+        for item in material_graph.stream(
+            {"script": _latest_user_message(state["messages"])},
+            stream_mode="custom",
+        ):
+            writer(item)
+            if isinstance(item, str):
+                text_items.append(item)
+        return {
+            "messages": [{"role": "assistant", "content": "\n\n".join(text_items)}]
+        }
+
     builder = StateGraph(SupervisorState)
     builder.add_node("supervisor", supervisor)
     builder.add_node("chat_agent", chat_agent)
     builder.add_node("task_agent", task_agent)
     builder.add_node("search_agent", search_agent)
+    builder.add_node("material_agent", material_agent)
     builder.add_node("settings_agent", settings_agent)
     builder.add_edge(START, "supervisor")
     builder.add_conditional_edges(
@@ -373,11 +395,13 @@ def build_supervisor_agent_service(
             "chat": "chat_agent",
             "task": "task_agent",
             "search": "search_agent",
+            "material": "material_agent",
             "settings": "settings_agent",
         },
     )
     builder.add_edge("chat_agent", END)
     builder.add_edge("task_agent", END)
     builder.add_edge("search_agent", END)
+    builder.add_edge("material_agent", END)
     builder.add_edge("settings_agent", END)
     return AgentService(builder.compile(checkpointer=checkpointer))

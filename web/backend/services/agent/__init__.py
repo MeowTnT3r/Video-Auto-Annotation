@@ -9,6 +9,10 @@ from .checkpoint import (
 from .foundation import ChatModel, build_minimal_agent_graph
 from .openai_model import OpenAIStreamingChatModel
 from .openai_model import OpenAISupervisorChatModel
+from .material_matching import (
+    StoryboardQuery,
+    build_material_matching_subgraph,
+)
 from .retrieval_tools import RetrievalToolError, RetrievalToolSet
 from .service import (
     AgentService,
@@ -44,6 +48,7 @@ __all__ = [
     "LongTermMemoryStore",
     "MAX_TOOL_STEPS",
     "OpenAISupervisorChatModel",
+    "StoryboardQuery",
     "RetrievalToolError",
     "RetrievalToolSet",
     "SettingsTagToolError",
@@ -56,6 +61,7 @@ __all__ = [
     "ToolCall",
     "ToolSpec",
     "build_agent_service",
+    "build_material_matching_subgraph",
     "build_minimal_agent_graph",
     "build_supervisor_agent_service",
     "create_agent_checkpointer",

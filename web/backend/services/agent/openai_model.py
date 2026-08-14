@@ -1,12 +1,18 @@
 """OpenAI-compatible model adapters for conversations."""
 
 import json
+from typing import Any
 from collections.abc import Iterator, Sequence
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionFunctionToolParam
 
 from ..chat_provider_config import ChatProviderConfig
+from .material_matching import (
+    MATERIAL_DECOMPOSITION_SYSTEM_PROMPT,
+    StoryboardQuery,
+    normalize_storyboards,
+)
 from .supervisor import (
     SUPERVISOR_SYSTEM_PROMPT,
     ToolCall,
@@ -69,6 +75,8 @@ class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
             return "task"
         if text.startswith("search"):
             return "search"
+        if text.startswith("material"):
+            return "material"
         if text.startswith("settings"):
             return "settings"
         return "chat"
@@ -104,3 +112,20 @@ class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
                 )
             )
         return calls
+
+    def decompose_storyboards(self, prompt: str) -> list[StoryboardQuery]:
+        response = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": MATERIAL_DECOMPOSITION_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.0,
+        )
+        raw = response.choices[0].message.content or ""
+        try:
+            payload: Any = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        values = payload.get("storyboards") if isinstance(payload, dict) else None
+        return normalize_storyboards(values if isinstance(values, list) else [])
