@@ -11,6 +11,7 @@
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -104,3 +105,28 @@ def decrypt_secret(token: str) -> str:
 def looks_like_token(value: str) -> bool:
     """粗判一个值是否已是 Fernet 密文（用于区分存量明文）。"""
     return bool(value) and value.startswith("gAAAAA") and len(value) >= 100
+
+
+def _is_sensitive_field(key: str) -> bool:
+    normalized = key.lower()
+    return normalized in {"api_key", "password", "secret", "token"} or normalized.endswith(
+        ("_api_key", "_password", "_secret", "_token")
+    )
+
+
+def redact_sensitive_fields(value: Any, key: str = "") -> Any:
+    """Return a recursively redacted copy safe for display or conversation.
+
+    This is deliberately field-name based: callers can pass structured Setting,
+    tool-argument, or tool-result payloads without ever decrypting stored values.
+    """
+    if _is_sensitive_field(key):
+        return "***" if value else ""
+    if isinstance(value, dict):
+        return {
+            item_key: redact_sensitive_fields(item, str(item_key))
+            for item_key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_sensitive_fields(item) for item in value]
+    return value

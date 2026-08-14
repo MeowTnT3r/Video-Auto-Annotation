@@ -17,6 +17,7 @@ from .service import (
     StreamingChatModel,
     build_agent_service,
 )
+from .settings_tools import SettingsTagToolError, SettingsTagToolSet
 from .supervisor import (
     MAX_TOOL_STEPS,
     SupervisorChatModel,
@@ -45,6 +46,8 @@ __all__ = [
     "OpenAISupervisorChatModel",
     "RetrievalToolError",
     "RetrievalToolSet",
+    "SettingsTagToolError",
+    "SettingsTagToolSet",
     "OpenAIStreamingChatModel",
     "StreamingChatModel",
     "SupervisorChatModel",

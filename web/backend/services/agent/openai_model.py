@@ -69,6 +69,8 @@ class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
             return "task"
         if text.startswith("search"):
             return "search"
+        if text.startswith("settings"):
+            return "settings"
         return "chat"
 
     def choose_tool(

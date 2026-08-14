@@ -149,12 +149,7 @@ def _display_value(setting: Setting) -> str | None:
         try:
             presets = json.loads(setting.value)
             if isinstance(presets, list):
-                masked = [
-                    {k: ("***" if k == "api_key" else v) for k, v in p.items()}
-                    if isinstance(p, dict)
-                    else p
-                    for p in presets
-                ]
+                masked = secret_store.redact_sensitive_fields(presets)
                 return json.dumps(masked, ensure_ascii=False)
         except (json.JSONDecodeError, TypeError):
             pass

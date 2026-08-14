@@ -17,10 +17,12 @@ from ..services.agent import (
     LongTermMemoryStore,
     OpenAISupervisorChatModel,
     RetrievalToolSet,
+    SettingsTagToolSet,
     TaskToolSet,
     build_supervisor_agent_service,
 )
 from ..services.chat_provider_config import ChatProviderConfigError, get_chat_provider_config
+from ..services.secret_store import redact_sensitive_fields
 
 router = APIRouter(tags=["Chat"])
 
@@ -109,6 +111,7 @@ def get_agent_service(
         OpenAISupervisorChatModel(config),
         TaskToolSet(db),
         retrieval_tools=RetrievalToolSet(db),
+        settings_tools=SettingsTagToolSet(db),
         checkpointer=checkpointer.saver,
         store=store.store,
     )
@@ -171,7 +174,7 @@ def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
                 "thread_id": thread_id,
                 "sequence": sequence,
                 "name": cast(str, item.get("name")),
-                "arguments": cast(dict, item.get("arguments", {})),
+                "arguments": cast(dict, redact_sensitive_fields(item.get("arguments", {}))),
             },
         )
     if kind == "tool_call_result":
@@ -181,7 +184,7 @@ def _stream_item_sse(item, thread_id: str, sequence: int) -> str:
                 "thread_id": thread_id,
                 "sequence": sequence,
                 "name": cast(str, item.get("name")),
-                "result": cast(dict, item.get("result")),
+                "result": cast(dict, redact_sensitive_fields(item.get("result"))),
             },
         )
     return _unrecognized_item_sse(thread_id, sequence)

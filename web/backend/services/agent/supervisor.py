@@ -1,8 +1,8 @@
 """Supervisor graph: intent routing to sub-agents with a tool-calling loop.
 
 The supervisor classifies the latest user message and routes it to the chat
-sub-agent (plain streaming answer), the task-management sub-agent, or the
-retrieval sub-agent (function-calling loops over thin engine wrappers).
+sub-agent (plain streaming answer), task-management, retrieval, or settings/tag
+sub-agents (function-calling loops over thin business-capability wrappers).
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from .service import (
 )
 from .store import recall_memories
 from .task_tools import ToolSpec
+from ..secret_store import redact_sensitive_fields
 
 #: 任务工具循环的安全阀：连续调用超过该次数后直接收束，防止模型空转。
 MAX_TOOL_STEPS = 6
@@ -32,6 +33,7 @@ SUPERVISOR_SYSTEM_PROMPT = (
     "你是视频标注系统的消息路由器。判断用户最新消息的意图："
     "若涉及标注任务的创建、查询、重试或取消，回答 task；"
     "若涉及知识库检索（找素材、问视频内容）或重新入库，回答 search；"
+    "若涉及标签的查询、创建、启停或 Provider 配置状态，回答 settings；"
     "其他回答 chat。"
     "只输出一个单词，不要输出其他内容。"
 )
@@ -47,6 +49,13 @@ RETRIEVAL_AGENT_SYSTEM_PROMPT = (
     "检索知识库，再根据结果用中文回答并引用来源编号；需要让入库失败的"
     "标注记录重新入库时调用 reingest_annotation。没有命中时明确告知用户"
     "没有匹配素材；工具失败时用中文说明原因，不要输出技术错误码。"
+)
+
+SETTINGS_AGENT_SYSTEM_PROMPT = (
+    "你是视频标注系统的设置与标签助手。根据用户需求调用工具查询或创建标签、"
+    "启用或停用标签，以及查询 Provider 配置状态；工具执行结果会回传给你。"
+    "配置中的密钥只能以掩码显示，绝不能在回答中复述明文密钥；工具失败时用中文"
+    "说明原因，不要输出技术错误码；最终用自然语言中文总结结果。"
 )
 
 
@@ -90,7 +99,7 @@ class ToolSet(Protocol):
 class SupervisorState(ConversationState):
     """Conversation state plus the supervisor's routing decision."""
 
-    route: Literal["task", "search", "chat"]
+    route: Literal["task", "search", "settings", "chat"]
 
 
 class ToolCallStartEvent(TypedDict):
@@ -188,23 +197,25 @@ def _run_tool_loop(
         if not calls:
             break
         for call in calls:
+            safe_arguments = redact_sensitive_fields(call.arguments)
             writer(
                 {
                     "type": "tool_call_start",
                     "name": call.name,
-                    "arguments": call.arguments,
+                    "arguments": safe_arguments,
                 }
             )
             result = tools.execute(call.name, call.arguments)
+            safe_result = redact_sensitive_fields(result)
             writer(
                 {
                     "type": "tool_call_result",
                     "name": call.name,
-                    "result": result,
+                    "result": safe_result,
                 }
             )
             results.append((call.name, result))
-            prompt = f"{prompt}\n\n{_render_tool_result(call.name, result)}"
+            prompt = f"{prompt}\n\n{_render_tool_result(call.name, safe_result)}"
         steps += 1
     return prompt, steps, results
 
@@ -222,6 +233,26 @@ def _last_successful_search(
     return None
 
 
+def _run_standard_tool_agent(
+    model: SupervisorChatModel,
+    tools: ToolSet,
+    state: SupervisorState,
+    writer: StreamWriter,
+    system_prompt: str,
+    loop_failure_answer: str,
+    store,
+) -> dict[str, object]:
+    """Run the common prompt → tool loop → streamed answer sub-agent shape."""
+    prompt = _base_prompt(state["messages"], store)
+    prompt, steps, _results = _run_tool_loop(
+        model, tools, prompt, system_prompt, writer
+    )
+    if steps >= MAX_TOOL_STEPS:
+        writer(loop_failure_answer)
+        return {"messages": [{"role": "assistant", "content": loop_failure_answer}]}
+    return _stream_answer(model, prompt, writer)
+
+
 class _EmptyToolSet:
     """Fallback registry when no retrieval tools are injected (contract tests)."""
 
@@ -236,6 +267,7 @@ def build_supervisor_agent_service(
     tools: ToolSet,
     *,
     retrieval_tools: ToolSet | None = None,
+    settings_tools: ToolSet | None = None,
     checkpointer=None,
     store=None,
 ) -> AgentService:
@@ -246,10 +278,11 @@ def build_supervisor_agent_service(
     tests that only inspect streaming and routing behavior.
     """
     retrieval = retrieval_tools if retrieval_tools is not None else _EmptyToolSet()
+    settings = settings_tools if settings_tools is not None else _EmptyToolSet()
 
     def supervisor(state: SupervisorState) -> dict[str, str]:
         route = model.classify(_latest_user_message(state["messages"])).strip().lower()
-        if route in {"task", "search", "chat"}:
+        if route in {"task", "search", "settings", "chat"}:
             return {"route": route}
         return {"route": "chat"}
 
@@ -263,16 +296,15 @@ def build_supervisor_agent_service(
         state: SupervisorState,
         writer: StreamWriter,
     ) -> dict[str, object]:
-        prompt = _base_prompt(state["messages"], store)
-        prompt, steps, _results = _run_tool_loop(
-            model, tools, prompt, TASK_AGENT_SYSTEM_PROMPT, writer
+        return _run_standard_tool_agent(
+            model,
+            tools,
+            state,
+            writer,
+            TASK_AGENT_SYSTEM_PROMPT,
+            "抱歉，任务操作连续多次调用工具仍未完成，请稍后重试。",
+            store,
         )
-
-        if steps >= MAX_TOOL_STEPS:
-            answer = "抱歉，任务操作连续多次调用工具仍未完成，请稍后重试。"
-            writer(answer)
-            return {"messages": [{"role": "assistant", "content": answer}]}
-        return _stream_answer(model, prompt, writer)
 
     def search_agent(
         state: SupervisorState,
@@ -313,18 +345,39 @@ def build_supervisor_agent_service(
                 writer(suffix)
         return {"messages": [{"role": "assistant", "content": content}]}
 
+    def settings_agent(
+        state: SupervisorState,
+        writer: StreamWriter,
+    ) -> dict[str, object]:
+        return _run_standard_tool_agent(
+            model,
+            settings,
+            state,
+            writer,
+            SETTINGS_AGENT_SYSTEM_PROMPT,
+            "抱歉，设置或标签操作连续多次调用工具仍未完成，请稍后重试。",
+            store,
+        )
+
     builder = StateGraph(SupervisorState)
     builder.add_node("supervisor", supervisor)
     builder.add_node("chat_agent", chat_agent)
     builder.add_node("task_agent", task_agent)
     builder.add_node("search_agent", search_agent)
+    builder.add_node("settings_agent", settings_agent)
     builder.add_edge(START, "supervisor")
     builder.add_conditional_edges(
         "supervisor",
         lambda state: state["route"],
-        {"chat": "chat_agent", "task": "task_agent", "search": "search_agent"},
+        {
+            "chat": "chat_agent",
+            "task": "task_agent",
+            "search": "search_agent",
+            "settings": "settings_agent",
+        },
     )
     builder.add_edge("chat_agent", END)
     builder.add_edge("task_agent", END)
     builder.add_edge("search_agent", END)
+    builder.add_edge("settings_agent", END)
     return AgentService(builder.compile(checkpointer=checkpointer))
