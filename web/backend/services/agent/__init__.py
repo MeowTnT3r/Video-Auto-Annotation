@@ -23,10 +23,12 @@ from .service import (
 )
 from .settings_tools import SettingsTagToolError, SettingsTagToolSet
 from .supervisor import (
+    AgentRoute,
     MAX_TOOL_STEPS,
     SupervisorChatModel,
     ToolCall,
     build_supervisor_agent_service,
+    parse_agent_route,
 )
 from .store import (
     DEFAULT_MEMORY_NAMESPACE,
@@ -39,6 +41,7 @@ from .task_tools import TaskToolError, TaskToolSet, ToolSpec
 
 __all__ = [
     "AgentService",
+    "AgentRoute",
     "AgentStateCheckpointer",
     "ChatModel",
     "ChatTurn",
@@ -67,6 +70,7 @@ __all__ = [
     "create_agent_checkpointer",
     "create_long_term_memory_store",
     "get_agent_state_path",
+    "parse_agent_route",
     "recall_memories",
     "write_memory",
 ]

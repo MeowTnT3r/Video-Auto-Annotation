@@ -3,6 +3,7 @@
 from web.backend.services.agent import (
     build_material_matching_subgraph,
     build_supervisor_agent_service,
+    create_agent_checkpointer,
 )
 
 from .chat_fakes import ScriptedSupervisorModel, StubToolSet
@@ -161,3 +162,58 @@ def test_material_subgraph_retrieves_and_renders_each_storyboard_serially() -> N
         "- night.mp4（标注记录 #12，分段 12.5–18.5 秒）：夜间车流驶过路口\n"
         "分镜 2：知识库中没有匹配的素材。"
     )
+
+
+def test_material_matching_can_decompose_copy_from_earlier_in_thread(tmp_path) -> None:
+    model = ScriptedSupervisorModel(
+        routes=["chat", "material"],
+        answers=[["已记下这段文案。"]],
+        storyboards=[
+            [
+                {
+                    "semantic_description": "清晨公园里跑步的人",
+                    "domain_tags": ["日常"],
+                    "duration_seconds": 5,
+                    "scene": "清晨公园",
+                }
+            ]
+        ],
+    )
+    retrieval = StubToolSet(
+        {
+            "search_videos": {
+                "ok": True,
+                "data": {
+                    "query": "清晨公园里跑步的人",
+                    "total": 0,
+                    "results": [],
+                },
+            }
+        }
+    )
+    checkpointer = create_agent_checkpointer(tmp_path / "agent_state.db")
+    try:
+        service = build_supervisor_agent_service(
+            model,
+            StubToolSet(),
+            retrieval_tools=retrieval,
+            checkpointer=checkpointer.saver,
+        )
+        list(
+            service.stream_reply(
+                "文案是：清晨，跑步的人穿过安静的公园。",
+                "thread-material-history",
+            )
+        )
+        list(
+            service.stream_reply(
+                "按分镜给刚才那段文案推荐素材。",
+                "thread-material-history",
+            )
+        )
+    finally:
+        checkpointer.close()
+
+    assert "文案是：清晨，跑步的人穿过安静的公园。" in model.decompose_prompts[0]
+    assert "已记下这段文案。" in model.decompose_prompts[0]
+    assert "按分镜给刚才那段文案推荐素材。" in model.decompose_prompts[0]

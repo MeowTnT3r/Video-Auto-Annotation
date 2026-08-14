@@ -14,8 +14,10 @@ from .material_matching import (
     normalize_storyboards,
 )
 from .supervisor import (
+    AgentRoute,
     SUPERVISOR_SYSTEM_PROMPT,
     ToolCall,
+    parse_agent_route,
 )
 from .task_tools import ToolSpec
 
@@ -60,7 +62,7 @@ def _parse_tool_arguments(raw: str | None) -> dict:
 class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
     """Supervisor contract backed by one OpenAI-compatible chat endpoint."""
 
-    def classify(self, prompt: str) -> str:
+    def classify(self, prompt: str) -> AgentRoute:
         response = self._client.chat.completions.create(
             model=self._model,
             messages=[
@@ -71,15 +73,7 @@ class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
             max_tokens=8,
         )
         text = (response.choices[0].message.content or "").strip().lower()
-        if text.startswith("task"):
-            return "task"
-        if text.startswith("search"):
-            return "search"
-        if text.startswith("material"):
-            return "material"
-        if text.startswith("settings"):
-            return "settings"
-        return "chat"
+        return parse_agent_route(text)
 
     def choose_tool(
         self,

@@ -8,9 +8,9 @@ sub-agents (function-calling loops over thin business-capability wrappers).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Hashable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, TypedDict
+from typing import Any, Literal, Protocol, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
@@ -100,10 +100,30 @@ class ToolSet(Protocol):
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
 
+AgentRoute = Literal["task", "search", "material", "settings", "chat"]
+
+ROUTE_NODE_NAMES: dict[AgentRoute, str] = {
+    "chat": "chat_agent",
+    "task": "task_agent",
+    "search": "search_agent",
+    "material": "material_agent",
+    "settings": "settings_agent",
+}
+
+
+def parse_agent_route(value: str) -> AgentRoute:
+    """Normalize model output into the registered route domain."""
+    normalized = value.strip().lower()
+    for route in ROUTE_NODE_NAMES:
+        if normalized.startswith(route):
+            return route
+    return "chat"
+
+
 class SupervisorState(ConversationState):
     """Conversation state plus the supervisor's routing decision."""
 
-    route: Literal["task", "search", "material", "settings", "chat"]
+    route: AgentRoute
 
 
 class ToolCallStartEvent(TypedDict):
@@ -286,10 +306,11 @@ def build_supervisor_agent_service(
     material_graph = build_material_matching_subgraph(model, retrieval)
 
     def supervisor(state: SupervisorState) -> dict[str, str]:
-        route = model.classify(_latest_user_message(state["messages"])).strip().lower()
-        if route in {"task", "search", "material", "settings", "chat"}:
-            return {"route": route}
-        return {"route": "chat"}
+        return {
+            "route": parse_agent_route(
+                model.classify(_latest_user_message(state["messages"]))
+            )
+        }
 
     def chat_agent(
         state: SupervisorState,
@@ -370,7 +391,7 @@ def build_supervisor_agent_service(
     ) -> dict[str, object]:
         text_items: list[str] = []
         for item in material_graph.stream(
-            {"script": _latest_user_message(state["messages"])},
+            {"script": _base_prompt(state["messages"], store)},
             stream_mode="custom",
         ):
             writer(item)
@@ -391,13 +412,7 @@ def build_supervisor_agent_service(
     builder.add_conditional_edges(
         "supervisor",
         lambda state: state["route"],
-        {
-            "chat": "chat_agent",
-            "task": "task_agent",
-            "search": "search_agent",
-            "material": "material_agent",
-            "settings": "settings_agent",
-        },
+        cast(dict[Hashable, str], ROUTE_NODE_NAMES),
     )
     builder.add_edge("chat_agent", END)
     builder.add_edge("task_agent", END)
