@@ -1,12 +1,13 @@
 """SSE conversation endpoint; task progress remains on the WebSocket route."""
 
 import json
+from collections import OrderedDict
 from collections.abc import Iterator
-from threading import Event
+from threading import Event, Lock
 from typing import Literal, TypedDict, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -110,6 +111,46 @@ class UnavailableAgentService:
         yield  # pragma: no cover - makes this method an iterator
 
 
+class ChatRunReplayStore:
+    """Bounded process-local replay for completed idempotent chat runs."""
+
+    def __init__(self, max_completed: int = 256) -> None:
+        self._max_completed = max_completed
+        self._lock = Lock()
+        self._active: dict[tuple[str, str], str] = {}
+        self._completed: OrderedDict[tuple[str, str], tuple[str, tuple[str, ...]]] = OrderedDict()
+
+    def claim(self, thread_id: str, run_id: str, message: str) -> tuple[str, ...] | None:
+        """Claim a new run or return its exact completed SSE replay."""
+        key = (thread_id, run_id)
+        with self._lock:
+            completed = self._completed.get(key)
+            if completed is not None:
+                original_message, events = completed
+                if original_message != message:
+                    raise ValueError("run_id 已用于另一条消息。")
+                self._completed.move_to_end(key)
+                return events
+            if key in self._active:
+                raise ValueError("相同 run_id 的对话运行仍在进行中。")
+            self._active[key] = message
+        return None
+
+    def complete(self, thread_id: str, run_id: str, message: str, events: list[str]) -> None:
+        key = (thread_id, run_id)
+        with self._lock:
+            self._active.pop(key, None)
+            self._completed[key] = (message, tuple(events))
+            self._completed.move_to_end(key)
+            while len(self._completed) > self._max_completed:
+                self._completed.popitem(last=False)
+
+    def abandon(self, thread_id: str, run_id: str) -> None:
+        """Release a run that ended before it produced terminal events."""
+        with self._lock:
+            self._active.pop((thread_id, run_id), None)
+
+
 def get_agent_checkpointer(request: Request) -> AgentStateCheckpointer:
     """Return the process-wide checkpointer from the app lifespan state."""
     return cast(AgentStateCheckpointer, request.app.state.agent_checkpointer)
@@ -123,6 +164,11 @@ def get_agent_store(request: Request) -> LongTermMemoryStore:
 def get_agent_run_registry(request: Request) -> AgentRunRegistry:
     """Return the process-wide registry shared by chat and cancellation requests."""
     return cast(AgentRunRegistry, request.app.state.agent_run_registry)
+
+
+def get_chat_run_replay_store(request: Request) -> ChatRunReplayStore:
+    """Return the process-wide completed-run replay store."""
+    return cast(ChatRunReplayStore, request.app.state.chat_run_replay_store)
 
 
 def get_agent_service(
@@ -155,10 +201,22 @@ def chat(
     request: ChatRequest,
     service: AgentService | UnavailableAgentService = Depends(get_agent_service),
     runs: AgentRunRegistry = Depends(get_agent_run_registry),
+    replays: ChatRunReplayStore = Depends(get_chat_run_replay_store),
 ):
     """Stream one graph reply as replayable, ordered SSE events."""
     thread_id = request.thread_id or str(uuid4())
-    run_id = str(uuid4())
+    run_id = str(request.run_id or uuid4())
+
+    try:
+        replay = replays.claim(thread_id, run_id, request.message)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if replay is not None:
+        return StreamingResponse(
+            iter(replay),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     def event_id(sequence: int) -> str:
         return f"{thread_id}:{run_id}:{sequence}"
@@ -166,53 +224,73 @@ def chat(
     def events() -> Iterator[str]:
         sequence = 0
         answer_parts: list[str] = []
+        emitted: list[str] = []
         successful = True
-        with runs.track(thread_id) as cancellation:
-            try:
-                for item in service.stream_reply(request.message, thread_id, cancellation):
-                    if cancellation.is_set():
-                        break
-                    if isinstance(item, str):
-                        answer_parts.append(item)
-                    elif not _is_success_stream_item(item):
-                        successful = False
+        completed = False
+        try:
+            with runs.track(thread_id) as cancellation:
+                try:
+                    for item in service.stream_reply(request.message, thread_id, cancellation):
+                        if cancellation.is_set():
+                            break
+                        if isinstance(item, str):
+                            answer_parts.append(item)
+                        sequence += 1
+                        item_event, item_successful = _stream_item_sse(
+                            item, thread_id, sequence, event_id(sequence)
+                        )
+                        successful = successful and item_successful
+                        emitted.append(item_event)
+                        yield item_event
+                except (ChatProviderConfigError, ChatModelUnavailableError) as error:
+                    successful = False
                     sequence += 1
-                    yield _stream_item_sse(item, thread_id, sequence, event_id(sequence))
-            except (ChatProviderConfigError, ChatModelUnavailableError) as error:
-                successful = False
+                    error_event = _sse(
+                        "error",
+                        {
+                            "thread_id": thread_id,
+                            "sequence": sequence,
+                            "code": CHAT_MODEL_UNAVAILABLE_CODE,
+                            "message": str(error),
+                        },
+                        event_id(sequence),
+                    )
+                    emitted.append(error_event)
+                    yield error_event
+                except AgentGenerationCancelled:
+                    cancellation.set()
+                cancelled = cancellation.is_set()
+
+            terminal_events: list[str] = []
+            if successful and not cancelled:
                 sequence += 1
-                yield _sse(
-                    "error",
-                    {
-                        "thread_id": thread_id,
-                        "sequence": sequence,
-                        "code": CHAT_MODEL_UNAVAILABLE_CODE,
-                        "message": str(error),
-                    },
-                    event_id(sequence),
-                )
-            except AgentGenerationCancelled:
-                cancellation.set()
-            if successful and not cancellation.is_set():
-                sequence += 1
-                yield _sse(
-                    "final_answer",
-                    {
-                        "thread_id": thread_id,
-                        "run_id": run_id,
-                        "sequence": sequence,
-                        "text": "".join(answer_parts),
-                    },
-                    event_id(sequence),
+                terminal_events.append(
+                    _sse(
+                        "final_answer",
+                        {
+                            "thread_id": thread_id,
+                            "run_id": run_id,
+                            "sequence": sequence,
+                            "text": "".join(answer_parts),
+                        },
+                        event_id(sequence),
+                    )
                 )
             sequence += 1
             done: DonePayload | CancelledDonePayload = {
                 "thread_id": thread_id,
                 "sequence": sequence,
             }
-            if cancellation.is_set():
+            if cancelled:
                 done = {**done, "reason": "cancelled"}
-            yield _sse("done", done, event_id(sequence))
+            terminal_events.append(_sse("done", done, event_id(sequence)))
+            emitted.extend(terminal_events)
+            replays.complete(thread_id, run_id, request.message, emitted)
+            completed = True
+            yield from terminal_events
+        finally:
+            if not completed:
+                replays.abandon(thread_id, run_id)
 
     return StreamingResponse(
         events(),
@@ -233,38 +311,49 @@ def cancel_chat(
     )
 
 
-def _stream_item_sse(item, thread_id: str, sequence: int, event_id: str) -> str:
-    """Serialize one graph stream item into its SSE event."""
+def _stream_item_sse(item, thread_id: str, sequence: int, event_id: str) -> tuple[str, bool]:
+    """Serialize a stream item and report whether the run remains successful."""
     if isinstance(item, str):
-        return _sse(
-            "text_delta",
-            {"thread_id": thread_id, "sequence": sequence, "delta": item},
-            event_id,
+        return (
+            _sse(
+                "text_delta",
+                {"thread_id": thread_id, "sequence": sequence, "delta": item},
+                event_id,
+            ),
+            True,
         )
     if not isinstance(item, dict):
-        return _unrecognized_item_sse(thread_id, sequence, event_id)
+        return _unrecognized_item_sse(thread_id, sequence, event_id), False
     kind = item.get("type")
     if kind == "tool_call_start":
-        return _sse(
-            "tool_call_start",
-            {
-                "thread_id": thread_id,
-                "sequence": sequence,
-                "name": cast(str, item.get("name")),
-                "arguments": cast(dict, redact_sensitive_fields(item.get("arguments", {}))),
-            },
-            event_id,
+        return (
+            _sse(
+                "tool_call_start",
+                {
+                    "thread_id": thread_id,
+                    "sequence": sequence,
+                    "name": cast(str, item.get("name")),
+                    "arguments": cast(dict, redact_sensitive_fields(item.get("arguments", {}))),
+                },
+                event_id,
+            ),
+            True,
         )
     if kind == "tool_call_result":
-        return _sse(
-            "tool_call_result",
-            {
-                "thread_id": thread_id,
-                "sequence": sequence,
-                "name": cast(str, item.get("name")),
-                "result": cast(dict, redact_sensitive_fields(item.get("result"))),
-            },
-            event_id,
+        result = item.get("result")
+        successful = not isinstance(result, dict) or result.get("ok") is not False
+        return (
+            _sse(
+                "tool_call_result",
+                {
+                    "thread_id": thread_id,
+                    "sequence": sequence,
+                    "name": cast(str, item.get("name")),
+                    "result": cast(dict, redact_sensitive_fields(result)),
+                },
+                event_id,
+            ),
+            successful,
         )
     if kind == "error":
         code = (
@@ -272,30 +361,20 @@ def _stream_item_sse(item, thread_id: str, sequence: int, event_id: str) -> str:
             if item.get("code") == TOOL_FAILURE_CODE
             else INTERNAL_STREAM_ERROR_CODE
         )
-        return _sse(
-            "error",
-            {
-                "thread_id": thread_id,
-                "sequence": sequence,
-                "code": code,
-                "message": str(item.get("message") or "对话服务发生错误。"),
-            },
-            event_id,
+        return (
+            _sse(
+                "error",
+                {
+                    "thread_id": thread_id,
+                    "sequence": sequence,
+                    "code": code,
+                    "message": str(item.get("message") or "对话服务发生错误。"),
+                },
+                event_id,
+            ),
+            False,
         )
-    return _unrecognized_item_sse(thread_id, sequence, event_id)
-
-
-def _is_success_stream_item(item: object) -> bool:
-    """Return whether a non-text item can belong to a successful run."""
-    if not isinstance(item, dict):
-        return False
-    kind = item.get("type")
-    if kind == "tool_call_start":
-        return True
-    if kind == "tool_call_result":
-        result = item.get("result")
-        return not isinstance(result, dict) or result.get("ok") is not False
-    return False
+    return _unrecognized_item_sse(thread_id, sequence, event_id), False
 
 
 def _unrecognized_item_sse(thread_id: str, sequence: int, event_id: str) -> str:

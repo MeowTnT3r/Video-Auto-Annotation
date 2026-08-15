@@ -2,6 +2,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
+from uuid import UUID
 
 from src.video_agent.input_limits import (
     MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
@@ -283,6 +284,10 @@ class ChatRequest(BaseModel):
     )
     thread_id: Optional[str] = Field(
         default=None, min_length=1, max_length=MAX_THREAD_ID_CHARS, description="会话标识"
+    )
+    run_id: UUID | None = Field(
+        default=None,
+        description="可选运行标识；使用同一值重试会重放已完成的 SSE 事件",
     )
 
     @field_validator("message")

@@ -9,6 +9,7 @@ from web.backend.app import app
 from web.backend.services.agent import build_agent_service
 from web.backend.services.agent import create_agent_checkpointer
 from web.backend.routes.chat import get_agent_service
+import web.backend.routes.chat as chat_route
 
 from .chat_fakes import ScriptedStreamingChatModel
 
@@ -56,9 +57,7 @@ def _sse_ids(response) -> list[str]:
     return [line.removeprefix("id: ") for line in response.iter_lines() if line.startswith("id: ")]
 
 
-def test_chat_streams_text_deltas_then_final_answer_and_done(
-    agent_client, parse_sse
-) -> None:
+def test_chat_streams_text_deltas_then_final_answer_and_done(agent_client, parse_sse) -> None:
     service = build_agent_service(ScriptedStreamingChatModel(["你", "好"]))
     with agent_client(service) as client:
         with client.stream(
@@ -95,9 +94,7 @@ def test_chat_streams_text_deltas_then_final_answer_and_done(
     )
 
 
-def test_chat_sse_event_ids_are_unique_across_turns_in_same_thread(
-    agent_client, parse_sse
-) -> None:
+def test_chat_sse_event_ids_are_unique_across_turns_in_same_thread(agent_client, parse_sse) -> None:
     service = build_agent_service(ScriptedStreamingChatModel(["收到"]))
     with agent_client(service) as client:
         first = client.post(
@@ -123,9 +120,7 @@ def test_chat_sse_event_ids_are_unique_across_turns_in_same_thread(
     assert first_run_ids.isdisjoint(second_run_ids)
     first_final = parse_sse(first)[-2][1]
     second_final = parse_sse(second)[-2][1]
-    assert first_ids[-2] == (
-        f"thread-event-id:{first_final['run_id']}:{first_final['sequence']}"
-    )
+    assert first_ids[-2] == (f"thread-event-id:{first_final['run_id']}:{first_final['sequence']}")
     assert second_ids[-2] == (
         f"thread-event-id:{second_final['run_id']}:{second_final['sequence']}"
     )
@@ -337,3 +332,59 @@ def test_chat_emits_an_empty_final_answer_after_a_successful_tool_only_run(
         "done",
         {"thread_id": "thread-tool-only", "sequence": 4},
     )
+
+
+def test_chat_replays_a_completed_run_without_running_the_agent_again(
+    agent_client,
+) -> None:
+    model = ScriptedStreamingChatModel(["稳定回答"])
+    service = build_agent_service(model)
+    request = {
+        "message": "允许安全重试",
+        "thread_id": "thread-replay",
+        "run_id": "d9ef7835-b06e-4fa2-a9e1-03d05ce61877",
+    }
+
+    with agent_client(service) as client:
+        first = client.post("/api/chat", json=request)
+        replay = client.post("/api/chat", json=request)
+
+    assert replay.text == first.text
+    assert len(model.prompts) == 1
+
+
+def test_chat_run_is_no_longer_cancellable_before_terminal_events_are_built(
+    monkeypatch, agent_client
+) -> None:
+    terminal_started = Event()
+    release_terminal = Event()
+    original_sse = chat_route._sse
+
+    def pausing_sse(event, payload, event_id):
+        if event == "done":
+            terminal_started.set()
+            assert release_terminal.wait(timeout=5), "test did not release terminal SSE"
+        return original_sse(event, payload, event_id)
+
+    monkeypatch.setattr(chat_route, "_sse", pausing_sse)
+    response_box = []
+    service = build_agent_service(ScriptedStreamingChatModel(["完成"]))
+
+    with agent_client(service) as client:
+        request_thread = Thread(
+            target=lambda: response_box.append(
+                client.post(
+                    "/api/chat",
+                    json={"message": "完成回答", "thread_id": "thread-terminal"},
+                )
+            )
+        )
+        request_thread.start()
+        assert terminal_started.wait(timeout=5), "chat did not build terminal SSE"
+        cancel_response = client.post("/api/chat/cancel", json={"thread_id": "thread-terminal"})
+        release_terminal.set()
+        request_thread.join(timeout=5)
+
+    assert cancel_response.json()["cancelled"] is False
+    assert not request_thread.is_alive()
+    assert len(response_box) == 1

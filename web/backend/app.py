@@ -22,7 +22,7 @@ from .routes.tasks import router as tasks_router
 from .routes.annotations import router as annotations_router
 from .routes.settings import router as settings_router
 from .routes.knowledge import router as knowledge_router
-from .routes.chat import router as chat_router
+from .routes.chat import ChatRunReplayStore, router as chat_router
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,7 @@ async def lifespan(app: FastAPI):
     app.state.agent_checkpointer = agent_checkpointer
     app.state.agent_store = agent_store
     app.state.agent_run_registry = AgentRunRegistry()
+    app.state.chat_run_replay_store = ChatRunReplayStore()
     logger.info("Database initialized successfully")
     try:
         yield
