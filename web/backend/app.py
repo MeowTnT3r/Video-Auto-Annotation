@@ -16,6 +16,7 @@ from .services.agent import (
     AgentRunRegistry,
     create_agent_checkpointer,
     create_long_term_memory_store,
+    get_agent_state_path,
 )
 from .routes.tags import router as tags_router
 from .routes.tasks import router as tasks_router
@@ -62,13 +63,15 @@ async def lifespan(app: FastAPI):
     app.state.agent_checkpointer = agent_checkpointer
     app.state.agent_store = agent_store
     app.state.agent_run_registry = AgentRunRegistry()
-    app.state.chat_run_replay_store = ChatRunReplayStore()
+    chat_run_replay_store = ChatRunReplayStore(get_agent_state_path())
+    app.state.chat_run_replay_store = chat_run_replay_store
     logger.info("Database initialized successfully")
     try:
         yield
     finally:
         agent_checkpointer.close()
         agent_store.close()
+        chat_run_replay_store.close()
     logger.info("Shutting down...")
 
 

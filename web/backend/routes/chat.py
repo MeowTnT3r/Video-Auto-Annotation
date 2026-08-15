@@ -1,8 +1,10 @@
 """SSE conversation endpoint; task progress remains on the WebSocket route."""
 
+import hashlib
 import json
-from collections import OrderedDict
+import sqlite3
 from collections.abc import Iterator
+from pathlib import Path
 from threading import Event, Lock
 from typing import Literal, TypedDict, cast
 from uuid import uuid4
@@ -112,43 +114,79 @@ class UnavailableAgentService:
 
 
 class ChatRunReplayStore:
-    """Bounded process-local replay for completed idempotent chat runs."""
+    """Durable replay for completed idempotent chat runs."""
 
-    def __init__(self, max_completed: int = 256) -> None:
-        self._max_completed = max_completed
+    def __init__(self, path: Path) -> None:
         self._lock = Lock()
         self._active: dict[tuple[str, str], str] = {}
-        self._completed: OrderedDict[tuple[str, str], tuple[str, tuple[str, ...]]] = OrderedDict()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._connection = sqlite3.connect(str(path), check_same_thread=False)
+        self._connection.execute("""
+            CREATE TABLE IF NOT EXISTS chat_run_replays (
+                thread_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                message_digest TEXT NOT NULL,
+                events_json TEXT NOT NULL,
+                PRIMARY KEY (thread_id, run_id)
+            )
+            """)
+        self._connection.commit()
+
+    @staticmethod
+    def _message_digest(message: str) -> str:
+        return hashlib.sha256(message.encode("utf-8")).hexdigest()
 
     def claim(self, thread_id: str, run_id: str, message: str) -> tuple[str, ...] | None:
         """Claim a new run or return its exact completed SSE replay."""
         key = (thread_id, run_id)
+        message_digest = self._message_digest(message)
         with self._lock:
-            completed = self._completed.get(key)
+            completed = self._connection.execute(
+                """
+                SELECT message_digest, events_json
+                FROM chat_run_replays
+                WHERE thread_id = ? AND run_id = ?
+                """,
+                key,
+            ).fetchone()
             if completed is not None:
-                original_message, events = completed
-                if original_message != message:
+                original_digest, events_json = completed
+                if original_digest != message_digest:
                     raise ValueError("run_id 已用于另一条消息。")
-                self._completed.move_to_end(key)
-                return events
+                return tuple(json.loads(events_json))
             if key in self._active:
                 raise ValueError("相同 run_id 的对话运行仍在进行中。")
-            self._active[key] = message
+            self._active[key] = message_digest
         return None
 
     def complete(self, thread_id: str, run_id: str, message: str, events: list[str]) -> None:
         key = (thread_id, run_id)
         with self._lock:
             self._active.pop(key, None)
-            self._completed[key] = (message, tuple(events))
-            self._completed.move_to_end(key)
-            while len(self._completed) > self._max_completed:
-                self._completed.popitem(last=False)
+            self._connection.execute(
+                """
+                INSERT INTO chat_run_replays (
+                    thread_id, run_id, message_digest, events_json
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(thread_id, run_id) DO NOTHING
+                """,
+                (
+                    thread_id,
+                    run_id,
+                    self._message_digest(message),
+                    json.dumps(events, ensure_ascii=False),
+                ),
+            )
+            self._connection.commit()
 
     def abandon(self, thread_id: str, run_id: str) -> None:
         """Release a run that ended before it produced terminal events."""
         with self._lock:
             self._active.pop((thread_id, run_id), None)
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
 
 
 def get_agent_checkpointer(request: Request) -> AgentStateCheckpointer:

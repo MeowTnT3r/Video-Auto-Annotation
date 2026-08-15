@@ -347,6 +347,8 @@ def test_chat_replays_a_completed_run_without_running_the_agent_again(
 
     with agent_client(service) as client:
         first = client.post("/api/chat", json=request)
+
+    with agent_client(service) as client:
         replay = client.post("/api/chat", json=request)
 
     assert replay.text == first.text
