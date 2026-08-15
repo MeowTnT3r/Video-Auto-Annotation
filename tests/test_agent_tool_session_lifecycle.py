@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from threading import Thread, get_ident
+from threading import Event, Thread, get_ident
 from typing import Any, cast
 
+import pytest
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from web.backend.models import Task
+from web.backend.database import Base, SQLITE_BUSY_TIMEOUT_SECONDS
 from web.backend.services.agent import RetrievalToolSet, SettingsTagToolSet, TaskToolSet
+from web.backend.services.agent.cancellation import (
+    AgentGenerationCancelled,
+    cancellation_scope,
+)
+from web.backend.services.agent.tool_execution import execute_tool_with_events
 from web.backend.services.knowledge.service import KnowledgeService
 
 
@@ -25,6 +33,11 @@ class TrackingSession(Session):
         super().close()
 
 
+class ExplodingSession(TrackingSession):
+    def execute(self, *args: Any, **kwargs: Any):
+        raise RuntimeError("database exploded")
+
+
 def _run_in_worker(operation):
     result: list[dict[str, Any]] = []
     worker = Thread(target=lambda: result.append(operation()))
@@ -38,6 +51,20 @@ def _tracking_factory(db_session: Session):
     TrackingSession.created_threads = []
     TrackingSession.closed_threads = []
     return sessionmaker(bind=db_session.get_bind(), class_=TrackingSession)
+
+
+def test_task_tool_closes_execution_session_after_unexpected_exception(db_session) -> None:
+    TrackingSession.created_threads = []
+    TrackingSession.closed_threads = []
+    factory = sessionmaker(bind=db_session.get_bind(), class_=ExplodingSession)
+
+    result, worker_ident = _run_in_worker(
+        lambda: TaskToolSet(session_factory=factory).execute("get_task", {"task_id": 1})
+    )
+
+    assert result == {"ok": False, "error": "任务操作失败，请稍后重试。"}
+    assert TrackingSession.created_threads == [worker_ident]
+    assert TrackingSession.closed_threads == [worker_ident]
 
 
 def test_task_tool_uses_and_closes_session_created_in_execution_thread(db_session) -> None:
@@ -86,3 +113,55 @@ def test_retrieval_tool_closes_execution_session_after_domain_failure(db_session
     assert result["ok"] is False
     assert TrackingSession.created_threads == [worker_ident]
     assert TrackingSession.closed_threads == [worker_ident]
+
+
+def test_task_tool_database_lock_timeout_closes_execution_session(tmp_path) -> None:
+    assert 0 < SQLITE_BUSY_TIMEOUT_SECONDS <= 5
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'locked.db'}",
+        connect_args={"check_same_thread": False, "timeout": 0.05},
+    )
+    Base.metadata.create_all(bind=engine)
+    TrackingSession.created_threads = []
+    TrackingSession.closed_threads = []
+    factory = sessionmaker(bind=engine, class_=TrackingSession)
+    blocker = engine.connect()
+    blocker.exec_driver_sql("BEGIN IMMEDIATE")
+    try:
+        result, worker_ident = _run_in_worker(
+            lambda: TaskToolSet(session_factory=factory).execute(
+                "create_task", {"name": "锁等待任务"}
+            )
+        )
+    finally:
+        blocker.rollback()
+        blocker.close()
+        engine.dispose()
+
+    assert result == {"ok": False, "error": "任务操作失败，请稍后重试。"}
+    assert TrackingSession.created_threads == [worker_ident]
+    assert TrackingSession.closed_threads == [worker_ident]
+
+
+def test_cancelled_tool_checkpoint_does_not_start_operation_or_session() -> None:
+    cancellation = Event()
+    cancellation.set()
+    operations: list[str] = []
+    events: list[dict[str, Any]] = []
+
+    def operation() -> dict[str, Any]:
+        operations.append("started")
+        return {"ok": True}
+
+    with cancellation_scope(cancellation):
+        with pytest.raises(AgentGenerationCancelled):
+            execute_tool_with_events(
+                name="create_task",
+                arguments={"name": "不应创建"},
+                operation=operation,
+                failure_message="失败",
+                writer=events.append,
+            )
+
+    assert operations == []
+    assert events == []

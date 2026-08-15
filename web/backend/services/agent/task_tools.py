@@ -19,6 +19,7 @@ from src.video_agent.input_limits import MAX_TASK_NAME_CHARS
 
 from ..task_manager import TaskManager
 from ..video_input import VideoInputError
+from .session_lifecycle import execute_with_owned_session
 
 logger = logging.getLogger(__name__)
 
@@ -249,12 +250,12 @@ class TaskToolSet:
         handler = _HANDLERS.get(name)
         if handler is None:
             return {"ok": False, "error": f"未知工具：{name}"}
-        if self._session_factory is not None:
-            with self._session_factory() as db:
-                return self._execute_with_session(name, handler, arguments, db)
-        if self._db is None:
-            return {"ok": False, "error": "任务数据库当前不可用。"}
-        return self._execute_with_session(name, handler, arguments, self._db)
+        return execute_with_owned_session(
+            db=self._db,
+            session_factory=self._session_factory,
+            unavailable_error="任务数据库当前不可用。",
+            operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+        )
 
     @staticmethod
     def _execute_with_session(

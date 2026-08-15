@@ -86,6 +86,8 @@ def run_cancellable(operation: Callable[[], OperationResult]) -> OperationResult
     cancellation = _active_cancellation.get()
     if cancellation is None:
         return operation()
+    if cancellation.is_set():
+        raise AgentGenerationCancelled()
 
     outcomes: Queue[tuple[str, object]] = Queue()
 
@@ -117,6 +119,8 @@ def iterate_cancellable(
     if cancellation is None:
         yield from operation()
         return
+    if cancellation.is_set():
+        raise AgentGenerationCancelled()
 
     outcomes: Queue[tuple[str, object]] = Queue(maxsize=1)
 

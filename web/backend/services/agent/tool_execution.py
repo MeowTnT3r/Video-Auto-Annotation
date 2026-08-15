@@ -25,7 +25,13 @@ def execute_tool_with_events(
     failure_message: str,
     writer: StreamWriter,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Execute one atomic tool call and emit the shared stream-event contract."""
+    """Execute one atomic tool call and emit the shared stream-event contract.
+
+    A started operation is deliberately not abandoned: production database
+    lock waits are bounded by ``SQLITE_BUSY_TIMEOUT_SECONDS``, and its result
+    is emitted before cancellation becomes terminal. This prevents a tool
+    thread from committing an unreported write after the client sees ``done``.
+    """
     raise_if_cancelled()
     safe_arguments = cast(dict[str, Any], redact_sensitive_fields(arguments))
     writer(

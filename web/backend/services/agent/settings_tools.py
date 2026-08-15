@@ -43,6 +43,7 @@ from ..provider_registry import (
 from ..secret_store import redact_sensitive_fields
 from ..tag_manager import TagManager
 from .store import write_memory
+from .session_lifecycle import execute_with_owned_session
 from .task_tools import ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -288,12 +289,12 @@ class SettingsTagToolSet:
         handler = _HANDLERS.get(name)
         if handler is None:
             return {"ok": False, "error": f"未知工具：{name}"}
-        if self._session_factory is not None:
-            with self._session_factory() as db:
-                return self._execute_with_session(name, handler, arguments, db)
-        if self._db is None:
-            return {"ok": False, "error": "设置数据库当前不可用。"}
-        return self._execute_with_session(name, handler, arguments, self._db)
+        return execute_with_owned_session(
+            db=self._db,
+            session_factory=self._session_factory,
+            unavailable_error="设置数据库当前不可用。",
+            operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+        )
 
     @staticmethod
     def _execute_with_session(

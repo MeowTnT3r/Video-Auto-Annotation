@@ -5,6 +5,7 @@ from unittest.mock import ANY
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from web.backend.models import Task
 from web.backend.services.agent import (
     TaskToolSet,
     ToolCall,
@@ -282,6 +283,7 @@ def test_cancel_waits_for_started_atomic_tool_and_reports_its_write_before_done(
     assert cancelled.json()["cancelled"] is True
     assert AtomicCommitSession.closed.is_set() is True
     assert not request_thread.is_alive()
+    assert db_session.query(Task).filter(Task.name == "竞态任务").count() == 1
     events = parse_sse(response_box[0])
     assert [name for name, _payload in events] == [
         "tool_call_start",

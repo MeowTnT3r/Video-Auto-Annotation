@@ -1,6 +1,7 @@
 """对话 Provider 的 Setting 表配置来源。"""
 
 from dataclasses import dataclass
+from math import isfinite
 from urllib.parse import urlparse
 
 from sqlalchemy import select
@@ -51,7 +52,7 @@ def validate_chat_provider_setting(key: str, value: str) -> None:
             timeout_seconds = float(value)
         except ValueError as error:
             raise ChatProviderConfigError("chat_timeout_seconds 必须是大于 0 的秒数。") from error
-        if timeout_seconds <= 0:
+        if not isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ChatProviderConfigError("chat_timeout_seconds 必须是大于 0 的秒数。")
         return
     if key != SETTING_KEY_CHAT_BASE_URL or not value:

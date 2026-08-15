@@ -262,7 +262,7 @@ def test_settings_api_configures_positive_chat_provider_timeout(isolated_app):
     assert config.timeout_seconds == 12.5
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "not-a-number"])
+@pytest.mark.parametrize("value", ["0", "-1", "not-a-number", "nan", "inf"])
 def test_settings_api_rejects_invalid_chat_provider_timeout(isolated_app, value):
     app, _session_factory = isolated_app
     with TestClient(app) as client:

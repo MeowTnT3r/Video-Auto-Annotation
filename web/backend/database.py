@@ -12,8 +12,15 @@ DB_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = Path(os.environ.get("VA_DB_PATH", str(DB_DIR / "video_annotation.db")))
 
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
+SQLITE_BUSY_TIMEOUT_SECONDS = 5.0
 
-engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    SQLALCHEMY_DATABASE_URL,
+    connect_args={
+        "check_same_thread": False,
+        "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+    },
+)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
