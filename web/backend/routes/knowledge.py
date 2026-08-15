@@ -76,7 +76,10 @@ def ingest_single_annotation(
         select(VideoAnnotationRecord).where(VideoAnnotationRecord.id == annotation_id)
     ).scalar_one_or_none()
     if record is None:
-        raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
+        raise HTTPException(
+            status_code=404,
+            detail=f"Annotation record with id {annotation_id} not found",
+        )
     outcome = service.ingest_annotation(db, record)
     return IngestResponse(
         annotation_id=outcome.annotation_id,

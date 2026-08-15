@@ -173,10 +173,10 @@ class KnowledgeService:
         """
         if record.is_abnormal:
             reason = record.abnormality_reason or "未知原因"
-            logger.info(f"Annotation {record.id} skipped: abnormal ({reason})")
+            logger.info(f"Annotation record {record.id} skipped: abnormal ({reason})")
             return IngestOutcome(record.id, INGEST_SKIPPED, f"异常记录不入库（{reason}）")
         if not (record.description or "").strip():
-            logger.info(f"Annotation {record.id} skipped: no description")
+            logger.info(f"Annotation record {record.id} skipped: no description")
             return IngestOutcome(record.id, INGEST_SKIPPED, "无描述内容，跳过入库")
 
         try:
@@ -237,7 +237,7 @@ class KnowledgeService:
             self._fts_store.add(fts_records)
         except Exception as e:
             # 存储侧可能已删旧索引：按未入库落账，保持可重试
-            logger.error(f"Annotation {record.id} ingest failed: {e}")
+            logger.error(f"Annotation record {record.id} ingest failed: {e}")
             record.indexed = False
             db.commit()
             return IngestOutcome(record.id, INGEST_FAILED, f"入库失败: {e}")
@@ -245,7 +245,8 @@ class KnowledgeService:
         record.indexed = True
         db.commit()
         logger.info(
-            f"Annotation {record.id} indexed " f"(video-level + {len(segment_pairs)} segment-level)"
+            f"Annotation record {record.id} indexed "
+            f"(video-level + {len(segment_pairs)} segment-level)"
         )
         return IngestOutcome(record.id, INGEST_INDEXED)
 
