@@ -1,8 +1,12 @@
 """Supervisor-backed SSE contract tests at the FastAPI TestClient seam."""
 
+from threading import Event, Thread
 from unittest.mock import ANY
 
+from sqlalchemy.orm import Session, sessionmaker
+
 from web.backend.services.agent import (
+    TaskToolSet,
     ToolCall,
     build_supervisor_agent_service,
     create_agent_checkpointer,
@@ -16,6 +20,23 @@ class FailingClassifierSupervisorModel(ScriptedSupervisorModel):
 
     def classify(self, prompt: str) -> str:
         raise ConnectionError("supervisor provider unavailable")
+
+
+class AtomicCommitSession(Session):
+    """Pause a real task-tool Session inside its non-interruptible commit."""
+
+    started = Event()
+    release = Event()
+    closed = Event()
+
+    def commit(self) -> None:
+        self.started.set()
+        assert self.release.wait(timeout=5), "test did not release atomic commit"
+        super().commit()
+
+    def close(self) -> None:
+        self.closed.set()
+        super().close()
 
 
 def test_chat_sse_emits_tool_events_between_text_and_done(agent_client, parse_sse) -> None:
@@ -221,3 +242,51 @@ def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(
         ),
         ("done", {"thread_id": "thread-tool-error", "sequence": 3}),
     ]
+
+
+def test_cancel_waits_for_started_atomic_tool_and_reports_its_write_before_done(
+    agent_client, parse_sse, db_session
+) -> None:
+    AtomicCommitSession.started = Event()
+    AtomicCommitSession.release = Event()
+    AtomicCommitSession.closed = Event()
+    model = ScriptedSupervisorModel(
+        routes=["task"],
+        tool_calls=[[ToolCall("create_task", {"name": "竞态任务"})]],
+    )
+    factory = sessionmaker(bind=db_session.get_bind(), class_=AtomicCommitSession)
+    tools = TaskToolSet(session_factory=factory)
+    service = build_supervisor_agent_service(model, tools)
+    response_box = []
+
+    with agent_client(service) as client:
+        request_thread = Thread(
+            target=lambda: response_box.append(
+                client.post(
+                    "/api/chat",
+                    json={"message": "创建任务", "thread_id": "thread-atomic-tool"},
+                )
+            )
+        )
+        request_thread.start()
+        assert AtomicCommitSession.started.wait(timeout=5)
+        cancelled = client.post("/api/chat/cancel", json={"thread_id": "thread-atomic-tool"})
+
+        request_thread.join(timeout=0.1)
+        assert request_thread.is_alive(), "terminal event preceded the atomic tool write"
+        assert AtomicCommitSession.closed.is_set() is False
+
+        AtomicCommitSession.release.set()
+        request_thread.join(timeout=5)
+
+    assert cancelled.json()["cancelled"] is True
+    assert AtomicCommitSession.closed.is_set() is True
+    assert not request_thread.is_alive()
+    events = parse_sse(response_box[0])
+    assert [name for name, _payload in events] == [
+        "tool_call_start",
+        "tool_call_result",
+        "done",
+    ]
+    assert events[1][1]["completed_during_cancellation"] is True
+    assert events[2][1]["reason"] == "cancelled"

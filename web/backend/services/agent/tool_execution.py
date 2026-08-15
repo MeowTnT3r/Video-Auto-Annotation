@@ -7,7 +7,11 @@ from typing import Any, cast
 from langgraph.types import StreamWriter
 
 from ..secret_store import redact_sensitive_fields
-from .cancellation import AgentGenerationCancelled, run_cancellable
+from .cancellation import (
+    AgentGenerationCancelled,
+    cancellation_requested,
+    raise_if_cancelled,
+)
 from .events import TOOL_FAILURE_CODE
 
 logger = logging.getLogger(__name__)
@@ -22,6 +26,7 @@ def execute_tool_with_events(
     writer: StreamWriter,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Execute one atomic tool call and emit the shared stream-event contract."""
+    raise_if_cancelled()
     safe_arguments = cast(dict[str, Any], redact_sensitive_fields(arguments))
     writer(
         {
@@ -30,22 +35,23 @@ def execute_tool_with_events(
             "arguments": safe_arguments,
         }
     )
+    raise_if_cancelled()
     try:
-        result = run_cancellable(operation)
-    except AgentGenerationCancelled:
-        raise
+        result = operation()
     except Exception:
         logger.exception("Agent tool %s raised unexpectedly", name)
         result = {"ok": False, "error": failure_message}
 
     safe_result = cast(dict[str, Any], redact_sensitive_fields(result))
-    writer(
-        {
-            "type": "tool_call_result",
-            "name": name,
-            "result": safe_result,
-        }
-    )
+    completed_during_cancellation = cancellation_requested()
+    result_event: dict[str, Any] = {
+        "type": "tool_call_result",
+        "name": name,
+        "result": safe_result,
+    }
+    if completed_during_cancellation:
+        result_event["completed_during_cancellation"] = True
+    writer(result_event)
     if not safe_result.get("ok"):
         writer(
             {
@@ -54,4 +60,6 @@ def execute_tool_with_events(
                 "message": str(safe_result.get("error") or failure_message),
             }
         )
+    if completed_during_cancellation:
+        raise AgentGenerationCancelled()
     return result, safe_result

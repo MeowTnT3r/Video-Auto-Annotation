@@ -1,10 +1,12 @@
 """Process-local cancellation signals for active conversation runs."""
 
+import atexit
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from queue import Empty, Full, Queue
-from threading import Event, Lock, Thread
+from threading import Event, Lock
 from typing import TypeVar, cast
 
 
@@ -18,6 +20,33 @@ _active_cancellation: ContextVar[Event | None] = ContextVar(
 _CANCELLATION_POLL_SECONDS = 0.02
 OperationResult = TypeVar("OperationResult")
 StreamItem = TypeVar("StreamItem")
+MAX_PROVIDER_WORKERS = 4
+
+
+class _ProviderWorkerPool:
+    """Fixed-capacity owner for blocking Provider calls abandoned by cancellation."""
+
+    def __init__(self) -> None:
+        self._executor = ThreadPoolExecutor(
+            max_workers=MAX_PROVIDER_WORKERS,
+            thread_name_prefix="agent-provider",
+        )
+
+    def submit(self, operation: Callable[[], object]) -> Future[object]:
+        return self._executor.submit(operation)
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+
+class _ManagedCancellation(Event):
+    def __init__(self, pool: _ProviderWorkerPool) -> None:
+        super().__init__()
+        self.pool = pool
+
+
+_fallback_pool = _ProviderWorkerPool()
+atexit.register(_fallback_pool.close)
 
 
 @contextmanager
@@ -28,6 +57,24 @@ def cancellation_scope(cancellation: Event | None) -> Iterator[None]:
         yield
     finally:
         _active_cancellation.reset(token)
+
+
+def cancellation_requested() -> bool:
+    cancellation = _active_cancellation.get()
+    return cancellation is not None and cancellation.is_set()
+
+
+def raise_if_cancelled() -> None:
+    if cancellation_requested():
+        raise AgentGenerationCancelled()
+
+
+def _submit_provider_work(
+    cancellation: Event,
+    operation: Callable[[], object],
+) -> Future[object]:
+    pool = cancellation.pool if isinstance(cancellation, _ManagedCancellation) else _fallback_pool
+    return pool.submit(operation)
 
 
 def run_cancellable(operation: Callable[[], OperationResult]) -> OperationResult:
@@ -48,9 +95,10 @@ def run_cancellable(operation: Callable[[], OperationResult]) -> OperationResult
         except Exception as error:
             outcomes.put(("error", error))
 
-    Thread(target=run, daemon=True, name="agent-cancellable-operation").start()
+    future = _submit_provider_work(cancellation, run)
     while True:
         if cancellation.is_set():
+            future.cancel()
             raise AgentGenerationCancelled()
         try:
             kind, value = outcomes.get(timeout=_CANCELLATION_POLL_SECONDS)
@@ -75,9 +123,7 @@ def iterate_cancellable(
     def emit(kind: str, value: object) -> bool:
         while not cancellation.is_set():
             try:
-                outcomes.put(
-                    (kind, value), timeout=_CANCELLATION_POLL_SECONDS
-                )
+                outcomes.put((kind, value), timeout=_CANCELLATION_POLL_SECONDS)
                 return True
             except Full:
                 continue
@@ -93,9 +139,10 @@ def iterate_cancellable(
         finally:
             emit("done", None)
 
-    Thread(target=run, daemon=True, name="agent-cancellable-stream").start()
+    future = _submit_provider_work(cancellation, run)
     while True:
         if cancellation.is_set():
+            future.cancel()
             raise AgentGenerationCancelled()
         try:
             kind, value = outcomes.get(timeout=_CANCELLATION_POLL_SECONDS)
@@ -115,10 +162,11 @@ class AgentRunRegistry:
     def __init__(self) -> None:
         self._lock = Lock()
         self._runs: dict[str, set[Event]] = {}
+        self._pool = _ProviderWorkerPool()
 
     @contextmanager
     def track(self, thread_id: str) -> Iterator[Event]:
-        cancellation = Event()
+        cancellation = _ManagedCancellation(self._pool)
         with self._lock:
             self._runs.setdefault(thread_id, set()).add(cancellation)
         try:
@@ -139,3 +187,14 @@ class AgentRunRegistry:
         for cancellation in runs:
             cancellation.set()
         return bool(runs)
+
+    def close(self) -> None:
+        """Cancel active runs and release queued Provider work during app shutdown."""
+        with self._lock:
+            runs = tuple(
+                cancellation for thread_runs in self._runs.values() for cancellation in thread_runs
+            )
+            self._runs.clear()
+        for cancellation in runs:
+            cancellation.set()
+        self._pool.close()

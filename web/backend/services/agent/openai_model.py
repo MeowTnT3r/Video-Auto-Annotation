@@ -29,7 +29,11 @@ class OpenAIStreamingChatModel:
 
     def __init__(self, config: ChatProviderConfig) -> None:
         self._model = config.model
-        self._client = OpenAI(api_key=config.api_key, base_url=config.base_url)
+        self._client = OpenAI(
+            api_key=config.api_key,
+            base_url=config.base_url,
+            timeout=config.timeout_seconds,
+        )
 
     def stream(self, prompt: str) -> Iterator[str]:
         stream = self._client.chat.completions.create(
@@ -80,13 +84,9 @@ class OpenAISupervisorChatModel(OpenAIStreamingChatModel):
         choice = response.choices[0]
         text = (choice.message.content or "").strip().lower()
         if choice.finish_reason == "length":
-            raise ChatModelUnavailableError(
-                "对话 Provider 路由响应被截断，请稍后重试。"
-            )
+            raise ChatModelUnavailableError("对话 Provider 路由响应被截断，请稍后重试。")
         if not any(text.startswith(route) for route in ROUTE_NODE_NAMES):
-            raise ChatModelUnavailableError(
-                "对话 Provider 路由响应无效，请稍后重试。"
-            )
+            raise ChatModelUnavailableError("对话 Provider 路由响应无效，请稍后重试。")
         return parse_agent_route(text)
 
     def choose_tool(

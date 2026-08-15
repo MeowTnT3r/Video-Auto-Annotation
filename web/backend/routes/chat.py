@@ -12,8 +12,9 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
+from typing_extensions import NotRequired
 
-from ..database import SessionLocal, get_db
+from ..database import get_db
 from ..schemas import ChatCancelRequest, ChatCancelResponse, ChatRequest
 from ..services.agent import (
     AgentRunRegistry,
@@ -84,6 +85,7 @@ class ToolCallStartPayload(SSEEventEnvelope):
 class ToolCallResultPayload(SSEEventEnvelope):
     name: str
     result: dict
+    completed_during_cancellation: NotRequired[bool]
 
 
 SSEPayload = (
@@ -219,11 +221,16 @@ def get_agent_service(
         config = get_chat_provider_config(db)
     except ChatProviderConfigError as error:
         return UnavailableAgentService(error)
+    from ..database import SessionLocal as current_session_local
+
     return build_supervisor_agent_service(
         OpenAISupervisorChatModel(config),
-        TaskToolSet(db),
-        retrieval_tools=RetrievalToolSet(db, session_factory=SessionLocal),
-        settings_tools=SettingsTagToolSet(db, store=store.store),
+        TaskToolSet(session_factory=current_session_local),
+        retrieval_tools=RetrievalToolSet(session_factory=current_session_local),
+        settings_tools=SettingsTagToolSet(
+            store=store.store,
+            session_factory=current_session_local,
+        ),
         checkpointer=checkpointer.saver,
         store=store.store,
     )
@@ -269,7 +276,12 @@ def chat(
             with runs.track(thread_id) as cancellation:
                 try:
                     for item in service.stream_reply(request.message, thread_id, cancellation):
-                        if cancellation.is_set():
+                        observable_tool_event = isinstance(item, dict) and item.get("type") in {
+                            "tool_call_start",
+                            "tool_call_result",
+                            "error",
+                        }
+                        if cancellation.is_set() and not observable_tool_event:
                             break
                         if isinstance(item, str):
                             answer_parts.append(item)
@@ -297,6 +309,9 @@ def chat(
                     yield error_event
                 except AgentGenerationCancelled:
                     cancellation.set()
+                except GeneratorExit:
+                    cancellation.set()
+                    raise
                 cancelled = cancellation.is_set()
 
             terminal_events: list[str] = []
@@ -380,15 +395,18 @@ def _stream_item_sse(item, thread_id: str, sequence: int, event_id: str) -> tupl
     if kind == "tool_call_result":
         result = item.get("result")
         successful = not isinstance(result, dict) or result.get("ok") is not False
+        payload: ToolCallResultPayload = {
+            "thread_id": thread_id,
+            "sequence": sequence,
+            "name": cast(str, item.get("name")),
+            "result": cast(dict, redact_sensitive_fields(result)),
+        }
+        if item.get("completed_during_cancellation"):
+            payload["completed_during_cancellation"] = True
         return (
             _sse(
                 "tool_call_result",
-                {
-                    "thread_id": thread_id,
-                    "sequence": sequence,
-                    "name": cast(str, item.get("name")),
-                    "result": cast(dict, redact_sensitive_fields(result)),
-                },
+                payload,
                 event_id,
             ),
             successful,

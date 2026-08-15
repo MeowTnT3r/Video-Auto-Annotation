@@ -14,18 +14,27 @@ from web.backend.models import Setting
 
 def _configure_chat_provider(client, api_key="authoritative-chat-secret"):
     """经公共设置 API 写入一套完整对话 Provider 配置。"""
-    assert client.put(
-        "/api/settings/chat_base_url",
-        json={"value": "https://chat.example/v1"},
-    ).status_code == 200
-    assert client.put(
-        "/api/settings/chat_model",
-        json={"value": "chat-model-v1"},
-    ).status_code == 200
-    assert client.put(
-        "/api/settings/chat_api_key",
-        json={"value": api_key},
-    ).status_code == 200
+    assert (
+        client.put(
+            "/api/settings/chat_base_url",
+            json={"value": "https://chat.example/v1"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/api/settings/chat_model",
+            json={"value": "chat-model-v1"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/api/settings/chat_api_key",
+            json={"value": api_key},
+        ).status_code
+        == 200
+    )
 
 
 def test_startup_adds_chat_model_keys_without_changing_existing_visual_config(isolated_app):
@@ -55,14 +64,20 @@ def test_settings_api_writes_chat_key_as_ciphertext_and_masks_reads(isolated_app
     """设置路由保存完整对话配置，密钥不以明文持久化或回显。"""
     app, session_factory = isolated_app
     with TestClient(app) as client:
-        assert client.put(
-            "/api/settings/chat_base_url",
-            json={"value": "https://chat.example/v1"},
-        ).status_code == 200
-        assert client.put(
-            "/api/settings/chat_model",
-            json={"value": "chat-model-v1"},
-        ).status_code == 200
+        assert (
+            client.put(
+                "/api/settings/chat_base_url",
+                json={"value": "https://chat.example/v1"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.put(
+                "/api/settings/chat_model",
+                json={"value": "chat-model-v1"},
+            ).status_code
+            == 200
+        )
         response = client.put(
             "/api/settings/chat_api_key",
             json={"value": "chat-secret-value"},
@@ -88,16 +103,17 @@ def test_settings_api_rejects_resubmitted_chat_key_mask(isolated_app):
     """回显掩码不是凭据，重提交时明确拒绝且不覆盖既有密文。"""
     app, session_factory = isolated_app
     with TestClient(app) as client:
-        assert client.put(
-            "/api/settings/chat_api_key",
-            json={"value": "original-chat-secret"},
-        ).status_code == 200
+        assert (
+            client.put(
+                "/api/settings/chat_api_key",
+                json={"value": "original-chat-secret"},
+            ).status_code
+            == 200
+        )
 
         db = session_factory()
         try:
-            stored_before = db.query(Setting).filter(
-                Setting.key == "chat_api_key"
-            ).one().value
+            stored_before = db.query(Setting).filter(Setting.key == "chat_api_key").one().value
         finally:
             db.close()
 
@@ -111,9 +127,7 @@ def test_settings_api_rejects_resubmitted_chat_key_mask(isolated_app):
     assert "完整密钥" in response.json()["detail"]
     db = session_factory()
     try:
-        stored_after = db.query(Setting).filter(
-            Setting.key == "chat_api_key"
-        ).one().value
+        stored_after = db.query(Setting).filter(Setting.key == "chat_api_key").one().value
     finally:
         db.close()
     assert stored_after == stored_before
@@ -224,6 +238,41 @@ def test_config_reader_returns_decrypted_authoritative_values(isolated_app):
     assert config.base_url == "https://chat.example/v1"
     assert config.model == "chat-model-v1"
     assert config.api_key == "authoritative-chat-secret"
+    assert config.timeout_seconds == 60.0
+
+
+def test_settings_api_configures_positive_chat_provider_timeout(isolated_app):
+    """整体超时由权威 Setting 配置，非法值不会进入 Provider。"""
+    app, session_factory = isolated_app
+    with TestClient(app) as client:
+        _configure_chat_provider(client)
+        updated = client.put(
+            "/api/settings/chat_timeout_seconds",
+            json={"value": "12.5"},
+        )
+
+    assert updated.status_code == 200
+    db = session_factory()
+    try:
+        from web.backend.services.chat_provider_config import get_chat_provider_config
+
+        config = get_chat_provider_config(db)
+    finally:
+        db.close()
+    assert config.timeout_seconds == 12.5
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "not-a-number"])
+def test_settings_api_rejects_invalid_chat_provider_timeout(isolated_app, value):
+    app, _session_factory = isolated_app
+    with TestClient(app) as client:
+        response = client.put(
+            "/api/settings/chat_timeout_seconds",
+            json={"value": value},
+        )
+
+    assert response.status_code == 400
+    assert "chat_timeout_seconds" in response.json()["detail"]
 
 
 def test_config_reader_translates_unreadable_secret(isolated_app, monkeypatch, tmp_path):

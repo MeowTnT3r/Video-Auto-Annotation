@@ -1,6 +1,7 @@
 """Public SSE conversation contract tests."""
 
-from threading import Event, Thread
+from threading import Event, Lock, Thread, enumerate as enumerate_threads
+from time import monotonic, sleep
 from unittest.mock import ANY
 
 from fastapi.testclient import TestClient
@@ -39,6 +40,27 @@ class FailingOnceStreamingChatModel:
         if self.calls == 1:
             raise ConnectionError("provider connection refused")
         yield "重试成功"
+
+
+class TimingOutStreamingChatModel:
+    def stream(self, prompt: str):
+        raise TimeoutError("Provider read timed out")
+        yield  # pragma: no cover
+
+
+class BlockingStreamingChatModel:
+    """Hold Provider reads so repeated cancellation exercises resource bounds."""
+
+    def __init__(self) -> None:
+        self.release = Event()
+        self._lock = Lock()
+        self.calls = 0
+
+    def stream(self, prompt: str):
+        with self._lock:
+            self.calls += 1
+        assert self.release.wait(timeout=10), "test did not release blocked Providers"
+        yield "取消后不应发送"
 
 
 class ToolOnlyAgentService:
@@ -282,6 +304,28 @@ def test_chat_reports_model_connectivity_failure_and_same_thread_can_retry(
     ]
 
 
+def test_chat_translates_provider_timeout_to_stable_error_event(agent_client, parse_sse) -> None:
+    service = build_agent_service(TimingOutStreamingChatModel())
+    with agent_client(service) as client:
+        response = client.post(
+            "/api/chat",
+            json={"message": "等待回答", "thread_id": "thread-timeout"},
+        )
+
+    assert parse_sse(response) == [
+        (
+            "error",
+            {
+                "thread_id": "thread-timeout",
+                "sequence": 1,
+                "code": "chat_model_unavailable",
+                "message": "对话 Provider 暂时不可用，请稍后重试。",
+            },
+        ),
+        ("done", {"thread_id": "thread-timeout", "sequence": 2}),
+    ]
+
+
 def test_chat_emits_an_explicit_empty_final_answer_for_a_successful_empty_run(
     agent_client, parse_sse
 ) -> None:
@@ -390,3 +434,53 @@ def test_chat_run_is_no_longer_cancellable_before_terminal_events_are_built(
     assert cancel_response.json()["cancelled"] is False
     assert not request_thread.is_alive()
     assert len(response_box) == 1
+
+
+def test_repeated_start_and_cancel_keeps_provider_workers_and_runs_bounded(
+    agent_client, parse_sse
+) -> None:
+    model = BlockingStreamingChatModel()
+    service = build_agent_service(model)
+    responses = []
+
+    try:
+        with agent_client(service) as client:
+            for index in range(20):
+                thread_id = f"thread-stress-{index}"
+                request_thread = Thread(
+                    target=lambda value=thread_id: responses.append(
+                        client.post(
+                            "/api/chat",
+                            json={"message": "等待", "thread_id": value},
+                        )
+                    )
+                )
+                request_thread.start()
+                deadline = monotonic() + 2
+                while True:
+                    cancelled = client.post("/api/chat/cancel", json={"thread_id": thread_id})
+                    if cancelled.json()["cancelled"]:
+                        break
+                    assert monotonic() < deadline, "chat run was never registered"
+                    sleep(0.01)
+                request_thread.join(timeout=1)
+                assert not request_thread.is_alive()
+                assert (
+                    client.post("/api/chat/cancel", json={"thread_id": thread_id}).json()[
+                        "cancelled"
+                    ]
+                    is False
+                )
+
+            provider_workers = [
+                thread
+                for thread in enumerate_threads()
+                if thread.name.startswith(("agent-provider", "agent-cancellable"))
+            ]
+            assert len(provider_workers) <= 4
+    finally:
+        model.release.set()
+
+    assert len(responses) == 20
+    assert all(parse_sse(response)[-1][0] == "done" for response in responses)
+    assert all(parse_sse(response)[-1][1].get("reason") == "cancelled" for response in responses)

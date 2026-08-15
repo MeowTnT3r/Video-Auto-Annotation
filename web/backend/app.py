@@ -69,6 +69,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.agent_run_registry.close()
         agent_checkpointer.close()
         agent_store.close()
         chat_run_replay_store.close()

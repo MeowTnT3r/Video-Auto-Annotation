@@ -8,6 +8,7 @@ Chinese explanations so the conversation never surfaces technical error text.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -225,13 +226,20 @@ _HANDLERS = {
     "retry_task": _handle_retry,
     "cancel_task": _handle_cancel,
 }
+TaskHandler = Callable[[Session, dict[str, Any]], dict[str, Any]]
 
 
 class TaskToolSet:
     """Task-tool registry: specs for the model, execution for the graph."""
 
-    def __init__(self, db: Session) -> None:
+    def __init__(
+        self,
+        db: Session | None = None,
+        *,
+        session_factory: Callable[[], Session] | None = None,
+    ) -> None:
         self._db = db
+        self._session_factory = session_factory
 
     @property
     def specs(self) -> Sequence[ToolSpec]:
@@ -241,8 +249,22 @@ class TaskToolSet:
         handler = _HANDLERS.get(name)
         if handler is None:
             return {"ok": False, "error": f"未知工具：{name}"}
+        if self._session_factory is not None:
+            with self._session_factory() as db:
+                return self._execute_with_session(name, handler, arguments, db)
+        if self._db is None:
+            return {"ok": False, "error": "任务数据库当前不可用。"}
+        return self._execute_with_session(name, handler, arguments, self._db)
+
+    @staticmethod
+    def _execute_with_session(
+        name: str,
+        handler: TaskHandler,
+        arguments: dict[str, Any],
+        db: Session,
+    ) -> dict[str, Any]:
         try:
-            return handler(self._db, arguments)
+            return handler(db, arguments)
         except VideoInputError as error:
             return {"ok": False, "error": error.chinese_message}
         except DomainInputValidationError as error:

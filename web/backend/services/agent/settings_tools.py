@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from typing import Any, Sequence, cast
 
 from pydantic import ValidationError
@@ -258,14 +259,22 @@ _HANDLERS = {
     "set_tag_active": _handle_set_tag_active,
     "get_provider_status": _handle_provider_status,
 }
+SettingsHandler = Callable[[Session, dict[str, Any]], dict[str, Any]]
 
 
 class SettingsTagToolSet:
     """Settings/tag registry for the shared sub-agent tool loop."""
 
-    def __init__(self, db: Session, *, store=None) -> None:
+    def __init__(
+        self,
+        db: Session | None = None,
+        *,
+        store=None,
+        session_factory: Callable[[], Session] | None = None,
+    ) -> None:
         self._db = db
         self._store = store
+        self._session_factory = session_factory
 
     @property
     def specs(self) -> Sequence[ToolSpec]:
@@ -279,12 +288,26 @@ class SettingsTagToolSet:
         handler = _HANDLERS.get(name)
         if handler is None:
             return {"ok": False, "error": f"未知工具：{name}"}
+        if self._session_factory is not None:
+            with self._session_factory() as db:
+                return self._execute_with_session(name, handler, arguments, db)
+        if self._db is None:
+            return {"ok": False, "error": "设置数据库当前不可用。"}
+        return self._execute_with_session(name, handler, arguments, self._db)
+
+    @staticmethod
+    def _execute_with_session(
+        name: str,
+        handler: SettingsHandler,
+        arguments: dict[str, Any],
+        db: Session,
+    ) -> dict[str, Any]:
         try:
-            return handler(self._db, arguments)
+            return handler(db, arguments)
         except (SettingsTagToolError, ValueError) as error:
             return {"ok": False, "error": str(error)}
         except Exception:
-            self._db.rollback()
+            db.rollback()
             logger.exception("设置/标签工具 %s 执行失败", name)
             return {"ok": False, "error": "设置或标签操作失败，请稍后重试。"}
 

@@ -239,7 +239,7 @@ class RetrievalToolSet:
 
     def __init__(
         self,
-        db: Session,
+        db: Session | None = None,
         knowledge_service: KnowledgeService | None = None,
         *,
         session_factory: Callable[[], Session] | None = None,
@@ -288,6 +288,8 @@ class RetrievalToolSet:
         if handler is None:
             return {"ok": False, "error": f"未知工具：{name}"}
         if self._session_factory is None:
+            if self._db is None:
+                return {"ok": False, "error": "知识库数据库当前不可用。"}
             return self._execute_with_session(name, handler, arguments, self._db)
         with self._session_factory() as db:
             return self._execute_with_session(name, handler, arguments, db)
