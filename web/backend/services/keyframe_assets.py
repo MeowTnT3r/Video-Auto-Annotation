@@ -12,6 +12,9 @@ from typing import Iterable, Mapping, TypedDict
 
 DEFAULT_THUMBNAIL_ROOT = Path(__file__).parents[3] / "data" / "keyframe_thumbnails"
 _ASSET_NAME = re.compile(r"^[0-9a-f]{32}\.jpg$")
+_TOMBSTONE_NAME = re.compile(
+    r"^(?P<kind>task|annotation_record)-(?P<owner_id>[0-9]+)-[0-9a-f]{32}$"
+)
 
 
 class KeyframeAssetError(RuntimeError):
@@ -184,6 +187,30 @@ def finalize_pending_deletions(owner_kind: str, owner_id: int) -> bool:
         _remove_tree(tombstone, "重试清理关键帧缩略图失败")
     _remove_empty_directory(trash)
     return bool(tombstones)
+
+
+def reconcile_staged_deletions(task_ids: set[int], annotation_record_ids: set[int]) -> None:
+    """Recover deletion tombstones after restart according to committed database state."""
+
+    trash = thumbnail_root() / ".trash"
+    if not trash.is_dir():
+        return
+    existing_owners = {
+        "task": task_ids,
+        "annotation_record": annotation_record_ids,
+    }
+    for tombstone in trash.iterdir():
+        match = _TOMBSTONE_NAME.fullmatch(tombstone.name)
+        if match is None or not tombstone.is_dir():
+            continue
+        owner_kind = match.group("kind")
+        owner_id = int(match.group("owner_id"))
+        staged = StagedAssetDeletion(tombstone)
+        if owner_id in existing_owners[owner_kind]:
+            staged.rollback()
+        else:
+            staged.finalize()
+    _remove_empty_directory(trash)
 
 
 def _remove_empty_directory(directory: Path) -> None:

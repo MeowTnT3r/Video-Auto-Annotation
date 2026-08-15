@@ -17,7 +17,7 @@ from src.video_agent.core.config import settings
 from web.backend.app import app
 from web.backend.database import Base
 from web.backend.models import Task, VideoAnnotationRecord
-from web.backend.services.keyframe_assets import KeyframeAssetError
+from web.backend.services.keyframe_assets import KeyframeAssetError, stage_asset_deletion
 from web.backend.services.task_manager import TaskManager
 
 
@@ -368,7 +368,7 @@ def test_post_commit_cleanup_failure_leaves_retryable_tombstone(
     with TestClient(app, raise_server_exceptions=False) as client:
         failed = client.delete(f"/api/annotations/video/{record_id}")
         assert failed.status_code == 500
-        tombstones = list((tmp_path / "thumbnails" / ".trash").glob("annotation-1-*"))
+        tombstones = list((tmp_path / "thumbnails" / ".trash").glob("annotation_record-1-*"))
         assert len(tombstones) == 1
         assert (tombstones[0] / str(record_id) / asset.name).exists()
         with factory() as db:
@@ -463,13 +463,13 @@ def test_delete_database_failure_restores_thumbnail_and_record(
 
         monkeypatch.setattr(db, "commit", fail_commit)
         with pytest.raises(RuntimeError, match="database unavailable"):
-            TaskManager.delete_annotation(db, record_id)
+            TaskManager.delete_annotation_record(db, record_id)
 
         assert asset.exists()
         db.expire_all()
         assert db.get(VideoAnnotationRecord, record_id) is not None
         monkeypatch.setattr(db, "commit", real_commit)
-        assert TaskManager.delete_annotation(db, record_id) is True
+        assert TaskManager.delete_annotation_record(db, record_id) is True
         assert not asset.exists()
 
 
@@ -498,3 +498,79 @@ def test_late_worker_result_for_deleted_record_cannot_leave_orphan_assets(
 
     assert not source_dir.exists()
     assert not (tmp_path / "thumbnails" / "999").exists()
+
+
+def test_restart_restores_staged_assets_when_database_record_survived(
+    thumbnail_app,
+) -> None:
+    factory, tmp_path = thumbnail_app
+    with factory() as db:
+        task = Task(name="提交前崩溃", status="completed")
+        db.add(task)
+        db.flush()
+        record = VideoAnnotationRecord(
+            task_id=task.id,
+            file_path="video.mp4",
+            file_name="video.mp4",
+            status="completed",
+        )
+        db.add(record)
+        db.flush()
+        asset_dir = tmp_path / "thumbnails" / str(record.id)
+        asset_dir.mkdir(parents=True)
+        asset = asset_dir / "55555555555555555555555555555555.jpg"
+        asset.write_bytes(b"thumbnail")
+        record.keyframes = [
+            {
+                "frame_idx": 5,
+                "timestamp_sec": 0.5,
+                "thumbnail_url": f"/api/annotations/video/{record.id}/keyframes/{asset.name}",
+            }
+        ]
+        db.commit()
+        record_id = record.id
+
+    staged = stage_asset_deletion([record_id], "annotation_record", record_id)
+    assert staged.tombstone is not None and staged.tombstone.exists()
+    assert not asset.exists()
+
+    with TestClient(app) as client:
+        response = client.get(f"/api/annotations/video/{record_id}/keyframes/{asset.name}")
+        assert response.status_code == 200
+        assert response.content == b"thumbnail"
+
+    assert asset.exists()
+    assert not staged.tombstone.exists()
+
+
+def test_restart_finalizes_staged_assets_when_database_delete_committed(
+    thumbnail_app,
+) -> None:
+    factory, tmp_path = thumbnail_app
+    with factory() as db:
+        task = Task(name="提交后崩溃", status="completed")
+        db.add(task)
+        db.flush()
+        record = VideoAnnotationRecord(
+            task_id=task.id,
+            file_path="video.mp4",
+            file_name="video.mp4",
+            status="completed",
+        )
+        db.add(record)
+        db.flush()
+        asset_dir = tmp_path / "thumbnails" / str(record.id)
+        asset_dir.mkdir(parents=True)
+        (asset_dir / "66666666666666666666666666666666.jpg").write_bytes(b"thumbnail")
+        db.commit()
+        record_id = record.id
+        staged = stage_asset_deletion([record_id], "annotation_record", record_id)
+        db.delete(record)
+        db.commit()
+
+    assert staged.tombstone is not None and staged.tombstone.exists()
+    with TestClient(app):
+        pass
+
+    assert not staged.tombstone.exists()
+    assert not (tmp_path / "thumbnails" / str(record_id)).exists()

@@ -10,6 +10,7 @@ import os
 from .database import init_db, engine, Base
 from .models import Task, VideoAnnotationRecord, Tag, Setting
 from .services.ws_manager import ws_manager
+from .services.keyframe_assets import reconcile_staged_deletions
 from .request_origin import RequestOriginProtectionMiddleware
 from .services.agent import (
     AgentRunRegistry,
@@ -36,16 +37,25 @@ _DEFAULT_CORS_ORIGINS = [
     "http://127.0.0.1:3000",
 ]
 _env_cors_origins = os.environ.get("VA_CORS_ORIGINS", "")
-CORS_ALLOWED_ORIGINS = (
-    [origin.strip() for origin in _env_cors_origins.split(",") if origin.strip()]
-    or _DEFAULT_CORS_ORIGINS
-)
+CORS_ALLOWED_ORIGINS = [
+    origin.strip() for origin in _env_cors_origins.split(",") if origin.strip()
+] or _DEFAULT_CORS_ORIGINS
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing database...")
     init_db()
+    from .database import SessionLocal as current_session_local
+
+    recovery_db = current_session_local()
+    try:
+        reconcile_staged_deletions(
+            {task_id for (task_id,) in recovery_db.query(Task.id).all()},
+            {record_id for (record_id,) in recovery_db.query(VideoAnnotationRecord.id).all()},
+        )
+    finally:
+        recovery_db.close()
     _init_default_data()
     agent_checkpointer = create_agent_checkpointer()
     agent_store = create_long_term_memory_store()
@@ -105,34 +115,83 @@ app.include_router(chat_router)
 def _init_default_data():
     from sqlalchemy.orm import Session
     from .database import SessionLocal
-    
+
     db: Session = SessionLocal()
     try:
         existing_tags = db.query(Tag).count()
         if existing_tags == 0:
             default_tags = [
-                {"name": "日常活动", "value": "daily_activity", "description": "日常生活中的常规活动", "is_system": True},
-                {"name": "非法入侵", "value": "illegal_intrusion", "description": "未经授权进入限制区域", "is_system": True},
-                {"name": "财产损坏", "value": "property_damage", "description": "对财产造成损坏的行为", "is_system": True},
-                {"name": "社交聚会", "value": "social_gathering", "description": "多人聚集的社交活动", "is_system": True},
-                {"name": "车辆移动", "value": "vehicle_movement", "description": "车辆的移动行为", "is_system": True},
-                {"name": "动物活动", "value": "animal_activity", "description": "动物的相关活动", "is_system": True},
-                {"name": "紧急情况", "value": "emergency_situation", "description": "需要紧急处理的危险情况", "is_system": True},
-                {"name": "正常操作", "value": "normal_operation", "description": "正常的操作流程", "is_system": True},
-                {"name": "异常视频", "value": "abnormal_video", "description": "视频文件异常（过短、损坏等）", "is_system": True},
+                {
+                    "name": "日常活动",
+                    "value": "daily_activity",
+                    "description": "日常生活中的常规活动",
+                    "is_system": True,
+                },
+                {
+                    "name": "非法入侵",
+                    "value": "illegal_intrusion",
+                    "description": "未经授权进入限制区域",
+                    "is_system": True,
+                },
+                {
+                    "name": "财产损坏",
+                    "value": "property_damage",
+                    "description": "对财产造成损坏的行为",
+                    "is_system": True,
+                },
+                {
+                    "name": "社交聚会",
+                    "value": "social_gathering",
+                    "description": "多人聚集的社交活动",
+                    "is_system": True,
+                },
+                {
+                    "name": "车辆移动",
+                    "value": "vehicle_movement",
+                    "description": "车辆的移动行为",
+                    "is_system": True,
+                },
+                {
+                    "name": "动物活动",
+                    "value": "animal_activity",
+                    "description": "动物的相关活动",
+                    "is_system": True,
+                },
+                {
+                    "name": "紧急情况",
+                    "value": "emergency_situation",
+                    "description": "需要紧急处理的危险情况",
+                    "is_system": True,
+                },
+                {
+                    "name": "正常操作",
+                    "value": "normal_operation",
+                    "description": "正常的操作流程",
+                    "is_system": True,
+                },
+                {
+                    "name": "异常视频",
+                    "value": "abnormal_video",
+                    "description": "视频文件异常（过短、损坏等）",
+                    "is_system": True,
+                },
             ]
             for tag_data in default_tags:
                 tag = Tag(**tag_data)
                 db.add(tag)
             db.commit()
             logger.info(f"Initialized {len(default_tags)} default tags")
-        
+
         existing_settings = db.query(Setting).count()
         if existing_settings == 0:
             default_settings = [
                 {"key": "api_key", "value": "", "encrypted": True},
                 {"key": "max_workers", "value": "5", "encrypted": False},
-                {"key": "ai_base_url", "value": "https://api.xiaomimimo.com/v1", "encrypted": False},
+                {
+                    "key": "ai_base_url",
+                    "value": "https://api.xiaomimimo.com/v1",
+                    "encrypted": False,
+                },
                 {"key": "ai_model", "value": "xiaomi/mimo-v2.5", "encrypted": False},
                 # P1 知识库：本地嵌入模型完整仓库标识（缺失时嵌入器回退同一默认值）
                 {"key": "embedding_model", "value": "BAAI/bge-small-zh-v1.5", "encrypted": False},
@@ -203,8 +262,10 @@ def get_progress_callback(task_id: int):
     Create a progress callback that broadcasts updates via WebSocket.
     This bridges the sync TaskManager thread to the async WebSocket layer.
     """
+
     def callback(data: dict):
         ws_manager.broadcast_sync(task_id, data)
+
     return callback
 
 

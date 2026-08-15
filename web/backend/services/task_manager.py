@@ -35,6 +35,7 @@ from .keyframe_assets import (
     ExtractedKeyframe,
     KeyframeAssetError,
     PersistedKeyframe,
+    StagedAssetDeletion,
     delete_annotation_assets,
     discard_keyframes,
     finalize_pending_deletions,
@@ -155,14 +156,7 @@ class TaskManager:
         staged = stage_asset_deletion(
             (annotation.id for annotation in annotations), "task", task_id
         )
-        try:
-            db.delete(task)
-            db.commit()
-        except Exception:
-            db.rollback()
-            staged.rollback()
-            raise
-        staged.finalize()
+        _delete_with_staged_assets(db, task, staged)
 
         upload_dir = os.path.join(UPLOAD_DIR, str(task_id))
         if os.path.isdir(upload_dir):
@@ -170,24 +164,17 @@ class TaskManager:
         return True
 
     @staticmethod
-    def delete_annotation(db: Session, annotation_id: int) -> bool:
+    def delete_annotation_record(db: Session, annotation_id: int) -> bool:
         annotation = db.get(VideoAnnotationRecord, annotation_id)
         if not annotation:
-            if finalize_pending_deletions("annotation", annotation_id):
+            if finalize_pending_deletions("annotation_record", annotation_id):
                 return True
             raise ValueError(f"标注记录 {annotation_id} 不存在")
 
         if annotation.indexed:
             build_knowledge_service(db).invalidate_annotation(db, annotation)
-        staged = stage_asset_deletion([annotation_id], "annotation", annotation_id)
-        try:
-            db.delete(annotation)
-            db.commit()
-        except Exception:
-            db.rollback()
-            staged.rollback()
-            raise
-        staged.finalize()
+        staged = stage_asset_deletion([annotation_id], "annotation_record", annotation_id)
+        _delete_with_staged_assets(db, annotation, staged)
         return True
 
     @staticmethod
@@ -670,6 +657,19 @@ def _cleanup_processing_temp(result_data: Dict[str, Any]) -> None:
     temp_dir = result_data.get("temp_dir")
     if temp_dir:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _delete_with_staged_assets(db: Session, entity: Any, staged: StagedAssetDeletion) -> None:
+    """Keep database deletion and reversible asset staging in one transaction shape."""
+
+    try:
+        db.delete(entity)
+        db.commit()
+    except Exception:
+        db.rollback()
+        staged.rollback()
+        raise
+    staged.finalize()
 
 
 def _ingest_task_knowledge(db: Session, task_id: int) -> None:

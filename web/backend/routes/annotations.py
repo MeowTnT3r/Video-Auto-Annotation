@@ -162,12 +162,12 @@ def get_keyframe_thumbnail(
 
 
 @router.delete("/video/{annotation_id}", response_model=MessageResponse)
-def delete_annotation(
+def delete_annotation_record(
     annotation_id: int,
     db: Session = Depends(get_db),
 ):
     try:
-        TaskManager.delete_annotation(db, annotation_id)
+        TaskManager.delete_annotation_record(db, annotation_id)
         return MessageResponse(message=f"标注记录 {annotation_id} 已删除", success=True)
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
