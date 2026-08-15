@@ -7,7 +7,7 @@ import re
 import hashlib
 import secrets
 import logging
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List, Tuple, Callable
 from pathlib import Path
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
@@ -402,7 +402,9 @@ class SensitiveDataFilter(logging.Filter):
         suffix = f" [{'; '.join(diagnostics)}]" if diagnostics else ""
         return f"{match.group('prefix')}{SENSITIVE_VALUE_MASK}{suffix}"
 
-    SENSITIVE_PATTERNS = [
+    SENSITIVE_PATTERNS: list[
+        tuple[str, str | Callable[[re.Match[str]], str]]
+    ] = [
         (
             rf"(?i)(?P<prefix>[\"']?(?:{_SENSITIVE_KEY_PATTERN}|"
             r"[a-z0-9_-]+_(?:api_key|password|secret|token))"
