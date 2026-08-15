@@ -17,6 +17,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any, cast
+
+JsonObject = dict[str, Any]
 
 
 def _request(base_url: str, method: str, path: str):
@@ -45,7 +48,7 @@ def _pick_candidate(base_url: str) -> dict:
                 and (annotation.get("description") or "").strip()
                 and not annotation.get("indexed", False)
             ):
-                return annotation
+                return cast(JsonObject, annotation)
     print("[FAIL] 现有库中没有可入库的标注记录（需已完成、非异常、有描述、未入库）")
     sys.exit(1)
 

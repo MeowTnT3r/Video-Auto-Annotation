@@ -29,7 +29,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Optional
+from typing import Any, Optional, cast
+
+JsonObject = dict[str, Any]
 
 
 def _request(base_url: str, method: str, path: str, body: Optional[dict] = None):
@@ -51,7 +53,7 @@ def _request(base_url: str, method: str, path: str, body: Optional[dict] = None)
 
 def _search(base_url: str, query: str, limit: int = 20) -> dict:
     encoded = urllib.parse.urlencode({"q": query, "limit": limit})
-    return _request(base_url, "GET", f"/api/search?{encoded}")
+    return cast(JsonObject, _request(base_url, "GET", f"/api/search?{encoded}"))
 
 
 def _hits_record(search_result: dict, record_id: int) -> bool:
@@ -64,7 +66,7 @@ def _find_indexed_record(base_url: str) -> Optional[dict]:
     for task in tasks:
         for annotation in _request(base_url, "GET", f"/api/annotations/task/{task['id']}"):
             if annotation["indexed"] and (annotation.get("description") or "").strip():
-                return annotation
+                return cast(JsonObject, annotation)
     return None
 
 

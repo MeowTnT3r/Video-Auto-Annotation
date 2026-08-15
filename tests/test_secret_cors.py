@@ -162,7 +162,7 @@ class TestEncryptedPersistence:
                 {"name": "p1", "type": "fake_web", "api_key": "kept-secret", "model": "m"},
             )
             stored = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
-    
+
             presets = [
                 {"name": "p1", "type": "fake_web", "api_key": "***", "model": "m2"}
             ]
@@ -171,7 +171,7 @@ class TestEncryptedPersistence:
                 json={"value": json.dumps(presets, ensure_ascii=False)},
             )
             assert resp.status_code == 200
-    
+
             db = session_factory()
             try:
                 assert pr.get_presets(db)[0]["api_key"] == "kept-secret"
@@ -179,7 +179,7 @@ class TestEncryptedPersistence:
             finally:
                 db.close()
             assert stored is not None
-    
+
     def test_update_presets_keeps_key_when_display_mask_resubmitted(self, isolated_app):
         """把 GET 回显的“首3位+***+尾3位”掩码原样提交，不得覆盖已存密钥。"""
         app, session_factory = isolated_app
@@ -200,21 +200,21 @@ class TestEncryptedPersistence:
             masked_key = displayed[0]["api_key"]
             assert "abcdef-ghijkl-secret" not in masked_key
             assert "***" in masked_key
-    
+
             displayed[0]["model"] = "m3"
             resp = client.put(
                 "/api/settings/provider_presets",
                 json={"value": json.dumps(displayed, ensure_ascii=False)},
             )
             assert resp.status_code == 200
-    
+
             db = session_factory()
             try:
                 assert pr.get_presets(db)[0]["api_key"] == "abcdef-ghijkl-secret"
                 assert pr.get_presets(db)[0]["model"] == "m3"
             finally:
                 db.close()
-    
+
     def test_settings_list_presets_display_is_valid_masked_json(self, isolated_app):
         """provider_presets 回显为合法 JSON：密钥掩码，其余字段可见。"""
         app, _session = isolated_app

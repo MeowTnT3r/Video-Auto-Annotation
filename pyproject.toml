@@ -63,11 +63,11 @@ packages = ["src", "src.video_agent", "src.video_agent.core", "src.video_agent.m
 "*" = ["*.json", "*.yaml", "*.yml"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "scripts/test_setup.py"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-addopts = "-v --tb=short --cov=src --cov-report=term-missing"
+addopts = "-v --tb=short --cov=src --cov=web.backend --cov-report=term-missing --cov-fail-under=80"
 
 [tool.black]
 line-length = 100
@@ -111,11 +111,15 @@ follow_imports = "skip"
 follow_imports_for_stubs = true
 
 [tool.coverage.run]
-source = ["src"]
+source = ["src", "web.backend"]
 omit = [
     "*/tests/*",
     "*/__pycache__/*",
-    "*/site-packages/*"
+    "*/site-packages/*",
+    "*/.pytest-tmp-*/*",
+    "*/generated/*",
+    "*/build/*",
+    "*/dist/*",
 ]
 
 [tool.coverage.report]
