@@ -33,6 +33,9 @@ def setup_logging() -> None:
         format=log_format,
         handlers=handlers
     )
+    from .utils.security_utils import install_sensitive_logging_filter
+
+    install_sensitive_logging_filter()
 
 logger = logging.getLogger(__name__)
 

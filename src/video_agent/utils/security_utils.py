@@ -16,6 +16,43 @@ import base64
 
 logger = logging.getLogger(__name__)
 
+SENSITIVE_FIELD_NAMES = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "authorization",
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+    }
+)
+SENSITIVE_VALUE_MASK = "***REDACTED***"
+
+
+def is_sensitive_field(key: str) -> bool:
+    """Return whether a structured field name represents a credential."""
+    normalized = key.strip().lower().replace("-", "_")
+    return normalized in SENSITIVE_FIELD_NAMES or normalized.endswith(
+        ("_api_key", "_password", "_secret", "_token")
+    )
+
+
+def redact_sensitive_fields(value: Any, key: str = "", *, mask: str = "***") -> Any:
+    """Return a recursively redacted copy of a structured value."""
+    if is_sensitive_field(key):
+        return mask if value else ""
+    if isinstance(value, dict):
+        return {
+            item_key: redact_sensitive_fields(item, str(item_key), mask=mask)
+            for item_key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        redacted = [redact_sensitive_fields(item, mask=mask) for item in value]
+        return type(value)(redacted)
+    return value
+
 
 class SecurityError(Exception):
     """Security-related error"""
@@ -322,7 +359,7 @@ class InputValidator:
         return len(errors) == 0, errors
 
 
-class SensitiveDataFilter:
+class SensitiveDataFilter(logging.Filter):
     """
     敏感数据过滤器
     
@@ -332,13 +369,65 @@ class SensitiveDataFilter:
     3. 检测密码模式
     """
     
+    _SENSITIVE_KEY_PATTERN = "|".join(
+        sorted((re.escape(name) for name in SENSITIVE_FIELD_NAMES), key=len, reverse=True)
+    )
+    _SAFE_DIAGNOSTIC_PATTERNS = (
+        re.compile(
+            r"(?i)\b(?:task_id|model|setting|video_path|video|path)\s*[=:]\s*"
+            r'(?:"[^"]*"|\'[^\']*\'|[^\s,;}\]]+)'
+        ),
+        re.compile(r"(?i)\bfor\s+task\s+[a-z0-9_.-]+"),
+        re.compile(
+            r"(?i)(?:[a-z]:[\\/]|/)[^\s,;}\]]+"
+            r"\.(?:mp4|mov|avi|mkv|flv|wmv)"
+        ),
+    )
+
+    @staticmethod
+    def _redact_assignment(match: re.Match[str]) -> str:
+        """Mask one assignment and retain only unambiguous diagnostic tokens."""
+        value = match.group("value")
+        if value.startswith(SENSITIVE_VALUE_MASK):
+            return match.group(0)
+        if value.startswith(('"', "'")):
+            quote = value[0]
+            return f"{match.group('prefix')}{quote}{SENSITIVE_VALUE_MASK}{quote}"
+
+        diagnostics: list[str] = []
+        for pattern in SensitiveDataFilter._SAFE_DIAGNOSTIC_PATTERNS:
+            for diagnostic in pattern.findall(value):
+                if diagnostic not in diagnostics:
+                    diagnostics.append(diagnostic)
+        suffix = f" [{'; '.join(diagnostics)}]" if diagnostics else ""
+        return f"{match.group('prefix')}{SENSITIVE_VALUE_MASK}{suffix}"
+
     SENSITIVE_PATTERNS = [
-        (r'(?i)(api[_-]?key|apikey)\s*[=:]\s*["\']?([a-zA-Z0-9._-]{16,})', r'\1=***REDACTED***'),
-        (r'(?i)(password|passwd|pwd)\s*[=:]\s*["\']?([^\s"\']{8,})', r'\1=***REDACTED***'),
-        (r'(?i)(secret|token)\s*[=:]\s*["\']?([a-zA-Z0-9._-]{16,})', r'\1=***REDACTED***'),
+        (
+            rf"(?i)(?P<prefix>[\"']?(?:{_SENSITIVE_KEY_PATTERN}|"
+            r"[a-z0-9_-]+_(?:api_key|password|secret|token))"
+            r"[\"']?\s*[=:]\s*)"
+            r"(?P<value>\"[^\"]*\"|'[^']*'|[^\r\n}\]]*)",
+            _redact_assignment,
+        ),
         (r'\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b', '***EMAIL***'),
         (r'\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}\b', '***CARD***'),
     ]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Redact the final message and cached traceback before a handler emits it."""
+        record.msg = redact_sensitive_fields(record.msg, mask=SENSITIVE_VALUE_MASK)
+        record.args = redact_sensitive_fields(record.args, mask=SENSITIVE_VALUE_MASK)
+        record.msg = self.filter_sensitive_data(record.getMessage())
+        record.args = ()
+        if record.exc_info:
+            traceback_text = record.exc_text or logging.Formatter().formatException(
+                record.exc_info
+            )
+            record.exc_text = self.filter_sensitive_data(traceback_text)
+        elif record.exc_text:
+            record.exc_text = self.filter_sensitive_data(record.exc_text)
+        return True
     
     @staticmethod
     def filter_sensitive_data(text: str) -> str:
@@ -406,16 +495,19 @@ class SecureLogger:
             *args: 位置参数
             **kwargs: 关键字参数
         """
-        safe_message = self.filter.filter_sensitive_data(message)
-        
         if args:
-            safe_args = tuple(
-                self.filter.filter_sensitive_data(str(arg)) if isinstance(arg, str) else arg
-                for arg in args
-            )
-            self.logger.log(level, safe_message, *safe_args, **kwargs)
-        else:
-            self.logger.log(level, safe_message, **kwargs)
+            try:
+                message = message % args
+            except (TypeError, ValueError):
+                safe_args = tuple(redact_sensitive_fields(arg) for arg in args)
+                self.logger.log(
+                    level,
+                    self.filter.filter_sensitive_data(message),
+                    *safe_args,
+                    **kwargs,
+                )
+                return
+        self.logger.log(level, self.filter.filter_sensitive_data(message), **kwargs)
     
     def info(self, message: str, *args, **kwargs):
         """记录INFO级别日志"""
@@ -436,6 +528,39 @@ class SecureLogger:
     def critical(self, message: str, *args, **kwargs):
         """记录CRITICAL级别日志"""
         self._log_safe(logging.CRITICAL, message, *args, **kwargs)
+
+
+def install_sensitive_logging_filter() -> None:
+    """Install one credential filter on every active application handler.
+
+    The function deliberately adds neither handlers nor log messages. Calling it
+    again is safe, and also covers handlers created by a logging framework since
+    the previous call (for example Uvicorn before FastAPI lifespan startup).
+    """
+    record_factory = logging.getLogRecordFactory()
+    if not getattr(record_factory, "_video_agent_sensitive_filter", False):
+        record_filter = SensitiveDataFilter()
+
+        def sensitive_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+            record = record_factory(*args, **kwargs)
+            record_filter.filter(record)
+            return record
+
+        setattr(sensitive_record_factory, "_video_agent_sensitive_filter", True)
+        logging.setLogRecordFactory(sensitive_record_factory)
+
+    handlers: list[logging.Handler] = list(logging.getLogger().handlers)
+    for candidate in logging.root.manager.loggerDict.values():
+        if isinstance(candidate, logging.Logger):
+            handlers.extend(candidate.handlers)
+
+    seen: set[int] = set()
+    for handler in handlers:
+        if id(handler) in seen:
+            continue
+        seen.add(id(handler))
+        if not any(isinstance(item, SensitiveDataFilter) for item in handler.filters):
+            handler.addFilter(SensitiveDataFilter())
 
 
 def create_secure_env_file(env_path: str, api_keys: Dict[str, str], master_password: Optional[str] = None):
