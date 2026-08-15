@@ -17,7 +17,6 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 
-
 CHAT_SETTING_KEYS = ("chat_base_url", "chat_model", "chat_api_key")
 SYNTHETIC_DESCRIPTION = "合成验收素材：蓝色测试车辆缓慢驶过虚构的星河路口"
 
@@ -31,22 +30,17 @@ def parse_sse(response) -> list[tuple[str, dict[str, Any]]]:
         elif line.startswith("data: "):
             if event_name is None:
                 raise AssertionError("SSE data arrived without an event name")
-            events.append(
-                (event_name, json.loads(line.removeprefix("data: ")))
-            )
+            events.append((event_name, json.loads(line.removeprefix("data: "))))
     return events
 
 
-def require_successful_tool(
-    events: list[tuple[str, dict[str, Any]]], name: str
-) -> dict[str, Any]:
+def require_successful_tool(events: list[tuple[str, dict[str, Any]]], name: str) -> dict[str, Any]:
     started = [payload for event, payload in events if event == "tool_call_start"]
     if not any(payload.get("name") == name for payload in started):
         event_names = [event for event, _payload in events]
         answer = combined_text(events).strip()[:500]
         raise AssertionError(
-            f"missing tool_call_start({name}); events={event_names!r}; "
-            f"answer={answer!r}"
+            f"missing tool_call_start({name}); events={event_names!r}; " f"answer={answer!r}"
         )
     results = [
         payload["result"]
@@ -60,10 +54,29 @@ def require_successful_tool(
 
 def combined_text(events: list[tuple[str, dict[str, Any]]]) -> str:
     return "".join(
-        str(payload.get("delta", ""))
-        for event, payload in events
-        if event == "text_delta"
+        str(payload.get("delta", "")) for event, payload in events if event == "text_delta"
     )
+
+
+def require_final_answer(events: list[tuple[str, dict[str, Any]]], thread_id: str) -> str:
+    """Validate the successful SSE terminal contract and return final text."""
+    finals = [
+        (index, payload) for index, (event, payload) in enumerate(events) if event == "final_answer"
+    ]
+    if len(finals) != 1:
+        raise AssertionError(f"expected exactly one final_answer, got {len(finals)}")
+    final_index, final = finals[0]
+    if final_index != len(events) - 2 or events[-1][0] != "done":
+        raise AssertionError("final_answer must be immediately before done")
+    if final.get("thread_id") != thread_id or not final.get("run_id"):
+        raise AssertionError("final_answer is missing its thread/run identity")
+    done = events[-1][1]
+    if done.get("thread_id") != thread_id or done.get("sequence") != final.get("sequence", 0) + 1:
+        raise AssertionError("done does not follow final_answer identity ordering")
+    final_text = str(final.get("text", ""))
+    if final_text != combined_text(events):
+        raise AssertionError("final_answer does not equal the streamed text deltas")
+    return final_text
 
 
 def configure_chat_provider(client: TestClient) -> None:
@@ -177,9 +190,7 @@ def cleanup(client: TestClient, task_id: int | None) -> None:
         response = client.delete(f"/api/settings/{key}")
         if response.status_code not in (200, 404):
             print(f"cleanup_setting_{key}=FAIL http={response.status_code}")
-            failures.append(
-                f"cleanup_setting_{key} HTTP {response.status_code}"
-            )
+            failures.append(f"cleanup_setting_{key} HTTP {response.status_code}")
     if failures:
         raise AssertionError("acceptance cleanup failed: " + "; ".join(failures))
     print("cleanup_chat_settings=PASS")
@@ -241,7 +252,7 @@ def run_acceptance(runtime_dir: Path) -> None:
             persisted = client.get(f"/api/tasks/{task_id}")
             if persisted.status_code != 200 or persisted.json().get("status") != "pending":
                 raise AssertionError("Agent-created task was not persisted as pending")
-            if not combined_text(task_events).strip() or task_events[-1][0] != "done":
+            if not require_final_answer(task_events, task_thread).strip():
                 raise AssertionError("task operation did not finish with an answer and done event")
             print(f"task_operation=PASS task_id={task_id} thread_id={task_thread}")
 
@@ -261,12 +272,11 @@ def run_acceptance(runtime_dir: Path) -> None:
             matches = search_result["data"].get("results", [])
             if not any(item.get("annotation_id") == annotation_id for item in matches):
                 raise AssertionError("knowledge answer did not retrieve the synthetic record")
-            search_text = combined_text(search_events)
+            search_text = require_final_answer(search_events, search_thread)
             if f"#{annotation_id}" not in search_text or "来源引用" not in search_text:
                 raise AssertionError("knowledge answer did not include the required citation")
             print(
-                f"retrieval_answer=PASS annotation_id={annotation_id} "
-                f"thread_id={search_thread}"
+                f"retrieval_answer=PASS annotation_id={annotation_id} " f"thread_id={search_thread}"
             )
 
             first_memory = client.post(
@@ -280,8 +290,7 @@ def run_acceptance(runtime_dir: Path) -> None:
                 },
             )
             first_events = parse_sse(first_memory)
-            if first_events[-1][0] != "done":
-                raise AssertionError("first memory turn did not complete")
+            require_final_answer(first_events, memory_thread)
 
         with TestClient(app) as resumed_client:
             resumed = resumed_client.post(
@@ -292,10 +301,10 @@ def run_acceptance(runtime_dir: Path) -> None:
                 },
             )
             resumed_events = parse_sse(resumed)
-            if memory_token not in combined_text(resumed_events):
-                raise AssertionError("same-thread conversation did not restore the acceptance token")
-            if resumed_events[-1][0] != "done":
-                raise AssertionError("resumed memory turn did not complete")
+            if memory_token not in require_final_answer(resumed_events, memory_thread):
+                raise AssertionError(
+                    "same-thread conversation did not restore the acceptance token"
+                )
             print(f"checkpoint_resume=PASS thread_id={memory_thread}")
             cleanup(resumed_client, task_id)
             configured = False

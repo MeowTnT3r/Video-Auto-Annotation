@@ -1,5 +1,7 @@
 """SSE contract tests for the retrieval sub-agent at the TestClient seam."""
 
+from unittest.mock import ANY
+
 from web.backend.services.agent import ToolCall, build_supervisor_agent_service
 
 from .chat_fakes import ScriptedSupervisorModel, StubToolSet
@@ -84,7 +86,18 @@ def test_chat_sse_streams_rag_answer_with_citations(agent_client, parse_sse) -> 
                 "delta": "\n\n来源引用：\n1. night.mp4（标注记录 #12，分段 12.5–18.5 秒）",
             },
         ),
-        ("done", {"thread_id": "thread-rag-sse", "sequence": 5}),
+        (
+            "final_answer",
+            {
+                "thread_id": "thread-rag-sse",
+                "run_id": ANY,
+                "sequence": 5,
+                "text": (
+                    "找到素材。\n\n来源引用：\n" "1. night.mp4（标注记录 #12，分段 12.5–18.5 秒）"
+                ),
+            },
+        ),
+        ("done", {"thread_id": "thread-rag-sse", "sequence": 6}),
     ]
 
 
@@ -119,6 +132,7 @@ def test_chat_sse_empty_search_answers_no_match(agent_client, parse_sse) -> None
         "tool_call_start",
         "tool_call_result",
         "text_delta",
+        "final_answer",
         "done",
     ]
     assert events[2] == (
@@ -129,3 +143,5 @@ def test_chat_sse_empty_search_answers_no_match(agent_client, parse_sse) -> None
             "delta": "知识库中没有匹配的素材。",
         },
     )
+    assert events[3][1]["text"] == "知识库中没有匹配的素材。"
+    assert events[3][1]["run_id"]

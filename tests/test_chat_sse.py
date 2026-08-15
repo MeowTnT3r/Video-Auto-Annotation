@@ -1,6 +1,7 @@
 """Public SSE conversation contract tests."""
 
 from threading import Event, Thread
+from unittest.mock import ANY
 
 from fastapi.testclient import TestClient
 
@@ -39,15 +40,23 @@ class FailingOnceStreamingChatModel:
         yield "重试成功"
 
 
+class ToolOnlyAgentService:
+    """Complete successfully after a tool call without generating text."""
+
+    def stream_reply(self, message: str, thread_id: str, cancellation=None):
+        yield {"type": "tool_call_start", "name": "noop", "arguments": {}}
+        yield {
+            "type": "tool_call_result",
+            "name": "noop",
+            "result": {"ok": True},
+        }
+
+
 def _sse_ids(response) -> list[str]:
-    return [
-        line.removeprefix("id: ")
-        for line in response.iter_lines()
-        if line.startswith("id: ")
-    ]
+    return [line.removeprefix("id: ") for line in response.iter_lines() if line.startswith("id: ")]
 
 
-def test_chat_streams_text_deltas_then_done_for_caller_thread(
+def test_chat_streams_text_deltas_then_final_answer_and_done(
     agent_client, parse_sse
 ) -> None:
     service = build_agent_service(ScriptedStreamingChatModel(["你", "好"]))
@@ -61,7 +70,7 @@ def test_chat_streams_text_deltas_then_done_for_caller_thread(
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
-    assert events == [
+    assert events[:2] == [
         (
             "text_delta",
             {"thread_id": "thread-fixed", "sequence": 1, "delta": "你"},
@@ -70,12 +79,24 @@ def test_chat_streams_text_deltas_then_done_for_caller_thread(
             "text_delta",
             {"thread_id": "thread-fixed", "sequence": 2, "delta": "好"},
         ),
-        ("done", {"thread_id": "thread-fixed", "sequence": 3}),
     ]
+    final_name, final = events[2]
+    assert final_name == "final_answer"
+    assert final == {
+        "thread_id": "thread-fixed",
+        "run_id": final["run_id"],
+        "sequence": 3,
+        "text": "你好",
+    }
+    assert final["run_id"]
+    assert events[3] == (
+        "done",
+        {"thread_id": "thread-fixed", "sequence": 4},
+    )
 
 
 def test_chat_sse_event_ids_are_unique_across_turns_in_same_thread(
-    agent_client,
+    agent_client, parse_sse
 ) -> None:
     service = build_agent_service(ScriptedStreamingChatModel(["收到"]))
     with agent_client(service) as client:
@@ -90,16 +111,27 @@ def test_chat_sse_event_ids_are_unique_across_turns_in_same_thread(
 
     first_ids = _sse_ids(first)
     second_ids = _sse_ids(second)
-    assert len(first_ids) == 2
-    assert len(second_ids) == 2
-    assert len(set(first_ids + second_ids)) == 4
+    assert len(first_ids) == 3
+    assert len(second_ids) == 3
+    assert len(set(first_ids + second_ids)) == 6
     assert all(event_id.startswith("thread-event-id:") for event_id in first_ids)
     assert all(event_id.startswith("thread-event-id:") for event_id in second_ids)
+    first_run_ids = {event_id.rsplit(":", 1)[0] for event_id in first_ids}
+    second_run_ids = {event_id.rsplit(":", 1)[0] for event_id in second_ids}
+    assert len(first_run_ids) == 1
+    assert len(second_run_ids) == 1
+    assert first_run_ids.isdisjoint(second_run_ids)
+    first_final = parse_sse(first)[-2][1]
+    second_final = parse_sse(second)[-2][1]
+    assert first_ids[-2] == (
+        f"thread-event-id:{first_final['run_id']}:{first_final['sequence']}"
+    )
+    assert second_ids[-2] == (
+        f"thread-event-id:{second_final['run_id']}:{second_final['sequence']}"
+    )
 
 
-def test_chat_reports_missing_model_config_and_generates_thread_id(
-    route_client, parse_sse
-) -> None:
+def test_chat_reports_missing_model_config_and_generates_thread_id(route_client, parse_sse) -> None:
     client, _session_factory = route_client
     response = client.post("/api/chat", json={"message": "你好"})
     events = parse_sse(response)
@@ -116,14 +148,10 @@ def test_chat_reports_missing_model_config_and_generates_thread_id(
     assert done == {"thread_id": error["thread_id"], "sequence": 2}
 
 
-def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(
-    tmp_path, parse_sse
-) -> None:
+def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(tmp_path, parse_sse) -> None:
     checkpointer = create_agent_checkpointer(tmp_path / "cancel.db")
     remembered_model = ScriptedStreamingChatModel(["已记住"])
-    remembered_service = build_agent_service(
-        remembered_model, checkpointer=checkpointer.saver
-    )
+    remembered_service = build_agent_service(remembered_model, checkpointer=checkpointer.saver)
     model = PausingStreamingChatModel()
     service = build_agent_service(model, checkpointer=checkpointer.saver)
     chat_response = []
@@ -147,16 +175,12 @@ def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(
             request_thread.start()
             assert model.paused.wait(timeout=5), "chat stream did not reach its pause"
 
-            cancel_response = client.post(
-                "/api/chat/cancel", json={"thread_id": "thread-cancel"}
-            )
+            cancel_response = client.post("/api/chat/cancel", json={"thread_id": "thread-cancel"})
             request_thread.join(timeout=1)
             assert not request_thread.is_alive(), "cancelled chat stream did not finish"
 
             retry_model = ScriptedStreamingChatModel(["取消后继续成功"])
-            retry_service = build_agent_service(
-                retry_model, checkpointer=checkpointer.saver
-            )
+            retry_service = build_agent_service(retry_model, checkpointer=checkpointer.saver)
             app.dependency_overrides[get_agent_service] = lambda: retry_service
             retry_response = client.post(
                 "/api/chat",
@@ -169,6 +193,7 @@ def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(
 
     assert [name for name, _payload in parse_sse(first_response)] == [
         "text_delta",
+        "final_answer",
         "done",
     ]
     assert cancel_response.status_code == 200
@@ -196,7 +221,16 @@ def test_chat_cancel_stops_active_thread_and_ends_its_sse_stream(
                 "delta": "取消后继续成功",
             },
         ),
-        ("done", {"thread_id": "thread-cancel", "sequence": 2}),
+        (
+            "final_answer",
+            {
+                "thread_id": "thread-cancel",
+                "run_id": ANY,
+                "sequence": 2,
+                "text": "取消后继续成功",
+            },
+        ),
+        ("done", {"thread_id": "thread-cancel", "sequence": 3}),
     ]
     assert "请记住上文" in retry_model.prompts[0]
     assert "已记住" in retry_model.prompts[0]
@@ -240,5 +274,66 @@ def test_chat_reports_model_connectivity_failure_and_same_thread_can_retry(
             "text_delta",
             {"thread_id": "thread-retry", "sequence": 1, "delta": "重试成功"},
         ),
-        ("done", {"thread_id": "thread-retry", "sequence": 2}),
+        (
+            "final_answer",
+            {
+                "thread_id": "thread-retry",
+                "run_id": ANY,
+                "sequence": 2,
+                "text": "重试成功",
+            },
+        ),
+        ("done", {"thread_id": "thread-retry", "sequence": 3}),
     ]
+
+
+def test_chat_emits_an_explicit_empty_final_answer_for_a_successful_empty_run(
+    agent_client, parse_sse
+) -> None:
+    service = build_agent_service(ScriptedStreamingChatModel([]))
+    with agent_client(service) as client:
+        response = client.post(
+            "/api/chat",
+            json={"message": "保持安静", "thread_id": "thread-empty"},
+        )
+
+    assert parse_sse(response) == [
+        (
+            "final_answer",
+            {
+                "thread_id": "thread-empty",
+                "run_id": ANY,
+                "sequence": 1,
+                "text": "",
+            },
+        ),
+        ("done", {"thread_id": "thread-empty", "sequence": 2}),
+    ]
+
+
+def test_chat_emits_an_empty_final_answer_after_a_successful_tool_only_run(
+    agent_client, parse_sse
+) -> None:
+    with agent_client(ToolOnlyAgentService()) as client:
+        response = client.post(
+            "/api/chat",
+            json={"message": "只调用工具", "thread_id": "thread-tool-only"},
+        )
+
+    events = parse_sse(response)
+    assert [name for name, _payload in events] == [
+        "tool_call_start",
+        "tool_call_result",
+        "final_answer",
+        "done",
+    ]
+    assert events[2][1] == {
+        "thread_id": "thread-tool-only",
+        "run_id": ANY,
+        "sequence": 3,
+        "text": "",
+    }
+    assert events[3] == (
+        "done",
+        {"thread_id": "thread-tool-only", "sequence": 4},
+    )

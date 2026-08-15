@@ -1,5 +1,7 @@
 """Supervisor-backed SSE contract tests at the FastAPI TestClient seam."""
 
+from unittest.mock import ANY
+
 from web.backend.services.agent import (
     ToolCall,
     build_supervisor_agent_service,
@@ -16,9 +18,7 @@ class FailingClassifierSupervisorModel(ScriptedSupervisorModel):
         raise ConnectionError("supervisor provider unavailable")
 
 
-def test_chat_sse_emits_tool_events_between_text_and_done(
-    agent_client, parse_sse
-) -> None:
+def test_chat_sse_emits_tool_events_between_text_and_done(agent_client, parse_sse) -> None:
     model = ScriptedSupervisorModel(
         routes=["task"],
         tool_calls=[
@@ -27,9 +27,7 @@ def test_chat_sse_emits_tool_events_between_text_and_done(
         ],
         answers=[["已创建任务。"]],
     )
-    tools = StubToolSet(
-        {"create_task": {"ok": True, "data": {"task_id": 7, "name": "巡检"}}}
-    )
+    tools = StubToolSet({"create_task": {"ok": True, "data": {"task_id": 7, "name": "巡检"}}})
     service = build_supervisor_agent_service(model, tools)
     with agent_client(service) as client:
         with client.stream(
@@ -63,7 +61,16 @@ def test_chat_sse_emits_tool_events_between_text_and_done(
             "text_delta",
             {"thread_id": "thread-sse", "sequence": 3, "delta": "已创建任务。"},
         ),
-        ("done", {"thread_id": "thread-sse", "sequence": 4}),
+        (
+            "final_answer",
+            {
+                "thread_id": "thread-sse",
+                "run_id": ANY,
+                "sequence": 4,
+                "text": "已创建任务。",
+            },
+        ),
+        ("done", {"thread_id": "thread-sse", "sequence": 5}),
     ]
 
 
@@ -87,16 +94,23 @@ def test_chat_sse_still_streams_plain_chat_deltas(agent_client, parse_sse) -> No
             "text_delta",
             {"thread_id": "thread-plain", "sequence": 2, "delta": "好"},
         ),
-        ("done", {"thread_id": "thread-plain", "sequence": 3}),
+        (
+            "final_answer",
+            {
+                "thread_id": "thread-plain",
+                "run_id": ANY,
+                "sequence": 3,
+                "text": "你好",
+            },
+        ),
+        ("done", {"thread_id": "thread-plain", "sequence": 4}),
     ]
 
 
 def test_supervisor_model_failure_is_a_structured_chinese_sse_error(
     agent_client, parse_sse
 ) -> None:
-    service = build_supervisor_agent_service(
-        FailingClassifierSupervisorModel(), StubToolSet()
-    )
+    service = build_supervisor_agent_service(FailingClassifierSupervisorModel(), StubToolSet())
     with agent_client(service, raise_server_exceptions=False) as client:
         response = client.post(
             "/api/chat",
@@ -132,13 +146,9 @@ def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(
             ["已恢复，可以继续对话。"],
         ],
     )
-    tools = StubToolSet(
-        {"get_task": {"ok": False, "error": "任务 999 不存在。"}}
-    )
+    tools = StubToolSet({"get_task": {"ok": False, "error": "任务 999 不存在。"}})
     checkpointer = create_agent_checkpointer(tmp_path / "tool-error.db")
-    service = build_supervisor_agent_service(
-        model, tools, checkpointer=checkpointer.saver
-    )
+    service = build_supervisor_agent_service(model, tools, checkpointer=checkpointer.saver)
     try:
         with agent_client(service) as client:
             response = client.post(
@@ -200,5 +210,14 @@ def test_supervisor_tool_failure_is_a_distinct_structured_sse_error(
                 "delta": "已恢复，可以继续对话。",
             },
         ),
-        ("done", {"thread_id": "thread-tool-error", "sequence": 2}),
+        (
+            "final_answer",
+            {
+                "thread_id": "thread-tool-error",
+                "run_id": ANY,
+                "sequence": 2,
+                "text": "已恢复，可以继续对话。",
+            },
+        ),
+        ("done", {"thread_id": "thread-tool-error", "sequence": 3}),
     ]

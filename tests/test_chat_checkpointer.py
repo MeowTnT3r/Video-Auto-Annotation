@@ -70,20 +70,14 @@ def test_checkpointer_keeps_history_per_thread(tmp_path) -> None:
         assert first_model.prompts == ["第一次提问"]
 
         second_model = RecordingStreamingChatModel("第二次回答")
-        second_service = build_agent_service(
-            second_model, checkpointer=checkpointer.saver
-        )
-        assert list(
-            second_service.stream_reply("再跑一遍刚才那个", "thread-a")
-        ) == ["第二次回答"]
+        second_service = build_agent_service(second_model, checkpointer=checkpointer.saver)
+        assert list(second_service.stream_reply("再跑一遍刚才那个", "thread-a")) == ["第二次回答"]
         assert "第一次提问" in second_model.prompts[0]
         assert "第一次回答" in second_model.prompts[0]
 
         other_model = RecordingStreamingChatModel("另一条线程回答")
         other_service = build_agent_service(other_model, checkpointer=checkpointer.saver)
-        assert list(other_service.stream_reply("全新问题", "thread-b")) == [
-            "另一条线程回答"
-        ]
+        assert list(other_service.stream_reply("全新问题", "thread-b")) == ["另一条线程回答"]
         assert other_model.prompts == ["全新问题"]
     finally:
         checkpointer.close()
@@ -95,9 +89,7 @@ def test_checkpointer_restores_state_after_reopen(tmp_path) -> None:
     first_checkpointer = create_agent_checkpointer(db_path)
     try:
         first_model = RecordingStreamingChatModel("首轮回答")
-        first_service = build_agent_service(
-            first_model, checkpointer=first_checkpointer.saver
-        )
+        first_service = build_agent_service(first_model, checkpointer=first_checkpointer.saver)
         list(first_service.stream_reply("上一轮问题", "thread-restart"))
     finally:
         first_checkpointer.close()
@@ -105,21 +97,15 @@ def test_checkpointer_restores_state_after_reopen(tmp_path) -> None:
     second_checkpointer = create_agent_checkpointer(db_path)
     try:
         second_model = RecordingStreamingChatModel("续接回答")
-        second_service = build_agent_service(
-            second_model, checkpointer=second_checkpointer.saver
-        )
-        assert list(
-            second_service.stream_reply("继续刚才的话题", "thread-restart")
-        ) == ["续接回答"]
+        second_service = build_agent_service(second_model, checkpointer=second_checkpointer.saver)
+        assert list(second_service.stream_reply("继续刚才的话题", "thread-restart")) == ["续接回答"]
         assert "上一轮问题" in second_model.prompts[0]
         assert "首轮回答" in second_model.prompts[0]
     finally:
         second_checkpointer.close()
 
 
-def test_chat_http_uses_thread_memory_across_requests(
-    tmp_path, agent_client, parse_sse
-) -> None:
+def test_chat_http_uses_thread_memory_across_requests(tmp_path, agent_client, parse_sse) -> None:
     checkpointer = create_agent_checkpointer(tmp_path / "http.db")
     first_model = RecordingStreamingChatModel("HTTP 第一次回答")
     first_service = build_agent_service(first_model, checkpointer=checkpointer.saver)
@@ -132,8 +118,13 @@ def test_chat_http_uses_thread_memory_across_requests(
         ) as response:
             first_events = parse_sse(response)
 
-    assert [name for name, _payload in first_events] == ["text_delta", "done"]
+    assert [name for name, _payload in first_events] == [
+        "text_delta",
+        "final_answer",
+        "done",
+    ]
     assert first_events[0][1]["delta"] == "HTTP 第一次回答"
+    assert first_events[1][1]["text"] == "HTTP 第一次回答"
 
     second_model = RecordingStreamingChatModel("HTTP 第二次回答")
     second_service = build_agent_service(second_model, checkpointer=checkpointer.saver)
@@ -148,6 +139,11 @@ def test_chat_http_uses_thread_memory_across_requests(
     finally:
         checkpointer.close()
 
-    assert [name for name, _payload in second_events] == ["text_delta", "done"]
+    assert [name for name, _payload in second_events] == [
+        "text_delta",
+        "final_answer",
+        "done",
+    ]
+    assert second_events[1][1]["text"] == "HTTP 第二次回答"
     assert "HTTP 第一次提问" in second_model.prompts[0]
     assert "HTTP 第一次回答" in second_model.prompts[0]

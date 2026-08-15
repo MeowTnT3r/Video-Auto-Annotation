@@ -39,6 +39,7 @@ SSEEventName = Literal[
     "tool_call_start",
     "tool_call_result",
     "error",
+    "final_answer",
     "done",
 ]
 
@@ -57,6 +58,11 @@ class TextDeltaPayload(SSEEventEnvelope):
 class ErrorPayload(SSEEventEnvelope):
     code: AgentStreamErrorCode
     message: str
+
+
+class FinalAnswerPayload(SSEEventEnvelope):
+    run_id: str
+    text: str
 
 
 class DonePayload(SSEEventEnvelope):
@@ -82,6 +88,7 @@ SSEPayload = (
     | ToolCallStartPayload
     | ToolCallResultPayload
     | ErrorPayload
+    | FinalAnswerPayload
     | DonePayload
     | CancelledDonePayload
 )
@@ -158,18 +165,21 @@ def chat(
 
     def events() -> Iterator[str]:
         sequence = 0
+        answer_parts: list[str] = []
+        successful = True
         with runs.track(thread_id) as cancellation:
             try:
-                for item in service.stream_reply(
-                    request.message, thread_id, cancellation
-                ):
+                for item in service.stream_reply(request.message, thread_id, cancellation):
                     if cancellation.is_set():
                         break
+                    if isinstance(item, str):
+                        answer_parts.append(item)
+                    elif not _is_success_stream_item(item):
+                        successful = False
                     sequence += 1
-                    yield _stream_item_sse(
-                        item, thread_id, sequence, event_id(sequence)
-                    )
+                    yield _stream_item_sse(item, thread_id, sequence, event_id(sequence))
             except (ChatProviderConfigError, ChatModelUnavailableError) as error:
+                successful = False
                 sequence += 1
                 yield _sse(
                     "error",
@@ -183,6 +193,18 @@ def chat(
                 )
             except AgentGenerationCancelled:
                 cancellation.set()
+            if successful and not cancellation.is_set():
+                sequence += 1
+                yield _sse(
+                    "final_answer",
+                    {
+                        "thread_id": thread_id,
+                        "run_id": run_id,
+                        "sequence": sequence,
+                        "text": "".join(answer_parts),
+                    },
+                    event_id(sequence),
+                )
             sequence += 1
             done: DonePayload | CancelledDonePayload = {
                 "thread_id": thread_id,
@@ -211,9 +233,7 @@ def cancel_chat(
     )
 
 
-def _stream_item_sse(
-    item, thread_id: str, sequence: int, event_id: str
-) -> str:
+def _stream_item_sse(item, thread_id: str, sequence: int, event_id: str) -> str:
     """Serialize one graph stream item into its SSE event."""
     if isinstance(item, str):
         return _sse(
@@ -265,9 +285,20 @@ def _stream_item_sse(
     return _unrecognized_item_sse(thread_id, sequence, event_id)
 
 
-def _unrecognized_item_sse(
-    thread_id: str, sequence: int, event_id: str
-) -> str:
+def _is_success_stream_item(item: object) -> bool:
+    """Return whether a non-text item can belong to a successful run."""
+    if not isinstance(item, dict):
+        return False
+    kind = item.get("type")
+    if kind == "tool_call_start":
+        return True
+    if kind == "tool_call_result":
+        result = item.get("result")
+        return not isinstance(result, dict) or result.get("ok") is not False
+    return False
+
+
+def _unrecognized_item_sse(thread_id: str, sequence: int, event_id: str) -> str:
     return _sse(
         "error",
         {

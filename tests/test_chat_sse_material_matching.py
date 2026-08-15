@@ -64,6 +64,7 @@ def test_chat_sse_streams_storyboard_plan_search_and_recommendation(
         "tool_call_start",
         "tool_call_result",
         "text_delta",
+        "final_answer",
         "done",
     ]
     assert events[0][1]["delta"].startswith("分镜拆解：\n1. 语义描述：")
@@ -85,15 +86,16 @@ def test_chat_sse_streams_storyboard_plan_search_and_recommendation(
         "- night.mp4（标注记录 #12，分段 12.5–18.5 秒）：夜间车流驶过路口；"
         "推荐理由：相关度 0.82；命中分段 12.5–18.5 秒，可直接定位使用"
     )
-    assert events[4] == (
+    assert events[4][0] == "final_answer"
+    assert events[4][1]["text"] == events[0][1]["delta"] + events[3][1]["delta"]
+    assert events[4][1]["run_id"]
+    assert events[5] == (
         "done",
-        {"thread_id": "thread-material-sse", "sequence": 5},
+        {"thread_id": "thread-material-sse", "sequence": 6},
     )
 
 
-def test_material_search_failure_is_a_structured_sse_error(
-    agent_client, parse_sse
-) -> None:
+def test_material_search_failure_is_a_structured_sse_error(agent_client, parse_sse) -> None:
     model = ScriptedSupervisorModel(
         routes=["material"],
         storyboards=[

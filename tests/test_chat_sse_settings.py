@@ -5,9 +5,7 @@ from web.backend.services.agent import ToolCall, build_supervisor_agent_service
 from .chat_fakes import ScriptedSupervisorModel, StubToolSet
 
 
-def test_chat_sse_streams_masked_provider_status_without_secret(
-    agent_client, parse_sse
-) -> None:
+def test_chat_sse_streams_masked_provider_status_without_secret(agent_client, parse_sse) -> None:
     secret = "plaintext-secret"
     model = ScriptedSupervisorModel(
         routes=["settings"],
@@ -50,11 +48,14 @@ def test_chat_sse_streams_masked_provider_status_without_secret(
         "tool_call_start",
         "tool_call_result",
         "text_delta",
+        "final_answer",
         "done",
     ]
+    assert events[3][1]["text"] == events[2][1]["delta"]
+    assert events[3][1]["run_id"]
     assert events[0][1]["arguments"] == {"api_key": "***"}
     assert events[1][1]["result"]["data"]["visual"]["presets"][0]["api_key"] == "***"
     assert events[1][1]["result"]["data"]["chat"]["api_key"] == "***"
-    assert "api_key\":\"***" in raw_response
+    assert 'api_key":"***' in raw_response
     assert secret not in raw_response
     assert secret not in model.stream_prompts[0]
