@@ -11,13 +11,14 @@ from src.video_agent.core.config import settings
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.services.task_manager import TaskManager
 from web.backend.services.agent import TaskToolSet
-from web.backend.routes import tasks as task_routes
 from web.backend.services import task_manager as task_manager_module
 from web.backend.services.video_input import (
     StagedUpload,
     VideoInputError,
     VideoInputPolicy,
     copy_validated_upload,
+    create_upload_staging_area,
+    release_upload_staging_area,
     validate_local_video_paths,
     validate_uploaded_video_files,
 )
@@ -312,13 +313,8 @@ def test_unsafe_upload_filename_cannot_escape_staging_directory(
     client, _session_factory = route_client
     input_root = tmp_path / "inputs"
     input_root.mkdir()
-    staging = tmp_path / "staging"
-    staging.mkdir()
     escaped = tmp_path / "escape.mp4"
     monkeypatch.setattr(settings, "allowed_video_input_roots", [str(input_root)])
-    monkeypatch.setattr(
-        task_routes.tempfile, "mkdtemp", lambda prefix: str(staging)
-    )
 
     response = client.post(
         "/api/tasks/upload",
@@ -336,8 +332,32 @@ def test_declared_upload_staging_root_cannot_smuggle_an_outside_file(
 ) -> None:
     input_root = tmp_path / "inputs"
     input_root.mkdir()
-    staging_root = tmp_path / "staging"
-    staging_root.mkdir()
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"video")
+    monkeypatch.setattr(settings, "allowed_video_input_roots", [str(input_root)])
+    staging_area = create_upload_staging_area()
+
+    try:
+        with pytest.raises(VideoInputError) as raised:
+            TaskManager.create_task(
+                db_session,
+                name="forged-upload",
+                uploaded_files=[
+                    StagedUpload(outside, "outside.mp4", staging_area.token)
+                ],
+            )
+    finally:
+        release_upload_staging_area(staging_area)
+
+    assert raised.value.code == "outside_upload_staging"
+    assert db_session.execute(select(Task)).scalars().all() == []
+
+
+def test_forged_upload_staging_token_is_rejected(
+    db_session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    input_root = tmp_path / "inputs"
+    input_root.mkdir()
     outside = tmp_path / "outside.mp4"
     outside.write_bytes(b"video")
     monkeypatch.setattr(settings, "allowed_video_input_roots", [str(input_root)])
@@ -345,11 +365,11 @@ def test_declared_upload_staging_root_cannot_smuggle_an_outside_file(
     with pytest.raises(VideoInputError) as raised:
         TaskManager.create_task(
             db_session,
-            name="forged-upload",
-            uploaded_files=[StagedUpload(outside, "outside.mp4", staging_root)],
+            name="forged-token",
+            uploaded_files=[StagedUpload(outside, "outside.mp4", "forged")],
         )
 
-    assert raised.value.code == "outside_upload_staging"
+    assert raised.value.code == "invalid_upload_staging"
     assert db_session.execute(select(Task)).scalars().all() == []
 
 
@@ -358,17 +378,19 @@ def test_upload_changed_after_validation_is_not_copied(
 ) -> None:
     input_root = tmp_path / "inputs"
     input_root.mkdir()
-    staging_root = tmp_path / "staging"
-    staging_root.mkdir()
-    source = staging_root / "staged"
-    source.write_bytes(b"first")
-    policy = _policy(input_root)
-    upload = StagedUpload(source, "clip.mp4", staging_root)
-    validated = validate_uploaded_video_files([upload], policy)[0]
-    source.write_bytes(b"other")
+    staging_area = create_upload_staging_area()
+    source = staging_area.root / "staged"
+    try:
+        source.write_bytes(b"first")
+        policy = _policy(input_root)
+        upload = StagedUpload(source, "clip.mp4", staging_area.token)
+        validated = validate_uploaded_video_files([upload], policy)[0]
+        source.write_bytes(b"other")
 
-    with pytest.raises(VideoInputError) as raised:
-        copy_validated_upload(validated, tmp_path / "copied.mp4", policy)
+        with pytest.raises(VideoInputError) as raised:
+            copy_validated_upload(validated, tmp_path / "copied.mp4", policy)
+    finally:
+        release_upload_staging_area(staging_area)
 
     assert raised.value.code == "file_changed"
     assert not (tmp_path / "copied.mp4").exists()

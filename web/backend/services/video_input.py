@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import os
+import secrets
+import shutil
 import stat
+import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 FileIdentity = tuple[int, int, int, int, int]
+
+_STAGING_LOCK = threading.Lock()
+_AUTHORIZED_STAGING_ROOTS: dict[str, Path] = {}
 
 
 class VideoInputError(ValueError):
@@ -38,12 +45,20 @@ class VideoInputPolicy:
 
 
 @dataclass(frozen=True)
+class UploadStagingArea:
+    """Server-created temporary directory authorized by an opaque token."""
+
+    root: Path
+    token: str
+
+
+@dataclass(frozen=True)
 class StagedUpload:
     """Upload metadata plus the route-owned directory that grants its provenance."""
 
     source_path: Path
     filename: str
-    staging_root: Path
+    staging_token: str
 
 
 @dataclass(frozen=True)
@@ -99,6 +114,38 @@ class VideoSizeBudget:
 
     def add_file(self, filename: str, size_bytes: int) -> None:
         self.add_chunk(filename, 0, size_bytes)
+
+
+def create_upload_staging_area() -> UploadStagingArea:
+    """Create and register a server-owned upload area as a short-lived capability."""
+
+    root = Path(tempfile.mkdtemp(prefix="upload_")).resolve(strict=True)
+    token = secrets.token_urlsafe(32)
+    with _STAGING_LOCK:
+        _AUTHORIZED_STAGING_ROOTS[token] = root
+    return UploadStagingArea(root, token)
+
+
+def release_upload_staging_area(area: UploadStagingArea) -> None:
+    """Revoke an upload capability and remove its temporary files."""
+
+    with _STAGING_LOCK:
+        registered = _AUTHORIZED_STAGING_ROOTS.get(area.token)
+        if registered == area.root:
+            _AUTHORIZED_STAGING_ROOTS.pop(area.token, None)
+    shutil.rmtree(area.root, ignore_errors=True)
+
+
+def _authorized_staging_root(token: str) -> Path:
+    with _STAGING_LOCK:
+        root = _AUTHORIZED_STAGING_ROOTS.get(token)
+    if root is None:
+        raise _reject(
+            "invalid_upload_staging",
+            "Uploaded video staging authorization is invalid or expired.",
+            "上传视频的临时目录授权无效或已过期。",
+        )
+    return root
 
 
 def configured_video_input_policy() -> VideoInputPolicy:
@@ -344,7 +391,7 @@ def validate_uploaded_video_files(
         seen_names.add(name_key)
 
         try:
-            staging_root = upload.staging_root.resolve(strict=True)
+            staging_root = _authorized_staging_root(upload.staging_token)
             if not staging_root.is_dir():
                 raise OSError("upload staging root is not a directory")
             source = upload.source_path.resolve(strict=True)

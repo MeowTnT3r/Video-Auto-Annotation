@@ -1,5 +1,3 @@
-import tempfile
-import shutil
 from pathlib import Path
 from typing import List, Optional
 
@@ -21,6 +19,8 @@ from ..services.video_input import (
     VideoInputError,
     VideoSizeBudget,
     configured_video_input_policy,
+    create_upload_staging_area,
+    release_upload_staging_area,
 )
 
 router = APIRouter(prefix="/api/tasks", tags=["Tasks"])
@@ -118,7 +118,7 @@ async def create_task_with_upload(
         parsed_paths = [p.strip() for p in video_paths.split(",") if p.strip()]
 
     uploaded_files: list[StagedUpload] = []
-    temp_dir = tempfile.mkdtemp(prefix="upload_")
+    staging_area = create_upload_staging_area()
 
     try:
         policy = configured_video_input_policy()
@@ -126,7 +126,7 @@ async def create_task_with_upload(
         for index, f in enumerate(files):
             if not f.filename:
                 continue
-            temp_path = Path(temp_dir) / f"upload-{index}.staged"
+            temp_path = staging_area.root / f"upload-{index}.staged"
             file_size = 0
             with temp_path.open("wb") as out:
                 while chunk := await f.read(1024 * 1024):
@@ -135,7 +135,7 @@ async def create_task_with_upload(
                     )
                     out.write(chunk)
             uploaded_files.append(
-                StagedUpload(temp_path, f.filename, Path(temp_dir))
+                StagedUpload(temp_path, f.filename, staging_area.token)
             )
 
         task = TaskManager.create_task(
@@ -151,7 +151,7 @@ async def create_task_with_upload(
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        release_upload_staging_area(staging_area)
 
 
 @router.post("/{task_id}/start", response_model=MessageResponse)

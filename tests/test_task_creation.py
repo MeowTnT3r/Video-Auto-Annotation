@@ -17,7 +17,11 @@ from src.video_agent.core.config import settings
 from web.backend.services import task_manager as task_manager_module
 from web.backend.services.task_manager import TaskManager
 from web.backend.services.video_input import VideoInputError
-from web.backend.services.video_input import StagedUpload
+from web.backend.services.video_input import (
+    StagedUpload,
+    create_upload_staging_area,
+    release_upload_staging_area,
+)
 from web.backend.models import Task
 
 
@@ -29,7 +33,8 @@ class TestCreateTaskTotalVideos:
         upload_root = tmp_path / "uploads"
         monkeypatch.setattr(task_manager_module, "UPLOAD_DIR", str(upload_root))
 
-        source = tmp_path / "sample.mp4"
+        staging_area = create_upload_staging_area()
+        source = staging_area.root / "staged"
         source.write_bytes(b"fake video content")
 
         db = factory()
@@ -37,11 +42,14 @@ class TestCreateTaskTotalVideos:
             task = TaskManager.create_task(
                 db,
                 name="smoke-task",
-                uploaded_files=[StagedUpload(source, "sample.mp4", tmp_path)],
+                uploaded_files=[
+                    StagedUpload(source, "sample.mp4", staging_area.token)
+                ],
             )
             assert task.total_videos == 1
         finally:
             db.close()
+            release_upload_staging_area(staging_area)
 
     def test_video_paths_counted_in_total_videos(
         self, file_db, monkeypatch, tmp_path
