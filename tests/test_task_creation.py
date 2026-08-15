@@ -13,8 +13,11 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import web.backend.database as db_module
+from src.video_agent.core.config import settings
 from web.backend.services import task_manager as task_manager_module
 from web.backend.services.task_manager import TaskManager
+from web.backend.services.video_input import VideoInputError
+from web.backend.models import Task
 
 
 class TestCreateTaskTotalVideos:
@@ -39,12 +42,15 @@ class TestCreateTaskTotalVideos:
         finally:
             db.close()
 
-    def test_video_paths_counted_in_total_videos(self, file_db, tmp_path):
+    def test_video_paths_counted_in_total_videos(
+        self, file_db, monkeypatch, tmp_path
+    ):
         engine, factory = file_db
         db_module.init_db()
 
         video = tmp_path / "local.mp4"
         video.write_bytes(b"fake video content")
+        monkeypatch.setattr(settings, "allowed_video_input_roots", [str(tmp_path)])
 
         db = factory()
         try:
@@ -57,20 +63,25 @@ class TestCreateTaskTotalVideos:
         finally:
             db.close()
 
-    def test_unsupported_extension_not_counted(self, file_db, tmp_path):
+    def test_unsupported_extension_rejects_task(
+        self, file_db, monkeypatch, tmp_path
+    ):
         engine, factory = file_db
         db_module.init_db()
 
         text_file = tmp_path / "notes.txt"
         text_file.write_text("not a video")
+        monkeypatch.setattr(settings, "allowed_video_input_roots", [str(tmp_path)])
 
         db = factory()
         try:
-            task = TaskManager.create_task(
-                db,
-                name="skip-task",
-                video_paths=[str(text_file)],
-            )
-            assert task.total_videos == 0
+            with pytest.raises(VideoInputError) as raised:
+                TaskManager.create_task(
+                    db,
+                    name="reject-task",
+                    video_paths=[str(text_file)],
+                )
+            assert raised.value.code == "unsupported_extension"
+            assert db.query(Task).count() == 0
         finally:
             db.close()

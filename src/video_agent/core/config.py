@@ -1,6 +1,6 @@
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict, NoDecode
 from pydantic import field_validator
-from typing import List, Optional, Union
+from typing import Annotated, List, Optional, Union
 from pathlib import Path
 import os
 from dotenv import load_dotenv
@@ -19,7 +19,9 @@ class Settings(BaseSettings):
     min_video_duration_seconds: float = 3.0
     max_video_duration_seconds: Optional[Union[float, str]] = None # Optional: for very long videos
     keyframe_extract_count: int = 10 # Number of keyframes to extract per video
-    supported_video_extensions: Union[str, List[str]] = [".mp4", ".mov", ".avi", ".mkv", ".flv", ".wmv"]
+    supported_video_extensions: Annotated[Union[str, List[str]], NoDecode] = [
+        ".mp4", ".mov", ".avi", ".mkv", ".flv", ".wmv"
+    ]
 
     # Annotation Configuration
     predefined_tags: List[str] = [
@@ -45,6 +47,9 @@ class Settings(BaseSettings):
 
     # File Paths
     input_video_directory: str = "data/input"
+    allowed_video_input_roots: Annotated[List[str], NoDecode] = ["data/input"]
+    max_video_file_size_bytes: int = 4 * 1024 * 1024 * 1024
+    max_task_video_size_bytes: int = 16 * 1024 * 1024 * 1024
     output_json_directory: str = "data/output"
 
     # Logging Configuration
@@ -63,6 +68,20 @@ class Settings(BaseSettings):
     def parse_supported_video_extensions(cls, v):
         if isinstance(v, str):
             return [ext.strip() for ext in v.split(',')]
+        return v
+
+    @field_validator('allowed_video_input_roots', mode='before')
+    @classmethod
+    def parse_allowed_video_input_roots(cls, v):
+        if isinstance(v, str):
+            return [root.strip() for root in v.split(',') if root.strip()]
+        return v
+
+    @field_validator('max_video_file_size_bytes', 'max_task_video_size_bytes')
+    @classmethod
+    def validate_positive_video_size_limit(cls, v):
+        if v <= 0:
+            raise ValueError("video size limits must be positive")
         return v
 
     @staticmethod

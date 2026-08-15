@@ -40,7 +40,7 @@ def test_create_task_matches_rest_behavior(db_session) -> None:
     assert task.max_workers == 3
 
 
-def test_create_task_ignores_missing_video_paths(db_session) -> None:
+def test_create_task_rejects_missing_video_paths(db_session) -> None:
     toolset = TaskToolSet(db_session)
 
     result = toolset.execute(
@@ -48,8 +48,9 @@ def test_create_task_ignores_missing_video_paths(db_session) -> None:
         {"name": "空任务", "video_paths": ["C:\\不存在\\a.mp4"]},
     )
 
-    assert result["ok"] is True
-    assert result["data"]["total_videos"] == 0
+    assert result["ok"] is False
+    assert "视频文件不存在" in result["error"]
+    assert db_session.query(Task).count() == 0
 
 
 def test_create_task_without_name_is_chinese(db_session) -> None:

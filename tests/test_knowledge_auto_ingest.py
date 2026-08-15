@@ -459,13 +459,14 @@ def _wait_task_thread_done(client, task_id, timeout=30.0):
 
 
 @pytest.fixture
-def auto_ingest_client(file_db, monkeypatch):
+def auto_ingest_client(file_db, monkeypatch, tmp_path):
     """TestClient + 假知识库服务 + 任务管线替身（AI 分析/Provider 不触网）。"""
     from fastapi.testclient import TestClient
 
     from web.backend.app import app
     from web.backend.database import get_db
     from web.backend.routes.knowledge import get_knowledge_service
+    from src.video_agent.core.config import settings
 
     service = KnowledgeService(FakeEmbedder(), FakeVectorStore(), FakeFTSStore())
 
@@ -480,6 +481,7 @@ def auto_ingest_client(file_db, monkeypatch):
     app.dependency_overrides[get_knowledge_service] = lambda: service
     # 任务线程经导入时绑定的 SessionLocal 取会话，需同步切到临时库
     monkeypatch.setattr(tm_module, "SessionLocal", file_db)
+    monkeypatch.setattr(settings, "allowed_video_input_roots", [str(tmp_path)])
     # 任务完成触发入库走真实调用点：build_knowledge_service 替换为假服务
     monkeypatch.setattr(tm_module, "create_fallback_runner",
                         lambda db, on_fallback=None: object())

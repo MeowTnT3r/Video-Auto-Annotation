@@ -175,6 +175,20 @@ Web 界面使用流程：
 5. 点击 **下载标注** 导出 JSON 文件
 6. 在 **标签管理** 页面管理标签分类
 
+通过 Web 或对话 Agent 填写“本地路径”时，文件必须真实存在于允许的视频输入
+根目录中。默认根目录是项目内的 `data/input`；先把视频放入该目录，再提交
+路径即可。需要使用其他磁盘目录时，在启动前显式配置一个或多个根目录：
+
+```bash
+# Windows PowerShell；多个目录用英文逗号分隔
+$env:ALLOWED_VIDEO_INPUT_ROOTS='D:\Videos,E:\CameraArchive'
+python run_web.py
+```
+
+系统会解析真实绝对路径后再比较，拒绝目录穿越、链接逃逸、非普通文件、重复
+路径和不支持的扩展名。上传文件使用独立的临时文件边界，不需要把临时目录
+加入允许根目录。单文件和单任务总大小也可通过下表中的字节数配置收紧。
+
 ### 方式二：命令行
 
 要处理目录中的所有视频：
@@ -234,6 +248,9 @@ python src/video_agent/main.py /path/to/your/videos --output /custom/output/resu
 | `MIMO_MODEL` | `xiaomi/mimo-v2.5` | 模型名称 |
 | `MIN_VIDEO_DURATION_SECONDS` | `3.0` | 最小视频时长（秒） |
 | `KEYFRAME_EXTRACT_COUNT` | `10` | 每个视频提取的关键帧数 |
+| `ALLOWED_VIDEO_INPUT_ROOTS` | `data/input` | Web/Agent 可读取的本地视频根目录，多个值用英文逗号分隔 |
+| `MAX_VIDEO_FILE_SIZE_BYTES` | `4294967296` | 单个视频文件大小上限（字节，默认 4 GiB） |
+| `MAX_TASK_VIDEO_SIZE_BYTES` | `17179869184` | 单个任务全部视频的总大小上限（字节，默认 16 GiB） |
 | `LOG_LEVEL` | `INFO` | 日志详细程度 |
 
 ### Web 应用环境变量

@@ -14,6 +14,7 @@ from typing import Any, Sequence
 from sqlalchemy.orm import Session
 
 from ..task_manager import TaskManager
+from ..video_input import VideoInputError
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +239,8 @@ class TaskToolSet:
             return {"ok": False, "error": f"未知工具：{name}"}
         try:
             return handler(self._db, arguments)
+        except VideoInputError as error:
+            return {"ok": False, "error": error.chinese_message}
         except TaskToolError as error:
             return {"ok": False, "error": str(error)}
         except Exception:

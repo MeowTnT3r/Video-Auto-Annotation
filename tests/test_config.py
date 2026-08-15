@@ -50,6 +50,39 @@ class TestConfig:
         assert isinstance(settings.supported_video_extensions, list)
         assert '.mp4' in settings.supported_video_extensions
         assert '.mov' in settings.supported_video_extensions
+
+    def test_safe_video_input_limits_are_configurable(self, tmp_path):
+        from src.video_agent.core.config import Settings
+
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        configured = Settings(
+            input_video_directory=str(first),
+            output_json_directory=str(tmp_path / "output"),
+            allowed_video_input_roots=f"{first},{second}",
+            max_video_file_size_bytes=123,
+            max_task_video_size_bytes=456,
+        )
+
+        assert configured.allowed_video_input_roots == [str(first), str(second)]
+        assert configured.max_video_file_size_bytes == 123
+        assert configured.max_task_video_size_bytes == 456
+
+    def test_allowed_video_input_roots_accept_comma_separated_environment(
+        self, monkeypatch, tmp_path
+    ):
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        monkeypatch.setenv(
+            "ALLOWED_VIDEO_INPUT_ROOTS", f"{first},{second}"
+        )
+
+        configured = Settings(
+            input_video_directory=str(first),
+            output_json_directory=str(tmp_path / "output"),
+        )
+
+        assert configured.allowed_video_input_roots == [str(first), str(second)]
     
     def test_directories_creation(self):
         """Test that directories are created."""

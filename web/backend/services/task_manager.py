@@ -23,6 +23,7 @@ from src.video_agent.providers import ProviderError
 from src.video_agent.utils.ai_client import AIClientError
 from .provider_registry import create_fallback_runner, ProviderConfigError
 from .knowledge.service import build_knowledge_service
+from .video_input import validate_task_video_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,9 @@ class TaskManager:
         uploaded_files: Optional[List[Dict[str, str]]] = None,
         max_workers: int = 5,
     ) -> Task:
+        validated_paths, validated_uploads = validate_task_video_inputs(
+            video_paths or [], uploaded_files or []
+        )
         task = Task(
             name=name,
             status="pending",
@@ -56,54 +60,44 @@ class TaskManager:
             failed_videos=0,
             max_workers=max_workers,
         )
-        db.add(task)
-        db.commit()
-        db.refresh(task)
+        created_upload_dir: Optional[str] = None
+        try:
+            db.add(task)
+            db.flush()
 
-        all_video_paths: List[str] = []
+            all_video_paths = list(validated_paths)
+            if validated_uploads:
+                _ensure_upload_dir()
+                created_upload_dir = os.path.join(UPLOAD_DIR, str(task.id))
+                os.makedirs(created_upload_dir, exist_ok=False)
+                for upload in validated_uploads:
+                    dest_path = os.path.join(created_upload_dir, upload.filename)
+                    shutil.copy2(upload.source_path, dest_path)
+                    if os.path.getsize(dest_path) != upload.size_bytes:
+                        raise ValueError(
+                            f"Uploaded video changed while being copied: {upload.filename}"
+                        )
+                    all_video_paths.append(dest_path)
 
-        if video_paths:
-            for vp in video_paths:
-                if os.path.isfile(vp):
-                    all_video_paths.append(vp)
+            for video_path in all_video_paths:
+                db.add(
+                    VideoAnnotationRecord(
+                        task_id=task.id,
+                        file_path=video_path,
+                        file_name=os.path.basename(video_path),
+                        status="pending",
+                    )
+                )
 
-        if uploaded_files:
-            _ensure_upload_dir()
-            for uf in uploaded_files:
-                src = uf.get("temp_path", "")
-                original_name = uf.get("filename", "unknown")
-                if not src or not os.path.isfile(src):
-                    continue
-                dest_dir = os.path.join(UPLOAD_DIR, str(task.id))
-                os.makedirs(dest_dir, exist_ok=True)
-                dest_path = os.path.join(dest_dir, original_name)
-                shutil.copy2(src, dest_path)
-                all_video_paths.append(dest_path)
-
-        supported_ext = [".mp4", ".mov", ".avi", ".mkv", ".flv", ".wmv"]
-        for vp in all_video_paths:
-            ext = os.path.splitext(vp)[1].lower()
-            if ext not in supported_ext:
-                logger.warning(f"Skipping unsupported file: {vp}")
-                continue
-            file_name = os.path.basename(vp)
-            record = VideoAnnotationRecord(
-                task_id=task.id,
-                file_path=vp,
-                file_name=file_name,
-                status="pending",
-            )
-            db.add(record)
-
-        # autoflush=False 下挂起记录对 SELECT 不可见，先 flush 再计数，
-        # 否则 total_videos 恒为 0，任务进度显示失真（工单 07 冒烟发现）
-        db.flush()
-        task.total_videos = len(db.execute(
-            select(VideoAnnotationRecord).where(VideoAnnotationRecord.task_id == task.id)
-        ).scalars().all())
-        db.commit()
-        db.refresh(task)
-        return task
+            task.total_videos = len(all_video_paths)
+            db.commit()
+            db.refresh(task)
+            return task
+        except Exception:
+            db.rollback()
+            if created_upload_dir:
+                shutil.rmtree(created_upload_dir, ignore_errors=True)
+            raise
 
     @staticmethod
     def get_task(db: Session, task_id: int) -> Optional[Task]:
