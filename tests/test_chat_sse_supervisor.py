@@ -1,11 +1,14 @@
 """Supervisor-backed SSE contract tests at the FastAPI TestClient seam."""
 
+import asyncio
 from threading import Event, Thread
 from unittest.mock import ANY
 
 from sqlalchemy.orm import Session, sessionmaker
 
 from web.backend.models import Task
+from web.backend.routes import chat as chat_route
+from web.backend.schemas import ChatRequest
 from web.backend.services.agent import (
     TaskToolSet,
     ToolCall,
@@ -292,3 +295,61 @@ def test_cancel_waits_for_started_atomic_tool_and_reports_its_write_before_done(
     ]
     assert events[1][1]["completed_during_cancellation"] is True
     assert events[2][1]["reason"] == "cancelled"
+
+
+def test_client_disconnect_during_real_task_tool_commit_closes_owned_session(
+    db_session, tmp_path
+) -> None:
+    AtomicCommitSession.started = Event()
+    AtomicCommitSession.release = Event()
+    AtomicCommitSession.closed = Event()
+    factory = sessionmaker(bind=db_session.get_bind(), class_=AtomicCommitSession)
+    model = ScriptedSupervisorModel(
+        routes=["task"],
+        tool_calls=[[ToolCall("create_task", {"name": "断开任务"})]],
+    )
+    service = build_supervisor_agent_service(model, TaskToolSet(session_factory=factory))
+    runs = chat_route.AgentRunRegistry()
+    replays = chat_route.ChatRunReplayStore(tmp_path / "tool-disconnect.db")
+    response = chat_route.chat(
+        ChatRequest(message="创建后断开", thread_id="thread-tool-disconnect"),
+        service=service,
+        runs=runs,
+        replays=replays,
+    )
+
+    async def disconnect_after_tool_enters_commit() -> None:
+        async def receive():
+            entered_commit = await asyncio.to_thread(AtomicCommitSession.started.wait, 5)
+            assert entered_commit
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            return None
+
+        async def release_commit() -> None:
+            entered_commit = await asyncio.to_thread(AtomicCommitSession.started.wait, 5)
+            assert entered_commit
+            await asyncio.sleep(0.05)
+            AtomicCommitSession.release.set()
+
+        release_task = asyncio.create_task(release_commit())
+        try:
+            await response(
+                {"type": "http", "asgi": {"spec_version": "2.3"}},
+                receive,
+                send,
+            )
+        finally:
+            await release_task
+
+    try:
+        asyncio.run(disconnect_after_tool_enters_commit())
+        assert AtomicCommitSession.closed.is_set()
+    finally:
+        AtomicCommitSession.release.set()
+        replays.close()
+        runs.close()
+
+    assert runs.cancel("thread-tool-disconnect") is False
+    assert db_session.query(Task).filter(Task.name == "断开任务").count() == 1

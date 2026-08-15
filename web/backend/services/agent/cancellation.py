@@ -178,11 +178,10 @@ class AgentRunRegistry:
         finally:
             with self._lock:
                 runs = self._runs.get(thread_id)
-                if runs is None:
-                    return
-                runs.discard(cancellation)
-                if not runs:
-                    self._runs.pop(thread_id, None)
+                if runs is not None:
+                    runs.discard(cancellation)
+                    if not runs:
+                        self._runs.pop(thread_id, None)
 
     def cancel(self, thread_id: str) -> bool:
         """Signal every active run for ``thread_id`` and report whether one existed."""

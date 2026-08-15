@@ -1,18 +1,15 @@
 """Public SSE conversation contract tests."""
 
-import asyncio
 from threading import Event, Lock, Thread, enumerate as enumerate_threads
 from time import monotonic, sleep
 from unittest.mock import ANY
 
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session, sessionmaker
 
 from web.backend.app import app
 from web.backend.services.agent import build_agent_service
 from web.backend.services.agent import create_agent_checkpointer
 from web.backend.routes.chat import get_agent_service
-from web.backend.schemas import ChatRequest
 import web.backend.routes.chat as chat_route
 
 from .chat_fakes import ScriptedStreamingChatModel
@@ -64,25 +61,6 @@ class BlockingStreamingChatModel:
             self.calls += 1
         assert self.release.wait(timeout=10), "test did not release blocked Providers"
         yield "取消后不应发送"
-
-
-class DisconnectTrackingSession(Session):
-    closed = Event()
-
-    def close(self) -> None:
-        self.closed.set()
-        super().close()
-
-
-class SessionHoldingAgentService:
-    def __init__(self, factory) -> None:
-        self._factory = factory
-        self.opened = Event()
-
-    def stream_reply(self, message: str, thread_id: str, cancellation=None):
-        with self._factory():
-            self.opened.set()
-            yield "已开始"
 
 
 class ToolOnlyAgentService:
@@ -506,45 +484,3 @@ def test_repeated_start_and_cancel_keeps_provider_workers_and_runs_bounded(
     assert len(responses) == 20
     assert all(parse_sse(response)[-1][0] == "done" for response in responses)
     assert all(parse_sse(response)[-1][1].get("reason") == "cancelled" for response in responses)
-
-
-def test_client_disconnect_closes_active_session_and_unregisters_run(db_session, tmp_path) -> None:
-    DisconnectTrackingSession.closed = Event()
-    factory = sessionmaker(bind=db_session.get_bind(), class_=DisconnectTrackingSession)
-    service = SessionHoldingAgentService(factory)
-    runs = chat_route.AgentRunRegistry()
-    replays = chat_route.ChatRunReplayStore(tmp_path / "disconnect-replay.db")
-    response = chat_route.chat(
-        ChatRequest(message="断开测试", thread_id="thread-disconnect"),
-        service=service,
-        runs=runs,
-        replays=replays,
-    )
-
-    async def disconnect_after_first_body() -> None:
-        disconnected = asyncio.Event()
-
-        async def receive():
-            await disconnected.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(message):
-            if message["type"] == "http.response.body" and message.get("body"):
-                disconnected.set()
-                await asyncio.sleep(60)
-
-        await response(
-            {"type": "http", "asgi": {"spec_version": "2.3"}},
-            receive,
-            send,
-        )
-
-    try:
-        asyncio.run(disconnect_after_first_body())
-    finally:
-        replays.close()
-        runs.close()
-
-    assert service.opened.is_set()
-    assert DisconnectTrackingSession.closed.wait(timeout=1)
-    assert runs.cancel("thread-disconnect") is False
