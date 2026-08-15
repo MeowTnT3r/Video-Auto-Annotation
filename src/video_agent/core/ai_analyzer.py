@@ -12,13 +12,21 @@ from ..providers.base import BaseProvider, ProviderCapabilities
 from ..providers.openai_compat import OPENAI_COMPATIBLE_CAPABILITIES
 from ..utils.ai_client import AIClient, AIClientError
 from .transport import TransportResult, select_transport_strategy
+from ..input_limits import (
+    DomainInputValidationError,
+    validate_annotation_content,
+    validate_segments as validate_domain_segments,
+)
 
 # Configure logging
 logger = logging.getLogger(__name__)
 
+
 class AIAnalysisError(Exception):
     """Custom exception for AI analysis errors."""
+
     pass
+
 
 class AIResponseParser:
     """Parses AI model responses into annotation payloads."""
@@ -28,32 +36,14 @@ class AIResponseParser:
         """
         校验并规范化模型输出的分段（Segment）列表。
 
-        合法分段：{"start_seconds": 非负数, "end_seconds": 大于起始秒数,
-        "description": 非空字符串}；非法条目逐条丢弃，不阻断整体解析。
+        集合中任一分段非法时整组判为解析失败，由上层进行有限重试并在
+        耗尽后明确降级为空分段，避免不可观察的逐项截断。
         """
-        if not isinstance(raw_segments, list):
+        try:
+            return validate_domain_segments(raw_segments)
+        except DomainInputValidationError as error:
+            logger.warning("模型分段集合无效，将重试或整组降级为空分段: %s", error)
             return []
-        valid_segments: List[Dict[str, Any]] = []
-        for seg in raw_segments:
-            if not isinstance(seg, dict):
-                continue
-            start = seg.get("start_seconds")
-            end = seg.get("end_seconds")
-            description = seg.get("description")
-            if isinstance(start, bool) or not isinstance(start, (int, float)):
-                continue
-            if isinstance(end, bool) or not isinstance(end, (int, float)):
-                continue
-            if not isinstance(description, str) or not description.strip():
-                continue
-            if start < 0 or end <= start:
-                continue
-            valid_segments.append({
-                "start_seconds": float(start),
-                "end_seconds": float(end),
-                "description": description.strip(),
-            })
-        return valid_segments
 
     @staticmethod
     def parse(response: Dict[str, Any]) -> Dict[str, Any]:
@@ -84,7 +74,9 @@ class AIResponseParser:
 
         if "error" in response:
             error = response["error"]
-            error_msg = error.get("message", "Unknown error") if isinstance(error, dict) else str(error)
+            error_msg = (
+                error.get("message", "Unknown error") if isinstance(error, dict) else str(error)
+            )
             logger.error(f"AI error response: {error_msg}")
             return {
                 "description": f"AI Error: {error_msg}",
@@ -155,9 +147,7 @@ class AIResponseParser:
             if not isinstance(parsed, dict):
                 # 合法 JSON 但非对象（如裸分段数组）：视为未按分段格式输出，
                 # 回退纯文本路径交由上层重试/降级，不抛异常阻断任务
-                raise json.JSONDecodeError(
-                    "response JSON is not an object", combined_text, 0
-                )
+                raise json.JSONDecodeError("response JSON is not an object", combined_text, 0)
             raw_description = parsed.get("description")
             if isinstance(raw_description, str):
                 description = raw_description
@@ -192,6 +182,7 @@ class AIResponseParser:
                 "segments_parsed": False,
             }
 
+
 def encode_image(image_path: str) -> str:
     """
     Encodes an image file to a base64 string.
@@ -202,6 +193,7 @@ def encode_image(image_path: str) -> str:
     except Exception as e:
         logger.error(f"Error encoding image {image_path}: {e}")
         raise AIAnalysisError(f"Could not encode image: {image_path}") from e
+
 
 def build_keyframe_info(video_data: Dict[str, Any]) -> str:
     """
@@ -218,31 +210,30 @@ def build_keyframe_info(video_data: Dict[str, Any]) -> str:
         lines.append(f"{i}. frame_index={frame_index}, timestamp_seconds={timestamp}")
     return "\n".join(lines)
 
+
 def analyze_with_ai(
-    video_data: Dict[str, Any],
-    client: Any,
-    predefined_tags: Optional[List[str]] = None
+    video_data: Dict[str, Any], client: Any, predefined_tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
     Analyze video using AI vision model (MiMo-V2.5).
-    
+
     Args:
         video_data: Video processing data（含关键帧元数据：帧序号/fps/时间戳）
         client: 分析客户端（AIClient 或 BaseProvider）
         predefined_tags: Optional list of tag values to use in the prompt.
                         If None, falls back to TagEnum.get_all_values().
-        
+
     Returns:
         Dictionary with analysis results（含 segments 与 segments_parsed 标志）
     """
     tag_values = predefined_tags if predefined_tags is not None else TagEnum.get_all_values()
-    
+
     prompt = PROMPT_TEMPLATE.format(
         duration_seconds=video_data.get("duration_seconds", "N/A"),
         is_abnormal=str(video_data.get("is_abnormal", False)),
         max_description_words=settings.max_description_words,
         predefined_tags=", ".join(tag_values),
-        keyframe_info=build_keyframe_info(video_data)
+        keyframe_info=build_keyframe_info(video_data),
     )
 
     image_paths = video_data.get("keyframe_paths", [])
@@ -273,21 +264,22 @@ def analyze_with_ai(
 
         raw_result = client.analyze_video_sync(prompt, image_paths)
         parsed_result = AIResponseParser.parse(raw_result)
-        
+
         return {
             "description": parsed_result["description"],
             "tags": parsed_result["tags"],
             "confidence_scores": parsed_result.get("confidence_scores"),
             "segments": parsed_result.get("segments", []),
-            "segments_parsed": parsed_result.get("segments_parsed", False)
+            "segments_parsed": parsed_result.get("segments_parsed", False),
         }
-        
+
     except AIClientError as e:
         logger.error(f"AI error: {e}")
         raise AIAnalysisError(f"AI error: {e}") from e
     except Exception as e:
         logger.error(f"AI analysis failed: {e}")
         raise AIAnalysisError(f"AI analysis failed: {e}") from e
+
 
 def prepare_transport_payload(
     video_data: Dict[str, Any],
@@ -327,10 +319,11 @@ def prepare_transport_payload(
     )
     return transport_view, prepared
 
+
 def analyze_video_with_ai(
     video_data: Dict[str, Any],
     client: Optional[Any] = None,
-    predefined_tags: Optional[List[str]] = None
+    predefined_tags: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Analyzes video data using AI vision model (MiMo-V2.5).
@@ -377,7 +370,20 @@ def analyze_video_with_ai(
     transport_view, prepared = prepare_transport_payload(video_data, client)
     try:
         for attempt in range(1, max_attempts + 1):
-            api_response_payload = analyze_with_ai(transport_view, client, predefined_tags=tag_values)
+            api_response_payload = analyze_with_ai(
+                transport_view, client, predefined_tags=tag_values
+            )
+            if api_response_payload.get("segments_parsed"):
+                try:
+                    validate_annotation_content(
+                        api_response_payload.get("description"),
+                        api_response_payload.get("tags", []),
+                        api_response_payload.get("segments", []),
+                        duration_seconds=video_data.get("duration_seconds"),
+                    )
+                except DomainInputValidationError as error:
+                    logger.warning("模型标注或分段集合无效，将重试或降级: %s", error)
+                    api_response_payload["segments_parsed"] = False
             if api_response_payload.get("segments_parsed"):
                 break
             if attempt < max_attempts:
@@ -409,12 +415,14 @@ def analyze_video_with_ai(
             validated_tags.append(tag)
         else:
             logger.warning(f"Tag '{tag}' not in predefined set. Skipping.")
-    
+
     ABNORMAL_VIDEO_TAG = "abnormal_video"
 
     if video_data.get("is_abnormal"):
         if ABNORMAL_VIDEO_TAG not in validated_tags:
-            logger.info(f"Ensuring 'abnormal_video' tag for abnormal video: {video_data['file_path']}")
+            logger.info(
+                f"Ensuring 'abnormal_video' tag for abnormal video: {video_data['file_path']}"
+            )
             validated_tags = [ABNORMAL_VIDEO_TAG]
         else:
             validated_tags = [ABNORMAL_VIDEO_TAG]
@@ -424,20 +432,33 @@ def analyze_video_with_ai(
         default_tag = tag_values[0] if tag_values else "normal_operation"
         validated_tags = [default_tag]
 
+    try:
+        description, validated_tags, segments = validate_annotation_content(
+            api_response_payload.get("description", ""),
+            validated_tags,
+            segments,
+            duration_seconds=video_data.get("duration_seconds"),
+        )
+    except DomainInputValidationError as error:
+        raise AIAnalysisError(f"模型标注输入无效: {error}") from error
+
     result = {
-        "description": api_response_payload.get("description", ""),
+        "description": description,
         "tags": validated_tags,
         "confidence_scores": api_response_payload.get("confidence_scores"),
         "segments": segments,
-        "raw_api_response": api_response_payload
+        "raw_api_response": api_response_payload,
     }
-    
+
     logger.info(f"Successfully analyzed: {video_data['file_path']}")
     return result
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     # Setup basic logging
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(name)s - %(message)s')
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s"
+    )
 
     # Test with MiMo
     logger.info(f"Testing with MiMo ({settings.mimo_model})")
@@ -452,7 +473,7 @@ if __name__ == '__main__':
             "file_path": "test_video.mp4",
             "is_abnormal": False,
             "duration_seconds": 10.0,
-            "keyframe_paths": []
+            "keyframe_paths": [],
         }
         result = analyze_video_with_ai(test_video_data, client)
         logger.info(f"AI Test Result: {result}")

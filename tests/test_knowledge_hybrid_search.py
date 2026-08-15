@@ -11,6 +11,7 @@ P1 工单 04 — 混合检索测试：三路召回 + RRF 融合 + 元数据过�
 - 接缝 3（FastAPI TestClient）：/api/search 响应契约（sources、分段起止秒数
   与描述）与各过滤参数；嵌入器不可用降级为仅关键词路 200；FTS 失败 503。
 """
+
 import logging
 import os
 import sys
@@ -24,6 +25,7 @@ from sqlalchemy.pool import StaticPool
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import web.backend.database as db_module
+from src.video_agent.input_limits import DomainInputValidationError
 from tests.test_knowledge_ingest_search import (
     FakeEmbedder,
     FakeFTSStore,
@@ -179,8 +181,9 @@ class TestHybridFusion:
         results = _search(memory_db, service, "车辆", limit=2)
         assert len(results) == 2
 
-    def test_blank_query_or_empty_store_returns_empty(self, memory_db, service):
-        assert _search(memory_db, service, "   ") == []
+    def test_blank_query_is_rejected_and_empty_store_returns_empty(self, memory_db, service):
+        with pytest.raises(DomainInputValidationError, match="检索文本"):
+            _search(memory_db, service, "   ")
         assert _search(memory_db, service, "车辆") == []
 
 
@@ -202,12 +205,20 @@ class TestMetadataFilterConvergence:
 
     def test_duration_range_filter(self, memory_db, service):
         a_id = _ingest(
-            memory_db, service, description="车辆经过", tags=[],
-            duration_seconds=10.0, file_name="short.mp4",
+            memory_db,
+            service,
+            description="车辆经过",
+            tags=[],
+            duration_seconds=10.0,
+            file_name="short.mp4",
         )
         _ingest(
-            memory_db, service, description="车辆检修", tags=[],
-            duration_seconds=120.0, file_name="long.mp4",
+            memory_db,
+            service,
+            description="车辆检修",
+            tags=[],
+            duration_seconds=120.0,
+            file_name="long.mp4",
         )
         results = _search(memory_db, service, "车辆", min_duration=5, max_duration=30)
         assert [r.annotation_id for r in results] == [a_id]
@@ -220,15 +231,17 @@ class TestMetadataFilterConvergence:
         normal_id = _ingest(memory_db, service, description="车辆经过", tags=[], file_name="ok.mp4")
         # 模拟异常记录残留索引（入库正常流程会跳过异常记录）
         abnormal_id = _seed_record(
-            memory_db, description="异常视频", tags=[], is_abnormal=True,
-            abnormality_reason="视频时长过短", file_name="bad.mp4",
+            memory_db,
+            description="异常视频",
+            tags=[],
+            is_abnormal=True,
+            abnormality_reason="视频时长过短",
+            file_name="bad.mp4",
         )
         service._vector_store.add(
             [VectorRecord(abnormal_id, GRANULARITY_VIDEO, None, [1.0, 0.0, 0.0])]
         )
-        service._fts_store.add(
-            [FtsRecord(abnormal_id, GRANULARITY_VIDEO, None, "车辆异常")]
-        )
+        service._fts_store.add([FtsRecord(abnormal_id, GRANULARITY_VIDEO, None, "车辆异常")])
         results = _search(memory_db, service, "车辆")
         assert [r.annotation_id for r in results] == [normal_id]
 
@@ -244,9 +257,7 @@ class TestMetadataFilterConvergence:
 
 
 class TestVectorRouteDegradation:
-    def test_embedder_failure_degrades_vector_route_with_warning(
-        self, memory_db, service, caplog
-    ):
+    def test_embedder_failure_degrades_vector_route_with_warning(self, memory_db, service, caplog):
         _ingest(memory_db, service, description="夜间有车辆经过", tags=[])
         service._embedder.fail = True
         with caplog.at_level(logging.WARNING):
@@ -299,12 +310,20 @@ class TestRealHybridIntegration:
 
     def test_filters_converge_real_recall(self, memory_db, real_service):
         a_id = _ingest(
-            memory_db, real_service, description="车辆经过画面",
-            tags=["vehicle_movement"], duration_seconds=10.0, file_name="a.mp4",
+            memory_db,
+            real_service,
+            description="车辆经过画面",
+            tags=["vehicle_movement"],
+            duration_seconds=10.0,
+            file_name="a.mp4",
         )
         b_id = _ingest(
-            memory_db, real_service, description="车辆检修画面",
-            tags=["person_activity"], duration_seconds=120.0, file_name="b.mp4",
+            memory_db,
+            real_service,
+            description="车辆检修画面",
+            tags=["person_activity"],
+            duration_seconds=120.0,
+            file_name="b.mp4",
         )
         by_tag = _search(memory_db, real_service, "车辆", tags=["vehicle_movement"])
         assert [r.annotation_id for r in by_tag] == [a_id]
@@ -337,9 +356,7 @@ class TestRealHybridIntegration:
 def file_db(monkeypatch, tmp_path):
     """把后端数据库切换到临时文件库，返回 session 工厂。"""
     db_path = tmp_path / "test_hybrid_search.db"
-    engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
-    )
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
     factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     monkeypatch.setattr(db_module, "engine", engine)
     monkeypatch.setattr(db_module, "SessionLocal", factory)
@@ -401,12 +418,18 @@ class TestSearchEndpointContract:
     def test_tag_and_duration_filters_via_query_params(self, file_db, web_client):
         client, _ = web_client
         a_id = _seed_record(
-            file_db, description="车辆经过", tags=["vehicle_movement"],
-            duration_seconds=10.0, file_name="a.mp4",
+            file_db,
+            description="车辆经过",
+            tags=["vehicle_movement"],
+            duration_seconds=10.0,
+            file_name="a.mp4",
         )
         b_id = _seed_record(
-            file_db, description="车辆检修", tags=["person_activity"],
-            duration_seconds=120.0, file_name="b.mp4",
+            file_db,
+            description="车辆检修",
+            tags=["person_activity"],
+            duration_seconds=120.0,
+            file_name="b.mp4",
         )
         assert client.post(f"/api/knowledge/ingest/{a_id}").status_code == 200
         assert client.post(f"/api/knowledge/ingest/{b_id}").status_code == 200
@@ -416,9 +439,7 @@ class TestSearchEndpointContract:
         ).json()
         assert [i["annotation_id"] for i in by_tag["results"]] == [a_id]
 
-        by_duration = client.get(
-            "/api/search", params={"q": "车辆", "min_duration": 60}
-        ).json()
+        by_duration = client.get("/api/search", params={"q": "车辆", "min_duration": 60}).json()
         assert [i["annotation_id"] for i in by_duration["results"]] == [b_id]
 
     def test_granularity_preference_param(self, file_db, web_client):

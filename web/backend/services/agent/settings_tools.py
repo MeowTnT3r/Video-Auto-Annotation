@@ -18,6 +18,11 @@ from sqlalchemy.orm import Session
 from ...input_limits import AgentInputValidationError
 from ...models import Setting, Tag
 from ...schemas import TagCreate, TagUpdate
+from src.video_agent.input_limits import (
+    MAX_TAG_DESCRIPTION_CHARS,
+    MAX_TAG_NAME_CHARS,
+    MAX_TAG_VALUE_CHARS,
+)
 from ..chat_provider_config import (
     ChatProviderConfigError,
     SETTING_KEY_CHAT_API_KEY,
@@ -66,9 +71,24 @@ SETTINGS_TAG_TOOL_SPECS: tuple[ToolSpec, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "标签显示名称"},
-                "value": {"type": "string", "description": "标签 API 取值"},
-                "description": {"type": "string", "description": "可选标签说明"},
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_TAG_NAME_CHARS,
+                    "description": "标签显示名称",
+                },
+                "value": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_TAG_VALUE_CHARS,
+                    "description": "标签 API 取值",
+                },
+                "description": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_TAG_DESCRIPTION_CHARS,
+                    "description": "可选标签说明",
+                },
             },
             "required": ["name", "value"],
         },

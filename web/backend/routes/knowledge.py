@@ -22,6 +22,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.video_agent.input_limits import (
+    MAX_SEARCH_QUERY_CHARS,
+    DomainInputValidationError,
+)
+
 from ..database import get_db
 from ..models import VideoAnnotationRecord
 from ..schemas import (
@@ -55,9 +60,7 @@ def get_reingest_service(db: Session = Depends(get_db)) -> KnowledgeService:
     """批量重新入库专用服务：嵌入模型维度切换后旧向量表不可复用，
     维度不一致时按重建标志清空重建，不出现新旧向量混存。"""
     try:
-        return build_knowledge_service(
-            db, reset_vector_table_on_dimension_mismatch=True
-        )
+        return build_knowledge_service(db, reset_vector_table_on_dimension_mismatch=True)
     except (EmbedderError, VectorStoreError) as e:
         raise _knowledge_unavailable(e) from e
 
@@ -73,9 +76,7 @@ def ingest_single_annotation(
         select(VideoAnnotationRecord).where(VideoAnnotationRecord.id == annotation_id)
     ).scalar_one_or_none()
     if record is None:
-        raise HTTPException(
-            status_code=404, detail=f"Annotation with id {annotation_id} not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
     outcome = service.ingest_annotation(db, record)
     return IngestResponse(
         annotation_id=outcome.annotation_id,
@@ -109,17 +110,16 @@ def reingest_all(
 
 @router.get("/api/search", response_model=SearchResponse)
 def search_knowledge(
-    q: str = Query(..., min_length=1, description="自然语言查询文本"),
+    q: str = Query(
+        ...,
+        min_length=1,
+        max_length=MAX_SEARCH_QUERY_CHARS,
+        description="自然语言查询文本",
+    ),
     limit: int = Query(default=10, ge=1, le=100, description="结果条数"),
-    tags: Optional[List[str]] = Query(
-        default=None, description="标签过滤（命中任一即通过）"
-    ),
-    min_duration: Optional[float] = Query(
-        default=None, ge=0, description="时长下限（秒，闭区间）"
-    ),
-    max_duration: Optional[float] = Query(
-        default=None, ge=0, description="时长上限（秒，闭区间）"
-    ),
+    tags: Optional[List[str]] = Query(default=None, description="标签过滤（命中任一即通过）"),
+    min_duration: Optional[float] = Query(default=None, ge=0, description="时长下限（秒，闭区间）"),
+    max_duration: Optional[float] = Query(default=None, ge=0, description="时长上限（秒，闭区间）"),
     granularity: Optional[str] = Query(
         default=None, pattern="^(video|segment)$", description="粒度偏好（缺省不限）"
     ),
@@ -137,6 +137,8 @@ def search_knowledge(
             max_duration=max_duration,
             granularity=granularity,
         )
+    except DomainInputValidationError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except (EmbedderError, VectorStoreError, FTSError) as e:
         raise _knowledge_unavailable(e) from e
     return SearchResponse(

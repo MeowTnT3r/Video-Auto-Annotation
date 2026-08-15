@@ -10,12 +10,15 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from sqlalchemy.orm import Session
 from sqlalchemy import select, update
 
+from src.video_agent.input_limits import validate_annotation_content, validate_task_name
+
 from ..models import Task, VideoAnnotationRecord, Tag
 from ..database import SessionLocal
 from .tag_manager import TagManager
 
 import sys
 import os
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..", "src")))
 
 from src.video_agent.core.video_processor import process_video_file
@@ -33,7 +36,9 @@ from .video_input import (
 
 logger = logging.getLogger(__name__)
 
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "uploads")
+UPLOAD_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "uploads"
+)
 
 
 def _ensure_upload_dir():
@@ -54,6 +59,7 @@ class TaskManager:
         uploaded_files: Optional[List[StagedUpload]] = None,
         max_workers: int = 5,
     ) -> Task:
+        name = validate_task_name(name)
         input_policy = configured_video_input_policy()
         validated_paths, validated_uploads = validate_task_video_inputs(
             video_paths or [], uploaded_files or [], input_policy
@@ -79,9 +85,7 @@ class TaskManager:
                 os.makedirs(created_upload_dir, exist_ok=False)
                 for upload in validated_uploads:
                     dest_path = os.path.join(created_upload_dir, upload.filename)
-                    copy_validated_upload(
-                        upload, Path(dest_path), input_policy
-                    )
+                    copy_validated_upload(upload, Path(dest_path), input_policy)
                     all_video_paths.append(dest_path)
 
             for video_path in all_video_paths:
@@ -111,9 +115,7 @@ class TaskManager:
 
     @staticmethod
     def list_tasks(db: Session, skip: int = 0, limit: int = 50) -> List[Task]:
-        result = db.execute(
-            select(Task).order_by(Task.created_at.desc()).offset(skip).limit(limit)
-        )
+        result = db.execute(select(Task).order_by(Task.created_at.desc()).offset(skip).limit(limit))
         return list(result.scalars().all())
 
     @staticmethod
@@ -173,12 +175,16 @@ class TaskManager:
         if TaskManager.is_task_running(task_id):
             raise ValueError(f"Task {task_id} is currently running, cannot retry")
 
-        failed_records = db.execute(
-            select(VideoAnnotationRecord).where(
-                VideoAnnotationRecord.task_id == task_id,
-                VideoAnnotationRecord.status == "failed",
+        failed_records = (
+            db.execute(
+                select(VideoAnnotationRecord).where(
+                    VideoAnnotationRecord.task_id == task_id,
+                    VideoAnnotationRecord.status == "failed",
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         if not failed_records:
             raise ValueError(f"No failed videos found in task {task_id}")
@@ -224,16 +230,19 @@ class TaskManager:
             task.started_at = datetime.utcnow()
             db.commit()
 
-            _notify(progress_callback, {
-                "task_id": task_id,
-                "status": "processing",
-                "total_videos": task.total_videos,
-                "processed_videos": task.processed_videos,
-                "successful_videos": task.successful_videos,
-                "failed_videos": task.failed_videos,
-                "progress": 0.0,
-                "message": "Task started",
-            })
+            _notify(
+                progress_callback,
+                {
+                    "task_id": task_id,
+                    "status": "processing",
+                    "total_videos": task.total_videos,
+                    "processed_videos": task.processed_videos,
+                    "successful_videos": task.successful_videos,
+                    "failed_videos": task.failed_videos,
+                    "progress": 0.0,
+                    "message": "Task started",
+                },
+            )
 
             active_tags = TagManager.get_active_tag_values(db)
 
@@ -247,19 +256,26 @@ class TaskManager:
                 logger.error(f"Provider not configured: {e}")
                 task.status = "failed"
                 db.commit()
-                _notify(progress_callback, {
-                    "task_id": task_id,
-                    "status": "failed",
-                    "message": f"Provider 未配置或配置无效: {e}",
-                })
+                _notify(
+                    progress_callback,
+                    {
+                        "task_id": task_id,
+                        "status": "failed",
+                        "message": f"Provider 未配置或配置无效: {e}",
+                    },
+                )
                 return
 
-            pending_records = db.execute(
-                select(VideoAnnotationRecord).where(
-                    VideoAnnotationRecord.task_id == task_id,
-                    VideoAnnotationRecord.status == "pending",
+            pending_records = (
+                db.execute(
+                    select(VideoAnnotationRecord).where(
+                        VideoAnnotationRecord.task_id == task_id,
+                        VideoAnnotationRecord.status == "pending",
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
 
             max_workers = task.max_workers or 5
 
@@ -313,11 +329,14 @@ class TaskManager:
             # 失败隔离保证不改变任务状态；重跑任务不会产生重复索引（幂等）
             _ingest_task_knowledge(db, task_id)
 
-            _notify(progress_callback, {
-                "task_id": task_id,
-                "status": task.status if task else "unknown",
-                "message": f"Task {'cancelled' if cancelled else 'completed'}",
-            })
+            _notify(
+                progress_callback,
+                {
+                    "task_id": task_id,
+                    "status": task.status if task else "unknown",
+                    "message": f"Task {'cancelled' if cancelled else 'completed'}",
+                },
+            )
 
         except Exception as e:
             logger.error(f"Task {task_id} execution error: {e}", exc_info=True)
@@ -329,11 +348,14 @@ class TaskManager:
                     db.commit()
             except Exception:
                 pass
-            _notify(progress_callback, {
-                "task_id": task_id,
-                "status": "failed",
-                "message": str(e),
-            })
+            _notify(
+                progress_callback,
+                {
+                    "task_id": task_id,
+                    "status": "failed",
+                    "message": str(e),
+                },
+            )
         finally:
             with TaskManager._lock:
                 TaskManager._running_tasks.pop(task_id, None)
@@ -369,15 +391,18 @@ class TaskManager:
             except (AIClientError, ProviderError) as e:
                 error_str = str(e)
                 if "retry" in error_str.lower() or "retries" in error_str.lower():
-                    _notify(progress_callback, {
-                        "task_id": db.execute(
-                            select(VideoAnnotationRecord.task_id).where(
-                                VideoAnnotationRecord.id == record_id
-                            )
-                        ).scalar(),
-                        "status": "processing",
-                        "message": f"AI 分析失败，正在自动重试: {error_str[:100]}",
-                    })
+                    _notify(
+                        progress_callback,
+                        {
+                            "task_id": db.execute(
+                                select(VideoAnnotationRecord.task_id).where(
+                                    VideoAnnotationRecord.id == record_id
+                                )
+                            ).scalar(),
+                            "status": "processing",
+                            "message": f"AI 分析失败，正在自动重试: {error_str[:100]}",
+                        },
+                    )
                 raise
 
             result = {
@@ -391,6 +416,15 @@ class TaskManager:
                 # 多 Provider 降级链上的产出来源标识（单 Provider 时为 None）
                 "provider_name": ai_result.get("provider_name"),
             }
+            description, tags, segments = validate_annotation_content(
+                result["description"],
+                result["tags"],
+                result["segments"],
+                duration_seconds=result["duration_seconds"],
+            )
+            result["description"] = description
+            result["tags"] = tags
+            result["segments"] = segments
 
             temp_dir = video_data.get("temp_dir")
             if temp_dir:
@@ -406,18 +440,24 @@ class TaskManager:
 
     @staticmethod
     def _update_record_success(db: Session, record_id: int, result_data: Dict[str, Any]):
+        description, tags, segments = validate_annotation_content(
+            result_data.get("description"),
+            result_data.get("tags", []),
+            result_data.get("segments", []),
+            duration_seconds=result_data.get("duration_seconds"),
+        )
         db.execute(
             update(VideoAnnotationRecord)
             .where(VideoAnnotationRecord.id == record_id)
             .values(
                 status="completed",
-                description=result_data.get("description", ""),
-                tags=result_data.get("tags", []),
+                description=description,
+                tags=tags,
                 duration_seconds=result_data.get("duration_seconds"),
                 is_abnormal=result_data.get("is_abnormal", False),
                 abnormality_reason=result_data.get("abnormality_reason"),
                 confidence_scores=result_data.get("confidence_scores"),
-                segments=result_data.get("segments", []),
+                segments=segments,
                 provider_name=result_data.get("provider_name"),
                 processing_timestamp=datetime.utcnow(),
             )
@@ -447,26 +487,38 @@ class TaskManager:
         if not task:
             return
 
-        completed_count = db.execute(
-            select(VideoAnnotationRecord).where(
-                VideoAnnotationRecord.task_id == task_id,
-                VideoAnnotationRecord.status == "completed",
+        completed_count = (
+            db.execute(
+                select(VideoAnnotationRecord).where(
+                    VideoAnnotationRecord.task_id == task_id,
+                    VideoAnnotationRecord.status == "completed",
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
-        failed_count = db.execute(
-            select(VideoAnnotationRecord).where(
-                VideoAnnotationRecord.task_id == task_id,
-                VideoAnnotationRecord.status == "failed",
+        failed_count = (
+            db.execute(
+                select(VideoAnnotationRecord).where(
+                    VideoAnnotationRecord.task_id == task_id,
+                    VideoAnnotationRecord.status == "failed",
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
-        processing = db.execute(
-            select(VideoAnnotationRecord).where(
-                VideoAnnotationRecord.task_id == task_id,
-                VideoAnnotationRecord.status == "processing",
+        processing = (
+            db.execute(
+                select(VideoAnnotationRecord).where(
+                    VideoAnnotationRecord.task_id == task_id,
+                    VideoAnnotationRecord.status == "processing",
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         task.processed_videos = len(completed_count) + len(failed_count)
         task.successful_videos = len(completed_count)
@@ -474,12 +526,16 @@ class TaskManager:
         if processing:
             task.current_video = processing[0].file_name
         else:
-            pending = db.execute(
-                select(VideoAnnotationRecord).where(
-                    VideoAnnotationRecord.task_id == task_id,
-                    VideoAnnotationRecord.status == "pending",
+            pending = (
+                db.execute(
+                    select(VideoAnnotationRecord).where(
+                        VideoAnnotationRecord.task_id == task_id,
+                        VideoAnnotationRecord.status == "pending",
+                    )
                 )
-            ).scalars().first()
+                .scalars()
+                .first()
+            )
             task.current_video = pending.file_name if pending else None
         db.commit()
 
@@ -487,16 +543,19 @@ class TaskManager:
         if task.total_videos > 0:
             progress = round((task.processed_videos / task.total_videos) * 100, 1)
 
-        _notify(progress_callback, {
-            "task_id": task_id,
-            "status": "processing",
-            "current_video": task.current_video,
-            "processed_videos": task.processed_videos,
-            "total_videos": task.total_videos,
-            "successful_videos": task.successful_videos,
-            "failed_videos": task.failed_videos,
-            "progress": progress,
-        })
+        _notify(
+            progress_callback,
+            {
+                "task_id": task_id,
+                "status": "processing",
+                "current_video": task.current_video,
+                "processed_videos": task.processed_videos,
+                "total_videos": task.total_videos,
+                "successful_videos": task.successful_videos,
+                "failed_videos": task.failed_videos,
+                "progress": progress,
+            },
+        )
 
 
 def _notify(
@@ -535,17 +594,19 @@ def _build_fallback_notifier(
     def notify(event: Dict[str, Any]):
         from_provider = event.get("from_provider")
         to_provider = event.get("to_provider")
-        _notify(progress_callback, {
-            "task_id": task_id,
-            "status": "processing",
-            "event": event.get("event"),
-            "from_provider": from_provider,
-            "to_provider": to_provider,
-            "message": (
-                f"Provider '{from_provider}' 重试耗尽，"
-                f"已降级到 '{to_provider}' 继续分析"
-            ),
-        })
+        _notify(
+            progress_callback,
+            {
+                "task_id": task_id,
+                "status": "processing",
+                "event": event.get("event"),
+                "from_provider": from_provider,
+                "to_provider": to_provider,
+                "message": (
+                    f"Provider '{from_provider}' 重试耗尽，" f"已降级到 '{to_provider}' 继续分析"
+                ),
+            },
+        )
 
     return notify
 

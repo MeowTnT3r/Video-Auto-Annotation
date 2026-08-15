@@ -8,6 +8,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
+from src.video_agent.input_limits import (
+    DomainInputValidationError,
+    validate_annotation_content,
+)
+
 from ..database import get_db
 from ..models import Task, VideoAnnotationRecord
 from ..schemas import (
@@ -104,7 +109,9 @@ def download_task_annotations(
                 "confidence_scores": a.confidence_scores,
                 "segments": a.segments if a.segments else [],
                 "provider_name": a.provider_name,
-                "processing_timestamp": a.processing_timestamp.isoformat() if a.processing_timestamp else None,
+                "processing_timestamp": (
+                    a.processing_timestamp.isoformat() if a.processing_timestamp else None
+                ),
                 "error_message": a.error_message,
             }
             for a in annotations
@@ -156,14 +163,28 @@ def update_annotation(
     if not annotation:
         raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
 
-    if payload.description is not None:
-        annotation.description = payload.description
-    if payload.tags is not None:
-        annotation.tags = payload.tags
-    if payload.segments is not None:
-        annotation.segments = [
-            segment.model_dump() for segment in payload.segments
-        ]
+    candidate_description = (
+        payload.description if payload.description is not None else annotation.description
+    )
+    candidate_tags = payload.tags if payload.tags is not None else (annotation.tags or [])
+    candidate_segments = (
+        [segment.model_dump() for segment in payload.segments]
+        if payload.segments is not None
+        else (annotation.segments or [])
+    )
+    try:
+        description, tags, segments = validate_annotation_content(
+            candidate_description,
+            candidate_tags,
+            candidate_segments,
+            duration_seconds=annotation.duration_seconds,
+        )
+    except DomainInputValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    annotation.description = description
+    annotation.tags = tags
+    annotation.segments = segments
 
     try:
         service.invalidate_annotation(db, annotation)

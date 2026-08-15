@@ -14,17 +14,22 @@ from typing import Any, Dict, List
 
 import pytest
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 try:
     import cv2
     import numpy as np
+
     CV2_AVAILABLE = True
 except ImportError:
     CV2_AVAILABLE = False
 
 from src.video_agent.core.video_processor import extract_keyframes, process_video_file
-from src.video_agent.core.ai_analyzer import analyze_video_with_ai
+from src.video_agent.core.ai_analyzer import AIAnalysisError, analyze_video_with_ai
+from src.video_agent.input_limits import (
+    MAX_ANNOTATION_DESCRIPTION_CHARS,
+    MAX_SEGMENT_COUNT,
+)
 from src.video_agent.models.schemas import VideoAnnotation, TagEnum
 
 
@@ -50,10 +55,10 @@ class FakeAIClient:
 @pytest.fixture
 def temp_video():
     """创建 20fps、100 帧（约 5 秒）的临时视频。"""
-    with tempfile.NamedTemporaryFile(suffix='.mp4', delete=False) as f:
+    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
         video_path = f.name
 
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v')  # type: ignore
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")  # type: ignore
     out = cv2.VideoWriter(video_path, fourcc, 20.0, (640, 480))
     for _ in range(100):
         frame = np.random.randint(0, 256, (480, 640, 3), dtype=np.uint8)
@@ -85,6 +90,7 @@ class TestKeyframeTimestamps:
         finally:
             if temp_dir:
                 import shutil
+
                 shutil.rmtree(temp_dir, ignore_errors=True)
 
     def test_process_video_file_exposes_keyframes_metadata(self, temp_video):
@@ -101,6 +107,7 @@ class TestKeyframeTimestamps:
         finally:
             if result.get("temp_dir"):
                 import shutil
+
                 shutil.rmtree(result["temp_dir"], ignore_errors=True)
 
 
@@ -114,8 +121,12 @@ class TestSegmentsParsing:
             "duration_seconds": 10.0,
             "keyframe_paths": [f"fake_{i}.jpg" for i in range(keyframe_count)],
             "keyframes": [
-                {"path": f"fake_{i}.jpg", "frame_index": i * 66, "fps": 20.0,
-                 "timestamp_seconds": i * 3.3}
+                {
+                    "path": f"fake_{i}.jpg",
+                    "frame_index": i * 66,
+                    "fps": 20.0,
+                    "timestamp_seconds": i * 3.3,
+                }
                 for i in range(keyframe_count)
             ],
         }
@@ -125,11 +136,19 @@ class TestSegmentsParsing:
             {"start_seconds": 0.0, "end_seconds": 4.5, "description": "empty corridor"},
             {"start_seconds": 4.5, "end_seconds": 10.0, "description": "person walks in"},
         ]
-        client = FakeAIClient([_make_response(json.dumps({
-            "description": "A person walks into an empty corridor.",
-            "tags": ["daily_activity"],
-            "segments": segments,
-        }))])
+        client = FakeAIClient(
+            [
+                _make_response(
+                    json.dumps(
+                        {
+                            "description": "A person walks into an empty corridor.",
+                            "tags": ["daily_activity"],
+                            "segments": segments,
+                        }
+                    )
+                )
+            ]
+        )
 
         result = analyze_video_with_ai(self._video_data(), client=client)
 
@@ -137,11 +156,19 @@ class TestSegmentsParsing:
         assert result["segments"] == segments
 
     def test_prompt_carries_keyframe_timestamps(self):
-        client = FakeAIClient([_make_response(json.dumps({
-            "description": "ok",
-            "tags": ["daily_activity"],
-            "segments": [],
-        }))])
+        client = FakeAIClient(
+            [
+                _make_response(
+                    json.dumps(
+                        {
+                            "description": "ok",
+                            "tags": ["daily_activity"],
+                            "segments": [],
+                        }
+                    )
+                )
+            ]
+        )
 
         analyze_video_with_ai(self._video_data(), client=client)
 
@@ -150,30 +177,84 @@ class TestSegmentsParsing:
         assert "3.3" in prompt
         assert "6.6" in prompt
 
-    def test_invalid_segment_entries_are_dropped(self):
-        client = FakeAIClient([_make_response(json.dumps({
-            "description": "ok",
-            "tags": ["daily_activity"],
-            "segments": [
-                {"start_seconds": 0.0, "end_seconds": 5.0, "description": "valid segment"},
-                {"start_seconds": "abc"},                      # 类型非法
-                {"start_seconds": 5.0, "end_seconds": 1.0, "description": "reversed"},
-                {"start_seconds": 8.0, "end_seconds": 10.0, "description": ""},
-            ],
-        }))])
+    def test_invalid_segment_collection_degrades_as_a_whole(self, caplog):
+        payload = _make_response(
+            json.dumps(
+                {
+                    "description": "ok",
+                    "tags": ["daily_activity"],
+                    "segments": [
+                        {"start_seconds": 0.0, "end_seconds": 5.0, "description": "valid segment"},
+                        {"start_seconds": "abc"},  # 类型非法
+                        {"start_seconds": 5.0, "end_seconds": 1.0, "description": "reversed"},
+                        {"start_seconds": 8.0, "end_seconds": 10.0, "description": ""},
+                    ],
+                }
+            )
+        )
+        client = FakeAIClient([payload, payload, payload, payload])
 
-        result = analyze_video_with_ai(self._video_data(), client=client)
+        with caplog.at_level(logging.WARNING):
+            result = analyze_video_with_ai(self._video_data(), client=client)
 
-        assert result["segments"] == [
-            {"start_seconds": 0.0, "end_seconds": 5.0, "description": "valid segment"}
-        ]
+        assert result["segments"] == []
+        assert len(client.calls) > 1
+        assert "分段集合" in caplog.text
+
+    def test_over_limit_segment_collection_degrades_as_a_whole(self, caplog):
+        payload = _make_response(
+            json.dumps(
+                {
+                    "description": "ok",
+                    "tags": ["daily_activity"],
+                    "segments": [
+                        {
+                            "start_seconds": 0.0,
+                            "end_seconds": 1.0,
+                            "description": f"segment {index}",
+                        }
+                        for index in range(MAX_SEGMENT_COUNT + 1)
+                    ],
+                }
+            )
+        )
+        client = FakeAIClient([payload, payload, payload, payload])
+
+        with caplog.at_level(logging.WARNING):
+            result = analyze_video_with_ai(self._video_data(), client=client)
+
+        assert result["description"] == "ok"
+        assert result["segments"] == []
+        assert len(client.calls) > 1
+        assert "分段集合" in caplog.text
+
+    def test_over_limit_model_description_fails_instead_of_reaching_persistence(self):
+        payload = _make_response(
+            json.dumps(
+                {
+                    "description": "界" * (MAX_ANNOTATION_DESCRIPTION_CHARS + 1),
+                    "tags": ["daily_activity"],
+                    "segments": [
+                        {"start_seconds": 0.0, "end_seconds": 10.0, "description": "whole"}
+                    ],
+                }
+            )
+        )
+        client = FakeAIClient([payload, payload, payload, payload])
+
+        with pytest.raises(AIAnalysisError, match="标注记录描述"):
+            analyze_video_with_ai(self._video_data(), client=client)
 
     def test_old_response_without_segments_defaults_empty(self):
         """模型输出不含 segments 字段的旧结构时先重试，重试耗尽后降级为空分段。"""
-        payload = _make_response(json.dumps({
-            "description": "ok",
-            "tags": ["daily_activity"],
-        }))
+        payload = _make_response(
+            json.dumps(
+                {
+                    "description": "ok",
+                    "tags": ["daily_activity"],
+                }
+            )
+        )
         client = FakeAIClient([payload, payload, payload, payload])
 
         result = analyze_video_with_ai(self._video_data(), client=client)
@@ -216,11 +297,17 @@ class TestSegmentParseFallback:
 
     def test_succeeds_after_retry(self):
         bad = _make_response("garbage")
-        good = _make_response(json.dumps({
-            "description": "recovered",
-            "tags": ["daily_activity"],
-            "segments": [{"start_seconds": 0.0, "end_seconds": 10.0, "description": "whole"}],
-        }))
+        good = _make_response(
+            json.dumps(
+                {
+                    "description": "recovered",
+                    "tags": ["daily_activity"],
+                    "segments": [
+                        {"start_seconds": 0.0, "end_seconds": 10.0, "description": "whole"}
+                    ],
+                }
+            )
+        )
         client = FakeAIClient([bad, good])
 
         result = analyze_video_with_ai(self._video_data(), client=client)
@@ -232,9 +319,13 @@ class TestSegmentParseFallback:
     def test_bare_json_array_degrades_instead_of_failing(self, caplog):
         """模型返回合法 JSON 但非对象（裸分段数组）：不得抛异常，
         应走重试并在耗尽后降级，任务仍成功。"""
-        bare_array = _make_response(json.dumps([
-            {"start_seconds": 0.0, "end_seconds": 5.0, "description": "seg"},
-        ]))
+        bare_array = _make_response(
+            json.dumps(
+                [
+                    {"start_seconds": 0.0, "end_seconds": 5.0, "description": "seg"},
+                ]
+            )
+        )
         client = FakeAIClient([bare_array, bare_array, bare_array, bare_array])
 
         with caplog.at_level(logging.WARNING):
@@ -246,11 +337,15 @@ class TestSegmentParseFallback:
 
     def test_null_description_degrades_instead_of_failing(self):
         """模型返回 JSON 对象但 description 为 null：不得抛异常，应降级成功。"""
-        null_desc = _make_response(json.dumps({
-            "description": None,
-            "tags": ["daily_activity"],
-            "segments": [],
-        }))
+        null_desc = _make_response(
+            json.dumps(
+                {
+                    "description": None,
+                    "tags": ["daily_activity"],
+                    "segments": [],
+                }
+            )
+        )
         client = FakeAIClient([null_desc, null_desc, null_desc, null_desc])
 
         result = analyze_video_with_ai(self._video_data(), client=client)
@@ -293,5 +388,5 @@ class TestLegacyRecordCompatibility:
         assert annotation.segments == segments
 
 
-if __name__ == '__main__':
-    pytest.main([__file__, '-v'])
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

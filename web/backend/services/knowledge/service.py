@@ -30,6 +30,12 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from src.video_agent.input_limits import (
+    DomainInputValidationError,
+    validate_annotation_content,
+    validate_search_query,
+)
+
 from ...database import DB_PATH
 from ...models import VideoAnnotationRecord
 from .embedder import BaseEmbedder, EmbedderError, get_embedder
@@ -48,7 +54,7 @@ logger = logging.getLogger(__name__)
 #: 入库结果状态
 INGEST_INDEXED = "indexed"  # 入库成功，已置 indexed 标记
 INGEST_SKIPPED = "skipped"  # 按规则跳过（异常记录/无描述）
-INGEST_FAILED = "failed"    # 入库失败，记录保持未入库
+INGEST_FAILED = "failed"  # 入库失败，记录保持未入库
 
 #: 召回路标识（结果项标明命中来源，便于人工抽检理解排序来源）
 SOURCE_VECTOR = "vector"
@@ -157,9 +163,7 @@ class KnowledgeService:
 
     # -- 入库（Ingest）----------------------------------------------
 
-    def ingest_annotation(
-        self, db: Session, record: VideoAnnotationRecord
-    ) -> IngestOutcome:
+    def ingest_annotation(self, db: Session, record: VideoAnnotationRecord) -> IngestOutcome:
         """对单条标注记录执行双粒度入库（幂等，兼作重新入库入口）。
 
         视频级（描述 + 标签名）与分段级（各分段描述逐段嵌入）向量、
@@ -170,23 +174,30 @@ class KnowledgeService:
         if record.is_abnormal:
             reason = record.abnormality_reason or "未知原因"
             logger.info(f"Annotation {record.id} skipped: abnormal ({reason})")
-            return IngestOutcome(
-                record.id, INGEST_SKIPPED, f"异常记录不入库（{reason}）"
-            )
+            return IngestOutcome(record.id, INGEST_SKIPPED, f"异常记录不入库（{reason}）")
         if not (record.description or "").strip():
             logger.info(f"Annotation {record.id} skipped: no description")
             return IngestOutcome(record.id, INGEST_SKIPPED, "无描述内容，跳过入库")
 
-        summary = build_video_summary_text(record)
-        segment_pairs = build_segment_texts(record)
+        try:
+            description, tags, segments = validate_annotation_content(
+                record.description,
+                record.tags or [],
+                record.segments or [],
+                duration_seconds=record.duration_seconds,
+            )
+        except DomainInputValidationError as error:
+            logger.warning("Annotation %s rejected before ingest: %s", record.id, error)
+            return IngestOutcome(record.id, INGEST_FAILED, f"标注记录输入无效: {error}")
+
+        summary = " ".join([description, *tags])
+        segment_pairs = [(index, segment["description"]) for index, segment in enumerate(segments)]
         texts = [summary] + [text for _, text in segment_pairs]
         try:
             # 先嵌入再动存储：嵌入失败时旧向量与旧 FTS 行原样保留
             vectors = self._embedder.embed(texts)
             if len(vectors) != len(texts):
-                raise ValueError(
-                    f"嵌入结果数量 {len(vectors)} 与入库文本数量 {len(texts)} 不一致"
-                )
+                raise ValueError(f"嵌入结果数量 {len(vectors)} 与入库文本数量 {len(texts)} 不一致")
             self._vector_store.delete_annotation(record.id)
             self._fts_store.delete_annotation(record.id)
             vector_records = [
@@ -234,8 +245,7 @@ class KnowledgeService:
         record.indexed = True
         db.commit()
         logger.info(
-            f"Annotation {record.id} indexed "
-            f"(video-level + {len(segment_pairs)} segment-level)"
+            f"Annotation {record.id} indexed " f"(video-level + {len(segment_pairs)} segment-level)"
         )
         return IngestOutcome(record.id, INGEST_INDEXED)
 
@@ -245,13 +255,17 @@ class KnowledgeService:
         失败隔离在单条记录粒度：某条失败不阻断其余记录，不改变任务状态，
         不向调用方抛出。返回每条的处理结果（成功/跳过/失败）。
         """
-        records = db.execute(
-            select(VideoAnnotationRecord).where(
-                VideoAnnotationRecord.task_id == task_id,
-                VideoAnnotationRecord.status == "completed",
-                VideoAnnotationRecord.indexed == False,  # noqa: E711
+        records = (
+            db.execute(
+                select(VideoAnnotationRecord).where(
+                    VideoAnnotationRecord.task_id == task_id,
+                    VideoAnnotationRecord.status == "completed",
+                    VideoAnnotationRecord.indexed == False,  # noqa: E711
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         outcomes = [self.ingest_annotation(db, record) for record in records]
         if outcomes:
             logger.info(
@@ -264,9 +278,7 @@ class KnowledgeService:
 
     # -- 失效与批量重新入库（P1 工单 05） ---------------------------
 
-    def invalidate_annotation(
-        self, db: Session, record: VideoAnnotationRecord
-    ) -> None:
+    def invalidate_annotation(self, db: Session, record: VideoAnnotationRecord) -> None:
         """编辑失效：移除记录的既有索引条目并清除 indexed 标记。
 
         先删向量与 FTS 行再置未入库并提交；删除失败时向调用方抛出，
@@ -300,19 +312,25 @@ class KnowledgeService:
                 select(VideoAnnotationRecord.id).where(
                     VideoAnnotationRecord.indexed == True  # noqa: E712
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         db.execute(update(VideoAnnotationRecord).values(indexed=False))
         db.commit()
         logger.info("批量重新入库：索引已清空，全部记录置未入库，开始逐条重建")
-        records = db.execute(
-            select(VideoAnnotationRecord).where(
-                or_(
-                    VideoAnnotationRecord.status == "completed",
-                    VideoAnnotationRecord.id.in_(indexed_ids),
+        records = (
+            db.execute(
+                select(VideoAnnotationRecord).where(
+                    or_(
+                        VideoAnnotationRecord.status == "completed",
+                        VideoAnnotationRecord.id.in_(indexed_ids),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         outcomes = [self.ingest_annotation(db, record) for record in records]
         summary = ReingestSummary(
             total=len(outcomes),
@@ -346,9 +364,9 @@ class KnowledgeService:
         嵌入器未就绪时向量路降级为空召回，关键词路仍可用并记录告警。
         空库/空查询返回空列表而非报错。
         """
-        text = (query or "").strip()
-        if not text or limit <= 0:
+        if limit <= 0:
             return []
+        text = validate_search_query(query)
         recall_k = limit * _RECALL_MULTIPLIER
 
         vector_keys = [
@@ -363,22 +381,17 @@ class KnowledgeService:
             return []
 
         records = self._records_by_id(
-            db, {key.annotation_id for key in vector_keys}
-            | {key.annotation_id for key in fts_keys}
+            db, {key.annotation_id for key in vector_keys} | {key.annotation_id for key in fts_keys}
         )
 
         def passes(hit_key: HitKey) -> bool:
             record = records.get(hit_key.annotation_id)
             if record is None:
-                logger.warning(
-                    f"Orphan index hit for annotation {hit_key.annotation_id} ignored"
-                )
+                logger.warning(f"Orphan index hit for annotation {hit_key.annotation_id} ignored")
                 return False
             if granularity is not None and hit_key.granularity != granularity:
                 return False
-            return self._passes_metadata_filter(
-                record, tags, min_duration, max_duration
-            )
+            return self._passes_metadata_filter(record, tags, min_duration, max_duration)
 
         # 过滤收敛后的两路有序命中（入库保证同一路内命中键唯一）
         vector_filtered = [key for key in vector_keys if passes(key)]
@@ -480,16 +493,16 @@ class KnowledgeService:
         )
 
     @staticmethod
-    def _records_by_id(
-        db: Session, annotation_ids: set
-    ) -> Dict[int, VideoAnnotationRecord]:
+    def _records_by_id(db: Session, annotation_ids: set) -> Dict[int, VideoAnnotationRecord]:
         if not annotation_ids:
             return {}
-        rows = db.execute(
-            select(VideoAnnotationRecord).where(
-                VideoAnnotationRecord.id.in_(annotation_ids)
+        rows = (
+            db.execute(
+                select(VideoAnnotationRecord).where(VideoAnnotationRecord.id.in_(annotation_ids))
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         return {record.id: record for record in rows}
 
 

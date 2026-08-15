@@ -13,6 +13,9 @@ from typing import Any, Sequence
 
 from sqlalchemy.orm import Session
 
+from src.video_agent.input_limits import DomainInputValidationError
+from src.video_agent.input_limits import MAX_TASK_NAME_CHARS
+
 from ..task_manager import TaskManager
 from ..video_input import VideoInputError
 
@@ -42,13 +45,17 @@ TASK_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="create_task",
         description=(
-            "创建标注任务：给定任务名称与可选的本地视频文件路径列表，"
-            "创建一个待处理任务。"
+            "创建标注任务：给定任务名称与可选的本地视频文件路径列表，" "创建一个待处理任务。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "任务名称"},
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_TASK_NAME_CHARS,
+                    "description": "任务名称",
+                },
                 "video_paths": {
                     "type": "array",
                     "items": {"type": "string"},
@@ -102,8 +109,7 @@ def _handle_create(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
 
     video_paths = arguments.get("video_paths")
     if video_paths is not None and (
-        not isinstance(video_paths, list)
-        or not all(isinstance(path, str) for path in video_paths)
+        not isinstance(video_paths, list) or not all(isinstance(path, str) for path in video_paths)
     ):
         raise TaskToolError("video_paths 必须是本地视频文件路径列表。")
 
@@ -178,9 +184,7 @@ def _handle_retry(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
         TaskManager.retry_failed(db, task_id)
     except ValueError as error:
         if "No failed videos" in str(error):
-            raise TaskToolError(
-                f"任务 {task_id} 没有失败的标注记录，无需重试。"
-            ) from None
+            raise TaskToolError(f"任务 {task_id} 没有失败的标注记录，无需重试。") from None
         logger.exception("Task %s retry failed unexpectedly", task_id)
         raise TaskToolError(f"任务 {task_id} 重试失败，请稍后重试。") from None
 
@@ -241,6 +245,8 @@ class TaskToolSet:
             return handler(self._db, arguments)
         except VideoInputError as error:
             return {"ok": False, "error": error.chinese_message}
+        except DomainInputValidationError as error:
+            return {"ok": False, "error": str(error)}
         except TaskToolError as error:
             return {"ok": False, "error": str(error)}
         except Exception:

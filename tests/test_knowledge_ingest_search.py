@@ -11,6 +11,7 @@ P1 工单 02 — 入库 tracer bullet 测试：单条记录手工入库 + 纯向
   /api/search 的响应契约：命中返回标注记录标识/文件名/相关度，空库明确空结果，
   入库失败不影响调用方观察（返回结果而非 5xx）。
 """
+
 import math
 import os
 import sys
@@ -24,6 +25,7 @@ from sqlalchemy.pool import StaticPool
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import web.backend.database as db_module
+from src.video_agent.input_limits import DomainInputValidationError
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.services.knowledge.embedder import BaseEmbedder, EmbedderError
 from web.backend.services.knowledge.fts_store import (
@@ -46,7 +48,6 @@ from web.backend.services.knowledge.vector_store import (
     VectorRecord,
     VectorStoreError,
 )
-
 
 # -- 确定性假实现（不下载模型、不触网） --------------------------------
 
@@ -95,9 +96,7 @@ class FakeVectorStore(BaseVectorStore):
             return []
         scored = []
         for record in self.records:
-            distance = math.sqrt(
-                sum((a - b) ** 2 for a, b in zip(record.vector, vector))
-            )
+            distance = math.sqrt(sum((a - b) ** 2 for a, b in zip(record.vector, vector)))
             scored.append((distance, record))
         scored.sort(key=lambda pair: (pair[0], pair[1].annotation_id))
         return [
@@ -147,10 +146,7 @@ class FakeFTSStore(BaseFTSStore):
         if not phrase or k <= 0:
             return []
         hits = [r for r in self.records if phrase in r.text]
-        return [
-            FtsHit(r.annotation_id, r.granularity, r.segment_index)
-            for r in hits[:k]
-        ]
+        return [FtsHit(r.annotation_id, r.granularity, r.segment_index) for r in hits[:k]]
 
     def delete_annotation(self, annotation_id):
         self.delete_calls.append(annotation_id)
@@ -238,15 +234,21 @@ class TestVideoSummaryText:
 
     def test_summary_without_tags_is_description_only(self):
         record = VideoAnnotationRecord(
-            task_id=1, file_path="/tmp/v.mp4", file_name="v.mp4",
-            description="行人通过", tags=[],
+            task_id=1,
+            file_path="/tmp/v.mp4",
+            file_name="v.mp4",
+            description="行人通过",
+            tags=[],
         )
         assert build_video_summary_text(record) == "行人通过"
 
     def test_summary_filters_blank_tags(self):
         record = VideoAnnotationRecord(
-            task_id=1, file_path="/tmp/v.mp4", file_name="v.mp4",
-            description="行人通过", tags=["  ", "animal_activity"],
+            task_id=1,
+            file_path="/tmp/v.mp4",
+            file_name="v.mp4",
+            description="行人通过",
+            tags=["  ", "animal_activity"],
         )
         assert build_video_summary_text(record) == "行人通过 animal_activity"
 
@@ -279,9 +281,7 @@ class TestIngestOrchestration:
         assert _get_record(memory_db, record_id).indexed is True
 
     def test_ingest_abnormal_record_skipped_with_feedback(self, memory_db, service):
-        record_id = _seed_record(
-            memory_db, is_abnormal=True, abnormality_reason="视频时长过短"
-        )
+        record_id = _seed_record(memory_db, is_abnormal=True, abnormality_reason="视频时长过短")
         db = memory_db()
         try:
             record = db.get(VideoAnnotationRecord, record_id)
@@ -364,8 +364,12 @@ class TestVectorSearch:
             db.close()
 
     def test_search_returns_metadata_sorted_by_relevance(self, memory_db, service):
-        car_id = self._ingest(memory_db, service, description="车辆经过", tags=[], file_name="car.mp4")
-        person_id = self._ingest(memory_db, service, description="人员夜间活动", tags=[], file_name="person.mp4")
+        car_id = self._ingest(
+            memory_db, service, description="车辆经过", tags=[], file_name="car.mp4"
+        )
+        person_id = self._ingest(
+            memory_db, service, description="人员夜间活动", tags=[], file_name="person.mp4"
+        )
 
         db = memory_db()
         try:
@@ -380,7 +384,9 @@ class TestVectorSearch:
 
     def test_search_respects_limit(self, memory_db, service):
         for i in range(3):
-            self._ingest(memory_db, service, description=f"车辆 {i}", tags=[], file_name=f"v{i}.mp4")
+            self._ingest(
+                memory_db, service, description=f"车辆 {i}", tags=[], file_name=f"v{i}.mp4"
+            )
         db = memory_db()
         try:
             results = service.search(db, "车辆", limit=2)
@@ -395,20 +401,19 @@ class TestVectorSearch:
         finally:
             db.close()
 
-    def test_search_blank_query_returns_empty(self, memory_db, service):
+    def test_search_blank_query_is_rejected(self, memory_db, service):
         self._ingest(memory_db, service)
         db = memory_db()
         try:
-            assert service.search(db, "   ", limit=10) == []
+            with pytest.raises(DomainInputValidationError, match="检索文本"):
+                service.search(db, "   ", limit=10)
         finally:
             db.close()
 
     def test_search_ignores_orphan_vector_hits(self, memory_db, service):
         record_id = self._ingest(memory_db, service)
         # 孤儿向量：标注记录已不存在
-        service._vector_store.add(
-            [VectorRecord(9999, GRANULARITY_VIDEO, None, [1.0, 0.0, 0.0])]
-        )
+        service._vector_store.add([VectorRecord(9999, GRANULARITY_VIDEO, None, [1.0, 0.0, 0.0])])
         db = memory_db()
         try:
             results = service.search(db, "车辆", limit=10)
@@ -433,7 +438,9 @@ class TestRealVectorStoreTracer:
         return KnowledgeService(FakeEmbedder(), store, fts_store)
 
     def test_ingest_then_search_roundtrip(self, memory_db, real_service):
-        record_id = _seed_record(memory_db, description="夜间有车辆经过", tags=[], file_name="night_car.mp4")
+        record_id = _seed_record(
+            memory_db, description="夜间有车辆经过", tags=[], file_name="night_car.mp4"
+        )
         db = memory_db()
         try:
             record = db.get(VideoAnnotationRecord, record_id)
@@ -474,9 +481,7 @@ class TestRealVectorStoreTracer:
 def file_db(monkeypatch, tmp_path):
     """把后端数据库切换到临时文件库，返回 session 工厂。"""
     db_path = tmp_path / "test_ingest_search.db"
-    engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
-    )
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
     factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     monkeypatch.setattr(db_module, "engine", engine)
     monkeypatch.setattr(db_module, "SessionLocal", factory)
@@ -653,14 +658,18 @@ class TestLegacyIndexedMigration:
                     FOREIGN KEY(task_id) REFERENCES tasks (id)
                 )
             """))
-            conn.execute(text(
-                "INSERT INTO tasks (name, status, total_videos) VALUES ('old', 'completed', 1)"
-            ))
-            conn.execute(text(
-                "INSERT INTO video_annotations "
-                "(task_id, file_path, file_name, status, description, tags) "
-                "VALUES (1, '/tmp/old.mp4', 'old.mp4', 'completed', 'legacy desc', '[]')"
-            ))
+            conn.execute(
+                text(
+                    "INSERT INTO tasks (name, status, total_videos) VALUES ('old', 'completed', 1)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO video_annotations "
+                    "(task_id, file_path, file_name, status, description, tags) "
+                    "VALUES (1, '/tmp/old.mp4', 'old.mp4', 'completed', 'legacy desc', '[]')"
+                )
+            )
 
         db_module.init_db()
 

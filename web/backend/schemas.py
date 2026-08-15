@@ -3,6 +3,23 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
 
+from src.video_agent.input_limits import (
+    MAX_ANNOTATION_DESCRIPTION_CHARS,
+    MAX_SEGMENT_COUNT,
+    MAX_SEGMENT_DESCRIPTION_CHARS,
+    MAX_TAG_DESCRIPTION_CHARS,
+    MAX_TAG_NAME_CHARS,
+    MAX_TAG_VALUE_CHARS,
+    MAX_TASK_NAME_CHARS,
+    validate_annotation_description,
+    validate_annotation_tags,
+    validate_segments,
+    validate_tag_description,
+    validate_tag_name,
+    validate_tag_value,
+    validate_task_name,
+)
+
 from .input_limits import (
     MAX_CHAT_MESSAGE_CHARS,
     MAX_THREAD_ID_CHARS,
@@ -28,16 +45,26 @@ class VideoStatus(str, Enum):
 
 
 class TaskCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=255, description="Task name")
+    name: str = Field(..., min_length=1, max_length=MAX_TASK_NAME_CHARS, description="Task name")
     max_workers: int = Field(default=5, ge=1, le=20, description="Max concurrent workers")
     video_paths: Optional[List[str]] = Field(
         default=None, description="Local video paths to process"
     )
 
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return validate_task_name(value)
+
 
 class TaskUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    name: Optional[str] = Field(None, min_length=1, max_length=MAX_TASK_NAME_CHARS)
     max_workers: Optional[int] = Field(None, ge=1, le=20)
+
+    @field_validator("name")
+    @classmethod
+    def validate_optional_name(cls, value: str | None) -> str | None:
+        return validate_task_name(value) if value is not None else None
 
 
 class VideoAnnotationResponse(BaseModel):
@@ -119,17 +146,49 @@ class TaskListResponse(BaseModel):
 
 
 class TagCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100, description="Display name of the tag")
-    value: str = Field(
-        ..., min_length=1, max_length=100, description="Value used in API (e.g., 'daily_activity')"
+    name: str = Field(
+        ..., min_length=1, max_length=MAX_TAG_NAME_CHARS, description="Display name of the tag"
     )
-    description: Optional[str] = Field(None, max_length=500, description="Tag description")
+    value: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_TAG_VALUE_CHARS,
+        description="Value used in API (e.g., 'daily_activity')",
+    )
+    description: Optional[str] = Field(
+        None, max_length=MAX_TAG_DESCRIPTION_CHARS, description="Tag description"
+    )
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return validate_tag_name(value)
+
+    @field_validator("value")
+    @classmethod
+    def validate_value(cls, value: str) -> str:
+        return validate_tag_value(value)
+
+    @field_validator("description")
+    @classmethod
+    def validate_optional_description(cls, value: str | None) -> str | None:
+        return validate_tag_description(value) if value is not None else None
 
 
 class TagUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=1, max_length=100)
-    description: Optional[str] = Field(None, max_length=500)
+    name: Optional[str] = Field(None, min_length=1, max_length=MAX_TAG_NAME_CHARS)
+    description: Optional[str] = Field(None, max_length=MAX_TAG_DESCRIPTION_CHARS)
     is_active: Optional[bool] = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_optional_name(cls, value: str | None) -> str | None:
+        return validate_tag_name(value) if value is not None else None
+
+    @field_validator("description")
+    @classmethod
+    def validate_optional_description(cls, value: str | None) -> str | None:
+        return validate_tag_description(value) if value is not None else None
 
 
 class TagResponse(BaseModel):
@@ -281,9 +340,11 @@ class IngestResponse(BaseModel):
 class SegmentEditItem(BaseModel):
     """编辑请求中的单个分段：起止秒数 + 描述（与标注记录 segments JSON 形态对齐）。"""
 
-    start_seconds: float = Field(..., ge=0, description="起始秒数")
-    end_seconds: float = Field(..., ge=0, description="结束秒数")
-    description: str = Field(default="", description="分段描述")
+    start_seconds: float = Field(..., ge=0, allow_inf_nan=False, description="起始秒数")
+    end_seconds: float = Field(..., ge=0, allow_inf_nan=False, description="结束秒数")
+    description: str = Field(
+        ..., min_length=1, max_length=MAX_SEGMENT_DESCRIPTION_CHARS, description="分段描述"
+    )
 
 
 class AnnotationUpdateRequest(BaseModel):
@@ -291,16 +352,29 @@ class AnnotationUpdateRequest(BaseModel):
 
     写入后该记录的 indexed 标记自动失效，其既有索引条目被清除。"""
 
-    description: Optional[str] = Field(default=None, description="整段描述")
+    description: Optional[str] = Field(
+        default=None,
+        max_length=MAX_ANNOTATION_DESCRIPTION_CHARS,
+        description="整段描述",
+    )
     tags: Optional[List[str]] = Field(default=None, description="标签列表（整体替换）")
     segments: Optional[List[SegmentEditItem]] = Field(
-        default=None, description="分段列表（整体替换）"
+        default=None,
+        max_length=MAX_SEGMENT_COUNT,
+        description="分段列表（整体替换）",
     )
 
     @model_validator(mode="after")
     def require_at_least_one_field(self):
         if self.description is None and self.tags is None and self.segments is None:
             raise ValueError("至少提供一个可编辑字段（description / tags / segments）")
+        if self.description is not None:
+            self.description = validate_annotation_description(self.description)
+        if self.tags is not None:
+            self.tags = validate_annotation_tags(self.tags)
+        if self.segments is not None:
+            normalized = validate_segments([segment.model_dump() for segment in self.segments])
+            self.segments = [SegmentEditItem(**segment) for segment in normalized]
         return self
 
 

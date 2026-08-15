@@ -3,6 +3,11 @@ from sqlalchemy import select
 from typing import List, Optional
 from ..models import Tag
 from ..schemas import TagCreate, TagUpdate
+from src.video_agent.input_limits import (
+    validate_tag_description,
+    validate_tag_name,
+    validate_tag_value,
+)
 
 
 class TagManager:
@@ -33,16 +38,25 @@ class TagManager:
 
     @staticmethod
     def create_tag(db: Session, tag_data: TagCreate) -> Tag:
+        name = validate_tag_name(tag_data.name)
+        value = validate_tag_value(tag_data.value)
+        description = (
+            validate_tag_description(tag_data.description)
+            if tag_data.description is not None
+            else None
+        )
         existing = db.execute(
-            select(Tag).where((Tag.name == tag_data.name) | (Tag.value == tag_data.value))
+            select(Tag).where((Tag.name == name) | (Tag.value == value))
         ).scalar_one_or_none()
         if existing:
-            raise ValueError(f"Tag with name '{tag_data.name}' or value '{tag_data.value}' already exists")
+            raise ValueError(
+                f"Tag with name '{tag_data.name}' or value '{tag_data.value}' already exists"
+            )
 
         tag = Tag(
-            name=tag_data.name,
-            value=tag_data.value,
-            description=tag_data.description,
+            name=name,
+            value=value,
+            description=description,
             is_system=False,
             is_active=True,
         )
@@ -61,9 +75,9 @@ class TagManager:
             raise ValueError("Cannot deactivate system tags")
 
         if tag_data.name is not None:
-            tag.name = tag_data.name
+            tag.name = validate_tag_name(tag_data.name)
         if tag_data.description is not None:
-            tag.description = tag_data.description
+            tag.description = validate_tag_description(tag_data.description)
         if tag_data.is_active is not None:
             tag.is_active = tag_data.is_active
 

@@ -18,6 +18,12 @@ from typing import Any, Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.video_agent.input_limits import (
+    MAX_SEARCH_QUERY_CHARS,
+    DomainInputValidationError,
+    validate_search_query,
+)
+
 from ...models import VideoAnnotationRecord
 from ..knowledge.embedder import EmbedderError
 from ..knowledge.fts_store import FTSError
@@ -46,7 +52,12 @@ RETRIEVAL_TOOL_SPECS: tuple[ToolSpec, ...] = (
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "自然语言查询文本"},
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_SEARCH_QUERY_CHARS,
+                    "description": "自然语言查询文本",
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -85,9 +96,7 @@ RETRIEVAL_TOOL_SPECS: tuple[ToolSpec, ...] = (
         ),
         parameters={
             "type": "object",
-            "properties": {
-                "annotation_id": {"type": "integer", "description": "标注记录 ID"}
-            },
+            "properties": {"annotation_id": {"type": "integer", "description": "标注记录 ID"}},
             "required": ["annotation_id"],
         },
     ),
@@ -105,9 +114,7 @@ def _parse_tags(arguments: dict[str, Any]) -> list[str] | None:
     tags = arguments.get("tags")
     if tags is None:
         return None
-    if not isinstance(tags, list) or not all(
-        isinstance(tag, str) for tag in tags
-    ):
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
         raise RetrievalToolError("tags 必须是标签名列表。")
     return tags
 
@@ -155,8 +162,12 @@ def _handle_search(
     db: Session, service: KnowledgeService, arguments: dict[str, Any]
 ) -> dict[str, Any]:
     query = arguments.get("query")
-    if not isinstance(query, str) or not query.strip():
-        raise RetrievalToolError("检索需要提供 query（查询文本）。")
+    try:
+        query = validate_search_query(query)
+    except DomainInputValidationError as error:
+        if not isinstance(query, str) or not query.strip():
+            raise RetrievalToolError("检索需要提供 query（查询文本）。") from error
+        raise RetrievalToolError(str(error)) from error
 
     limit = _parse_limit(arguments)
     tags = _parse_tags(arguments)
@@ -166,7 +177,7 @@ def _handle_search(
 
     results = service.search(
         db,
-        query.strip(),
+        query,
         limit,
         tags=tags,
         min_duration=min_duration,
@@ -176,11 +187,10 @@ def _handle_search(
     return {
         "ok": True,
         "data": {
-            "query": query.strip(),
+            "query": query,
             "total": len(results),
             "results": [
-                _format_result(index, result)
-                for index, result in enumerate(results, start=1)
+                _format_result(index, result) for index, result in enumerate(results, start=1)
             ],
         },
     }
@@ -191,9 +201,7 @@ def _handle_reingest(
 ) -> dict[str, Any]:
     annotation_id = _parse_annotation_id(arguments)
     record = db.execute(
-        select(VideoAnnotationRecord).where(
-            VideoAnnotationRecord.id == annotation_id
-        )
+        select(VideoAnnotationRecord).where(VideoAnnotationRecord.id == annotation_id)
     ).scalar_one_or_none()
     if record is None:
         raise RetrievalToolError(f"标注记录 {annotation_id} 不存在。")
