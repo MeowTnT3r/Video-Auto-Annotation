@@ -142,7 +142,7 @@ def get_single_annotation(
     )
     annotation = result.scalar_one_or_none()
     if not annotation:
-        raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
+        raise HTTPException(status_code=404, detail=f"标注记录 {annotation_id} 不存在")
     return VideoAnnotationResponse.model_validate(annotation)
 
 
@@ -168,7 +168,7 @@ def delete_annotation(
 ):
     try:
         TaskManager.delete_annotation(db, annotation_id)
-        return MessageResponse(message=f"Annotation {annotation_id} deleted", success=True)
+        return MessageResponse(message=f"标注记录 {annotation_id} 已删除", success=True)
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except KeyframeAssetError as error:
@@ -192,7 +192,7 @@ def update_annotation(
     )
     annotation = result.scalar_one_or_none()
     if not annotation:
-        raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
+        raise HTTPException(status_code=404, detail=f"标注记录 {annotation_id} 不存在")
 
     candidate_description = (
         payload.description if payload.description is not None else annotation.description

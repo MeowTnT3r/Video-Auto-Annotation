@@ -261,6 +261,7 @@ python src/video_agent/main.py /path/to/your/videos --output /custom/output/resu
 | `VA_PORT` | `8000` | 服务器端口 |
 | `VA_RELOAD` | `0` | 是否启用自动重载（开发模式） |
 | `VA_CORS_ORIGINS` | 本机 8000、3000 来源 | 允许的前端 Origin，多个值用英文逗号分隔 |
+| `VA_KEYFRAME_THUMBNAIL_DIR` | `data/keyframe_thumbnails` | 标注记录持久关键帧缩略图目录；必须与临时提取目录分离 |
 
 ## AI 提供商
 

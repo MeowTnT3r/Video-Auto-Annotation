@@ -17,6 +17,7 @@ from src.video_agent.core.config import settings
 from web.backend.app import app
 from web.backend.database import Base
 from web.backend.models import Task, VideoAnnotationRecord
+from web.backend.services.keyframe_assets import KeyframeAssetError
 from web.backend.services.task_manager import TaskManager
 
 
@@ -323,7 +324,7 @@ def test_failed_thumbnail_batch_rolls_back_assets_and_cleans_extraction_temp(
         assert stored is not None and (stored.keyframes or []) == []
 
 
-def test_partial_cleanup_failure_keeps_record_for_an_idempotent_retry(
+def test_post_commit_cleanup_failure_leaves_retryable_tombstone(
     thumbnail_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     factory, tmp_path = thumbnail_app
@@ -367,13 +368,15 @@ def test_partial_cleanup_failure_keeps_record_for_an_idempotent_retry(
     with TestClient(app, raise_server_exceptions=False) as client:
         failed = client.delete(f"/api/annotations/video/{record_id}")
         assert failed.status_code == 500
-        assert asset.exists()
+        tombstones = list((tmp_path / "thumbnails" / ".trash").glob("annotation-1-*"))
+        assert len(tombstones) == 1
+        assert (tombstones[0] / str(record_id) / asset.name).exists()
         with factory() as db:
-            assert db.get(VideoAnnotationRecord, record_id) is not None
+            assert db.get(VideoAnnotationRecord, record_id) is None
 
         retried = client.delete(f"/api/annotations/video/{record_id}")
         assert retried.status_code == 200
-        assert not asset.exists()
+        assert not tombstones[0].exists()
         assert client.delete(f"/api/annotations/video/{record_id}").status_code == 404
 
 
@@ -422,3 +425,76 @@ def test_database_failure_discards_new_assets_and_preserves_pending_record(
     assert stored is not None
     assert stored.status == "processing"
     assert (stored.keyframes or []) == []
+
+
+def test_delete_database_failure_restores_thumbnail_and_record(
+    thumbnail_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory, tmp_path = thumbnail_app
+    with factory() as db:
+        task = Task(name="删除回滚", status="completed")
+        db.add(task)
+        db.flush()
+        record = VideoAnnotationRecord(
+            task_id=task.id,
+            file_path="video.mp4",
+            file_name="video.mp4",
+            status="completed",
+        )
+        db.add(record)
+        db.flush()
+        asset_dir = tmp_path / "thumbnails" / str(record.id)
+        asset_dir.mkdir(parents=True)
+        asset = asset_dir / "44444444444444444444444444444444.jpg"
+        asset.write_bytes(b"thumbnail")
+        record.keyframes = [
+            {
+                "frame_idx": 4,
+                "timestamp_sec": 0.4,
+                "thumbnail_url": f"/api/annotations/video/{record.id}/keyframes/{asset.name}",
+            }
+        ]
+        db.commit()
+        record_id = record.id
+        real_commit = db.commit
+
+        def fail_commit() -> None:
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(db, "commit", fail_commit)
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            TaskManager.delete_annotation(db, record_id)
+
+        assert asset.exists()
+        db.expire_all()
+        assert db.get(VideoAnnotationRecord, record_id) is not None
+        monkeypatch.setattr(db, "commit", real_commit)
+        assert TaskManager.delete_annotation(db, record_id) is True
+        assert not asset.exists()
+
+
+def test_late_worker_result_for_deleted_record_cannot_leave_orphan_assets(
+    db_session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("VA_KEYFRAME_THUMBNAIL_DIR", str(tmp_path / "thumbnails"))
+    source_dir = tmp_path / "late-worker-temp"
+    source_dir.mkdir()
+    source = source_dir / "frame.jpg"
+    source.write_bytes(b"thumbnail")
+
+    with pytest.raises(KeyframeAssetError, match="标注记录 999 不存在"):
+        TaskManager._update_record_success(
+            db_session,
+            999,
+            {
+                "description": "车辆驶过",
+                "tags": ["vehicle_movement"],
+                "segments": [],
+                "duration_seconds": 1.0,
+                "keyframes": [{"path": str(source), "frame_index": 9, "timestamp_seconds": 0.45}],
+                "temp_dir": str(source_dir),
+            },
+        )
+
+    assert not source_dir.exists()
+    assert not (tmp_path / "thumbnails" / "999").exists()

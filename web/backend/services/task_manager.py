@@ -4,11 +4,12 @@ import logging
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Callable, Dict, Any
+from typing import List, Optional, Callable, Dict, Any, cast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from sqlalchemy.orm import Session
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 
 from src.video_agent.input_limits import (
     validate_annotation_record_content,
@@ -31,10 +32,15 @@ from src.video_agent.utils.ai_client import AIClientError
 from .provider_registry import create_fallback_runner, ProviderConfigError
 from .knowledge.service import build_knowledge_service
 from .keyframe_assets import (
+    ExtractedKeyframe,
+    KeyframeAssetError,
+    PersistedKeyframe,
     delete_annotation_assets,
     discard_keyframes,
+    finalize_pending_deletions,
     persist_keyframes,
     prune_annotation_assets,
+    stage_asset_deletion,
 )
 from .video_input import (
     StagedUpload,
@@ -131,34 +137,57 @@ class TaskManager:
     def delete_task(db: Session, task_id: int) -> bool:
         task = TaskManager.get_task(db, task_id)
         if not task:
+            if finalize_pending_deletions("task", task_id):
+                return True
             raise ValueError(f"Task with id {task_id} not found")
 
-        if task.status == "processing":
+        if task.status == "processing" or TaskManager.is_task_running(task_id):
             TaskManager.cancel_task(task_id)
+            TaskManager._wait_for_task_stop(task_id)
+            db.expire_all()
+            task = TaskManager.get_task(db, task_id)
+            if not task:
+                if finalize_pending_deletions("task", task_id):
+                    return True
+                raise ValueError(f"Task with id {task_id} not found")
 
         annotations = TaskManager.get_task_annotations(db, task_id)
-        for annotation in annotations:
-            delete_annotation_assets(annotation.id)
+        staged = stage_asset_deletion(
+            (annotation.id for annotation in annotations), "task", task_id
+        )
+        try:
+            db.delete(task)
+            db.commit()
+        except Exception:
+            db.rollback()
+            staged.rollback()
+            raise
+        staged.finalize()
 
         upload_dir = os.path.join(UPLOAD_DIR, str(task_id))
         if os.path.isdir(upload_dir):
             shutil.rmtree(upload_dir, ignore_errors=True)
-
-        db.delete(task)
-        db.commit()
         return True
 
     @staticmethod
     def delete_annotation(db: Session, annotation_id: int) -> bool:
         annotation = db.get(VideoAnnotationRecord, annotation_id)
         if not annotation:
-            raise ValueError(f"Annotation with id {annotation_id} not found")
+            if finalize_pending_deletions("annotation", annotation_id):
+                return True
+            raise ValueError(f"标注记录 {annotation_id} 不存在")
 
         if annotation.indexed:
             build_knowledge_service(db).invalidate_annotation(db, annotation)
-        delete_annotation_assets(annotation_id)
-        db.delete(annotation)
-        db.commit()
+        staged = stage_asset_deletion([annotation_id], "annotation", annotation_id)
+        try:
+            db.delete(annotation)
+            db.commit()
+        except Exception:
+            db.rollback()
+            staged.rollback()
+            raise
+        staged.finalize()
         return True
 
     @staticmethod
@@ -187,6 +216,13 @@ class TaskManager:
             TaskManager._running_tasks[task_id] = False
         logger.info(f"Task {task_id} cancellation requested")
         return True
+
+    @staticmethod
+    def _wait_for_task_stop(task_id: int) -> None:
+        with TaskManager._lock:
+            thread = TaskManager._task_threads.get(task_id)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
 
     @staticmethod
     def is_task_running(task_id: int) -> bool:
@@ -478,7 +514,7 @@ class TaskManager:
 
     @staticmethod
     def _update_record_success(db: Session, record_id: int, result_data: Dict[str, Any]):
-        persisted_keyframes: List[Dict[str, Any]] = []
+        persisted_keyframes: List[PersistedKeyframe] = []
         try:
             description, tags, segments = validate_annotation_record_content(
                 result_data.get("description"),
@@ -486,24 +522,30 @@ class TaskManager:
                 result_data.get("segments", []),
                 duration_seconds=result_data.get("duration_seconds"),
             )
-            persisted_keyframes = persist_keyframes(record_id, result_data.get("keyframes", []))
-            db.execute(
-                update(VideoAnnotationRecord)
-                .where(VideoAnnotationRecord.id == record_id)
-                .values(
-                    status="completed",
-                    description=description,
-                    tags=tags,
-                    duration_seconds=result_data.get("duration_seconds"),
-                    is_abnormal=result_data.get("is_abnormal", False),
-                    abnormality_reason=result_data.get("abnormality_reason"),
-                    confidence_scores=result_data.get("confidence_scores"),
-                    segments=segments,
-                    keyframes=persisted_keyframes,
-                    provider_name=result_data.get("provider_name"),
-                    processing_timestamp=datetime.utcnow(),
-                )
+            raw_keyframes = cast(List[ExtractedKeyframe], result_data.get("keyframes", []))
+            persisted_keyframes = persist_keyframes(record_id, raw_keyframes)
+            update_result = cast(
+                CursorResult[Any],
+                db.execute(
+                    update(VideoAnnotationRecord)
+                    .where(VideoAnnotationRecord.id == record_id)
+                    .values(
+                        status="completed",
+                        description=description,
+                        tags=tags,
+                        duration_seconds=result_data.get("duration_seconds"),
+                        is_abnormal=result_data.get("is_abnormal", False),
+                        abnormality_reason=result_data.get("abnormality_reason"),
+                        confidence_scores=result_data.get("confidence_scores"),
+                        segments=segments,
+                        keyframes=persisted_keyframes,
+                        provider_name=result_data.get("provider_name"),
+                        processing_timestamp=datetime.utcnow(),
+                    )
+                ),
             )
+            if update_result.rowcount != 1:
+                raise KeyframeAssetError(f"标注记录 {record_id} 不存在，拒绝保留缩略图")
             db.commit()
         except Exception:
             db.rollback()
