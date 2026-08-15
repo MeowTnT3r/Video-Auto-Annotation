@@ -81,7 +81,7 @@ def build_frontend():
     return True
 
 
-def start_server(host="0.0.0.0", port=8000, reload=False):
+def start_server(host="127.0.0.1", port=8000, reload=False):
     print(f"\n{'='*50}")
     print(f"  Video Auto Annotation - Web Application")
     print(f"  Server: http://{host}:{port}")
@@ -113,9 +113,15 @@ def main():
         if proceed != "y":
             sys.exit(1)
 
-    host = os.environ.get("VA_HOST", "0.0.0.0")
+    host = os.environ.get("VA_HOST", "127.0.0.1")
     port = int(os.environ.get("VA_PORT", "8000"))
     reload = os.environ.get("VA_RELOAD", "0") == "1"
+
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        print(
+            "[WARN] 服务将暴露到本机之外。请只在受信局域网使用，"
+            "并通过 VA_CORS_ORIGINS 明确配置允许的前端来源。"
+        )
 
     start_server(host=host, port=port, reload=reload)
 

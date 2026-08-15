@@ -10,6 +10,7 @@ import os
 from .database import init_db, engine, Base
 from .models import Task, VideoAnnotationRecord, Tag, Setting
 from .services.ws_manager import ws_manager
+from .request_origin import RequestOriginProtectionMiddleware
 from .services.agent import (
     AgentRunRegistry,
     create_agent_checkpointer,
@@ -26,10 +27,11 @@ logger = logging.getLogger(__name__)
 
 FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
 
+_web_port = os.environ.get("VA_PORT", "8000")
 #: CORS 白名单（工单 03）：本机后端服务端口 + 前端开发服务器端口
 _DEFAULT_CORS_ORIGINS = [
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
+    f"http://localhost:{_web_port}",
+    f"http://127.0.0.1:{_web_port}",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
 ]
@@ -72,6 +74,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+app.add_middleware(
+    RequestOriginProtectionMiddleware,
+    allowed_origins=CORS_ALLOWED_ORIGINS,
 )
 
 
