@@ -6,7 +6,8 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+
+FileIdentity = tuple[int, int, int, int, int]
 
 
 class VideoInputError(ValueError):
@@ -37,12 +38,67 @@ class VideoInputPolicy:
 
 
 @dataclass(frozen=True)
+class StagedUpload:
+    """Upload metadata plus the route-owned directory that grants its provenance."""
+
+    source_path: Path
+    filename: str
+    staging_root: Path
+
+
+@dataclass(frozen=True)
 class ValidatedUpload:
     """An upload staging file whose name, kind, and size were validated."""
 
     source_path: Path
     filename: str
     size_bytes: int
+    identity: FileIdentity
+
+
+class VideoSizeBudget:
+    """One task's overflow-safe file and aggregate byte accounting."""
+
+    def __init__(self, policy: VideoInputPolicy) -> None:
+        self.policy = policy
+        self.total_bytes = 0
+
+    def add_chunk(
+        self, filename: str, file_bytes: int, chunk_bytes: int
+    ) -> int:
+        if file_bytes < 0 or chunk_bytes < 0:
+            raise _reject(
+                "file_changed",
+                f"Invalid video file size: {filename}",
+                f"视频文件大小无效：{filename}",
+            )
+        new_file_bytes = file_bytes + chunk_bytes
+        if new_file_bytes > self.policy.max_file_size_bytes:
+            raise _reject(
+                "file_too_large",
+                (
+                    "Video file exceeds the "
+                    f"{self.policy.max_file_size_bytes}-byte limit: {filename}"
+                ),
+                f"视频文件超过单文件大小限制：{filename}",
+                status_code=413,
+            )
+        # Subtraction fails closed without overflowing in fixed-width implementations.
+        if self.total_bytes > self.policy.max_task_size_bytes - chunk_bytes:
+            raise _reject(
+                "task_too_large",
+                (
+                    "Task videos exceed the "
+                    f"{self.policy.max_task_size_bytes}-byte total limit."
+                ),
+                "任务中的视频总大小超过限制。",
+                status_code=413,
+            )
+        self.total_bytes += chunk_bytes
+        return new_file_bytes
+
+    def add_file(self, filename: str, size_bytes: int) -> None:
+        self.add_chunk(filename, 0, size_bytes)
 
 
 def configured_video_input_policy() -> VideoInputPolicy:
@@ -169,26 +225,24 @@ def _ensure_unchanged(
             f"视频文件在校验期间发生变化：{display_name}",
         ) from error
 
-    identity_before = (
-        before.st_dev,
-        before.st_ino,
-        before.st_mode,
-        before.st_size,
-        before.st_mtime_ns,
-    )
-    identity_after = (
-        after.st_dev,
-        after.st_ino,
-        after.st_mode,
-        after.st_size,
-        after.st_mtime_ns,
-    )
+    identity_before = _file_identity(before)
+    identity_after = _file_identity(after)
     if identity_before != identity_after:
         raise _reject(
             "file_changed",
             f"Video file changed during validation: {display_name}",
             f"视频文件在校验期间发生变化：{display_name}",
         )
+
+
+def _file_identity(file_stat: os.stat_result) -> FileIdentity:
+    return (
+        file_stat.st_dev,
+        file_stat.st_ino,
+        file_stat.st_mode,
+        file_stat.st_size,
+        file_stat.st_mtime_ns,
+    )
 
 
 def _check_extension(filename: str, policy: VideoInputPolicy) -> None:
@@ -200,31 +254,6 @@ def _check_extension(filename: str, policy: VideoInputPolicy) -> None:
         )
 
 
-def _add_size(total: int, size: int, filename: str, policy: VideoInputPolicy) -> int:
-    if size < 0:
-        raise _reject(
-            "file_changed",
-            f"Invalid video file size: {filename}",
-            f"视频文件大小无效：{filename}",
-        )
-    if size > policy.max_file_size_bytes:
-        raise _reject(
-            "file_too_large",
-            f"Video file exceeds the {policy.max_file_size_bytes}-byte limit: {filename}",
-            f"视频文件超过单文件大小限制：{filename}",
-            status_code=413,
-        )
-    # Subtraction avoids overflow in fixed-width implementations and fails closed.
-    if total > policy.max_task_size_bytes - size:
-        raise _reject(
-            "task_too_large",
-            f"Task videos exceed the {policy.max_task_size_bytes}-byte total limit.",
-            "任务中的视频总大小超过限制。",
-            status_code=413,
-        )
-    return total + size
-
-
 def validate_local_video_paths(
     paths: list[str], policy: VideoInputPolicy | None = None
 ) -> list[str]:
@@ -234,7 +263,7 @@ def validate_local_video_paths(
     roots = _canonical_roots(active_policy)
     validated: list[str] = []
     seen: set[str] = set()
-    total_size = 0
+    budget = VideoSizeBudget(active_policy)
 
     for raw_path in paths:
         try:
@@ -270,7 +299,7 @@ def validate_local_video_paths(
 
         before = _stable_regular_file(resolved, raw_path)
         _check_extension(resolved.name, active_policy)
-        total_size = _add_size(total_size, before.st_size, raw_path, active_policy)
+        budget.add_file(raw_path, before.st_size)
         _ensure_unchanged(resolved, before, raw_path)
         validated.append(str(resolved))
 
@@ -278,7 +307,7 @@ def validate_local_video_paths(
 
 
 def validate_uploaded_video_files(
-    uploaded_files: list[dict[str, Any]],
+    uploaded_files: list[StagedUpload],
     policy: VideoInputPolicy | None = None,
 ) -> list[ValidatedUpload]:
     """Validate upload staging files without treating their temp paths as local inputs."""
@@ -288,20 +317,12 @@ def validate_uploaded_video_files(
     validated: list[ValidatedUpload] = []
     seen_names: set[str] = set()
     seen_sources: set[str] = set()
-    total_size = 0
+    budget = VideoSizeBudget(active_policy)
 
     for upload in uploaded_files:
-        source_value = upload.get("temp_path")
-        filename_value = upload.get("filename")
-        if not isinstance(source_value, str) or not source_value:
-            raise _reject(
-                "path_not_found",
-                "Uploaded video staging file is missing.",
-                "上传视频的临时文件不存在。",
-            )
+        filename_value = upload.filename
         if (
-            not isinstance(filename_value, str)
-            or not filename_value
+            not filename_value
             or Path(filename_value).name != filename_value
             or "/" in filename_value
             or "\\" in filename_value
@@ -323,13 +344,22 @@ def validate_uploaded_video_files(
         seen_names.add(name_key)
 
         try:
-            source = Path(source_value).resolve(strict=True)
+            staging_root = upload.staging_root.resolve(strict=True)
+            if not staging_root.is_dir():
+                raise OSError("upload staging root is not a directory")
+            source = upload.source_path.resolve(strict=True)
         except OSError as error:
             raise _reject(
                 "path_not_found",
                 f"Uploaded video staging file does not exist: {filename_value}",
                 f"上传视频的临时文件不存在：{filename_value}",
             ) from error
+        if not _is_within(source, (staging_root,)):
+            raise _reject(
+                "outside_upload_staging",
+                f"Uploaded video is outside its staging directory: {filename_value}",
+                f"上传视频不在受控临时目录内：{filename_value}",
+            )
         source_key = os.path.normcase(str(source))
         if source_key in seen_sources:
             raise _reject(
@@ -340,18 +370,23 @@ def validate_uploaded_video_files(
         seen_sources.add(source_key)
 
         before = _stable_regular_file(source, filename_value)
-        total_size = _add_size(
-            total_size, before.st_size, filename_value, active_policy
-        )
+        budget.add_file(filename_value, before.st_size)
         _ensure_unchanged(source, before, filename_value)
-        validated.append(ValidatedUpload(source, filename_value, before.st_size))
+        validated.append(
+            ValidatedUpload(
+                source,
+                filename_value,
+                before.st_size,
+                _file_identity(before),
+            )
+        )
 
     return validated
 
 
 def validate_task_video_inputs(
     local_paths: list[str],
-    uploaded_files: list[dict[str, Any]],
+    uploaded_files: list[StagedUpload],
     policy: VideoInputPolicy | None = None,
 ) -> tuple[list[str], list[ValidatedUpload]]:
     """Validate both input channels under one per-task size budget."""
@@ -359,15 +394,44 @@ def validate_task_video_inputs(
     active_policy = policy or configured_video_input_policy()
     local = validate_local_video_paths(local_paths, active_policy)
     uploads = validate_uploaded_video_files(uploaded_files, active_policy)
-    total_size = 0
+    budget = VideoSizeBudget(active_policy)
     for local_path in local:
         before = _stable_regular_file(Path(local_path), local_path)
-        total_size = _add_size(
-            total_size, before.st_size, local_path, active_policy
-        )
+        budget.add_file(local_path, before.st_size)
         _ensure_unchanged(Path(local_path), before, local_path)
     for upload in uploads:
-        total_size = _add_size(
-            total_size, upload.size_bytes, upload.filename, active_policy
-        )
+        budget.add_file(upload.filename, upload.size_bytes)
     return local, uploads
+
+
+def copy_validated_upload(
+    upload: ValidatedUpload,
+    destination: Path,
+    policy: VideoInputPolicy,
+) -> None:
+    """Copy one upload through a stable open handle and recheck its identity."""
+
+    budget = VideoSizeBudget(policy)
+    try:
+        with upload.source_path.open("rb") as source, destination.open("xb") as output:
+            before = os.fstat(source.fileno())
+            if _file_identity(before) != upload.identity:
+                raise _reject(
+                    "file_changed",
+                    f"Uploaded video changed before copy: {upload.filename}",
+                    f"上传视频在复制前发生变化：{upload.filename}",
+                )
+            copied = 0
+            while chunk := source.read(1024 * 1024):
+                copied = budget.add_chunk(upload.filename, copied, len(chunk))
+                output.write(chunk)
+            after = os.fstat(source.fileno())
+            if _file_identity(after) != upload.identity or copied != upload.size_bytes:
+                raise _reject(
+                    "file_changed",
+                    f"Uploaded video changed during copy: {upload.filename}",
+                    f"上传视频在复制期间发生变化：{upload.filename}",
+                )
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise

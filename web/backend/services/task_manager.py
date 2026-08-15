@@ -3,6 +3,7 @@ import shutil
 import logging
 import threading
 from datetime import datetime
+from pathlib import Path
 from typing import List, Optional, Callable, Dict, Any
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -23,7 +24,12 @@ from src.video_agent.providers import ProviderError
 from src.video_agent.utils.ai_client import AIClientError
 from .provider_registry import create_fallback_runner, ProviderConfigError
 from .knowledge.service import build_knowledge_service
-from .video_input import validate_task_video_inputs
+from .video_input import (
+    StagedUpload,
+    configured_video_input_policy,
+    copy_validated_upload,
+    validate_task_video_inputs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +51,12 @@ class TaskManager:
         db: Session,
         name: str,
         video_paths: Optional[List[str]] = None,
-        uploaded_files: Optional[List[Dict[str, str]]] = None,
+        uploaded_files: Optional[List[StagedUpload]] = None,
         max_workers: int = 5,
     ) -> Task:
+        input_policy = configured_video_input_policy()
         validated_paths, validated_uploads = validate_task_video_inputs(
-            video_paths or [], uploaded_files or []
+            video_paths or [], uploaded_files or [], input_policy
         )
         task = Task(
             name=name,
@@ -72,11 +79,9 @@ class TaskManager:
                 os.makedirs(created_upload_dir, exist_ok=False)
                 for upload in validated_uploads:
                     dest_path = os.path.join(created_upload_dir, upload.filename)
-                    shutil.copy2(upload.source_path, dest_path)
-                    if os.path.getsize(dest_path) != upload.size_bytes:
-                        raise ValueError(
-                            f"Uploaded video changed while being copied: {upload.filename}"
-                        )
+                    copy_validated_upload(
+                        upload, Path(dest_path), input_policy
+                    )
                     all_video_paths.append(dest_path)
 
             for video_path in all_video_paths:

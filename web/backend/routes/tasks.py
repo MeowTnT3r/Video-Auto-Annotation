@@ -16,9 +16,21 @@ from ..schemas import (
     MessageResponse,
 )
 from ..services.task_manager import TaskManager
-from ..services.video_input import VideoInputError, configured_video_input_policy
+from ..services.video_input import (
+    StagedUpload,
+    VideoInputError,
+    VideoSizeBudget,
+    configured_video_input_policy,
+)
 
 router = APIRouter(prefix="/api/tasks", tags=["Tasks"])
+
+
+def _video_input_http_exception(error: VideoInputError) -> HTTPException:
+    return HTTPException(
+        status_code=error.status_code,
+        detail={"code": error.code, "message": str(error)},
+    )
 
 
 def _task_to_response(task) -> TaskResponse:
@@ -88,10 +100,7 @@ def create_task(
         )
         return _task_to_response(task)
     except VideoInputError as error:
-        raise HTTPException(
-            status_code=error.status_code,
-            detail={"code": error.code, "message": str(error)},
-        ) from error
+        raise _video_input_http_exception(error) from error
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -108,12 +117,12 @@ async def create_task_with_upload(
     if video_paths:
         parsed_paths = [p.strip() for p in video_paths.split(",") if p.strip()]
 
-    uploaded_files = []
+    uploaded_files: list[StagedUpload] = []
     temp_dir = tempfile.mkdtemp(prefix="upload_")
 
     try:
         policy = configured_video_input_policy()
-        uploaded_total = 0
+        budget = VideoSizeBudget(policy)
         for index, f in enumerate(files):
             if not f.filename:
                 continue
@@ -121,33 +130,13 @@ async def create_task_with_upload(
             file_size = 0
             with temp_path.open("wb") as out:
                 while chunk := await f.read(1024 * 1024):
-                    file_size += len(chunk)
-                    if file_size > policy.max_file_size_bytes:
-                        raise VideoInputError(
-                            "file_too_large",
-                            (
-                                "Video file exceeds the "
-                                f"{policy.max_file_size_bytes}-byte limit: {f.filename}"
-                            ),
-                            f"视频文件超过单文件大小限制：{f.filename}",
-                            status_code=413,
-                        )
-                    if uploaded_total > policy.max_task_size_bytes - len(chunk):
-                        raise VideoInputError(
-                            "task_too_large",
-                            (
-                                "Task videos exceed the "
-                                f"{policy.max_task_size_bytes}-byte total limit."
-                            ),
-                            "任务中的视频总大小超过限制。",
-                            status_code=413,
-                        )
-                    uploaded_total += len(chunk)
+                    file_size = budget.add_chunk(
+                        f.filename, file_size, len(chunk)
+                    )
                     out.write(chunk)
-            uploaded_files.append({
-                "temp_path": str(temp_path),
-                "filename": f.filename,
-            })
+            uploaded_files.append(
+                StagedUpload(temp_path, f.filename, Path(temp_dir))
+            )
 
         task = TaskManager.create_task(
             db,
@@ -158,10 +147,7 @@ async def create_task_with_upload(
         )
         return _task_to_response(task)
     except VideoInputError as error:
-        raise HTTPException(
-            status_code=error.status_code,
-            detail={"code": error.code, "message": str(error)},
-        ) from error
+        raise _video_input_http_exception(error) from error
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
     finally:

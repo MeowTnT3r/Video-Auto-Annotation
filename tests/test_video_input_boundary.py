@@ -14,9 +14,12 @@ from web.backend.services.agent import TaskToolSet
 from web.backend.routes import tasks as task_routes
 from web.backend.services import task_manager as task_manager_module
 from web.backend.services.video_input import (
+    StagedUpload,
     VideoInputError,
     VideoInputPolicy,
+    copy_validated_upload,
     validate_local_video_paths,
+    validate_uploaded_video_files,
 )
 
 
@@ -326,3 +329,46 @@ def test_unsafe_upload_filename_cannot_escape_staging_directory(
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "unsafe_filename"
     assert not escaped.exists()
+
+
+def test_declared_upload_staging_root_cannot_smuggle_an_outside_file(
+    db_session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    input_root = tmp_path / "inputs"
+    input_root.mkdir()
+    staging_root = tmp_path / "staging"
+    staging_root.mkdir()
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"video")
+    monkeypatch.setattr(settings, "allowed_video_input_roots", [str(input_root)])
+
+    with pytest.raises(VideoInputError) as raised:
+        TaskManager.create_task(
+            db_session,
+            name="forged-upload",
+            uploaded_files=[StagedUpload(outside, "outside.mp4", staging_root)],
+        )
+
+    assert raised.value.code == "outside_upload_staging"
+    assert db_session.execute(select(Task)).scalars().all() == []
+
+
+def test_upload_changed_after_validation_is_not_copied(
+    tmp_path: Path,
+) -> None:
+    input_root = tmp_path / "inputs"
+    input_root.mkdir()
+    staging_root = tmp_path / "staging"
+    staging_root.mkdir()
+    source = staging_root / "staged"
+    source.write_bytes(b"first")
+    policy = _policy(input_root)
+    upload = StagedUpload(source, "clip.mp4", staging_root)
+    validated = validate_uploaded_video_files([upload], policy)[0]
+    source.write_bytes(b"other")
+
+    with pytest.raises(VideoInputError) as raised:
+        copy_validated_upload(validated, tmp_path / "copied.mp4", policy)
+
+    assert raised.value.code == "file_changed"
+    assert not (tmp_path / "copied.mp4").exists()

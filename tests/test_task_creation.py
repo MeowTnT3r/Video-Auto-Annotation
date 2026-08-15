@@ -17,6 +17,7 @@ from src.video_agent.core.config import settings
 from web.backend.services import task_manager as task_manager_module
 from web.backend.services.task_manager import TaskManager
 from web.backend.services.video_input import VideoInputError
+from web.backend.services.video_input import StagedUpload
 from web.backend.models import Task
 
 
@@ -36,7 +37,7 @@ class TestCreateTaskTotalVideos:
             task = TaskManager.create_task(
                 db,
                 name="smoke-task",
-                uploaded_files=[{"temp_path": str(source), "filename": "sample.mp4"}],
+                uploaded_files=[StagedUpload(source, "sample.mp4", tmp_path)],
             )
             assert task.total_videos == 1
         finally:
