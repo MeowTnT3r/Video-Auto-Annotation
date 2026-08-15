@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 
 from langgraph.types import StreamWriter
@@ -19,20 +20,27 @@ logger = logging.getLogger(__name__)
 ToolHandler = TypeVar("ToolHandler")
 
 
+@dataclass(frozen=True)
+class ToolFailure:
+    """Internal failure outcome kept distinct from a successful tool payload."""
+
+    error: str
+
+
 def execute_registered_tool(
     *,
     name: str,
     arguments: dict[str, Any],
     handlers: dict[str, ToolHandler],
-    invoke: Callable[[ToolHandler, dict[str, Any]], dict[str, Any]],
+    invoke: Callable[[ToolHandler, dict[str, Any]], dict[str, Any] | ToolFailure],
 ) -> dict[str, Any]:
     """Look up and invoke one tool, preserving the public result envelope."""
     handler = handlers.get(name)
     if handler is None:
         return {"ok": False, "error": f"未知工具：{name}"}
     result = invoke(handler, arguments)
-    if result.get("ok") is False:
-        return result
+    if isinstance(result, ToolFailure):
+        return {"ok": False, "error": result.error}
     return {"ok": True, "data": result}
 
 

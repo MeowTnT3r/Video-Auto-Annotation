@@ -20,7 +20,7 @@ from src.video_agent.input_limits import MAX_TASK_NAME_CHARS
 from ..task_manager import TaskManager
 from ..video_input import VideoInputError
 from .session_lifecycle import execute_with_owned_session
-from .tool_execution import execute_registered_tool
+from .tool_execution import ToolFailure, execute_registered_tool
 
 logger = logging.getLogger(__name__)
 
@@ -254,15 +254,15 @@ class TaskToolSet:
         handler: TaskHandler,
         arguments: dict[str, Any],
         db: Session,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | ToolFailure:
         try:
             return handler(db, arguments)
         except VideoInputError as error:
-            return {"ok": False, "error": error.chinese_message}
+            return ToolFailure(error.chinese_message)
         except DomainInputValidationError as error:
-            return {"ok": False, "error": str(error)}
+            return ToolFailure(str(error))
         except TaskToolError as error:
-            return {"ok": False, "error": str(error)}
+            return ToolFailure(str(error))
         except Exception:
             logger.exception("Task tool %s failed unexpectedly", name)
-            return {"ok": False, "error": "任务操作失败，请稍后重试。"}
+            return ToolFailure("任务操作失败，请稍后重试。")

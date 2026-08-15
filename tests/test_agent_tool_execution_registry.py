@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from web.backend.services.agent.tool_execution import execute_registered_tool
+from web.backend.services.agent.tool_execution import ToolFailure, execute_registered_tool
 
 
 def test_registered_tool_is_invoked_with_arguments_and_success_is_wrapped() -> None:
@@ -43,10 +43,21 @@ def test_registered_tool_preserves_toolset_specific_failure_result() -> None:
         name="create_task",
         arguments={},
         handlers={"create_task": object()},
-        invoke=lambda handler, arguments: {
-            "ok": False,
-            "error": "任务数据库当前不可用。",
-        },
+        invoke=lambda handler, arguments: ToolFailure("任务数据库当前不可用。"),
     )
 
     assert result == {"ok": False, "error": "任务数据库当前不可用。"}
+
+
+def test_registered_tool_does_not_infer_failure_from_payload_keys() -> None:
+    result = execute_registered_tool(
+        name="inspect",
+        arguments={},
+        handlers={"inspect": object()},
+        invoke=lambda handler, arguments: {"ok": False, "status": "healthy"},
+    )
+
+    assert result == {
+        "ok": True,
+        "data": {"ok": False, "status": "healthy"},
+    }

@@ -45,7 +45,7 @@ from ..tag_manager import TagManager
 from .session_lifecycle import execute_with_owned_session
 from .store import write_memory
 from .task_tools import ToolSpec
-from .tool_execution import execute_registered_tool
+from .tool_execution import ToolFailure, execute_registered_tool
 
 logger = logging.getLogger(__name__)
 
@@ -307,26 +307,26 @@ class SettingsTagToolSet:
         handler: SettingsHandler,
         arguments: dict[str, Any],
         db: Session,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | ToolFailure:
         try:
             return handler(db, arguments)
         except (SettingsTagToolError, ValueError) as error:
-            return {"ok": False, "error": str(error)}
+            return ToolFailure(str(error))
         except Exception:
             db.rollback()
             logger.exception("设置/标签工具 %s 执行失败", name)
-            return {"ok": False, "error": "设置或标签操作失败，请稍后重试。"}
+            return ToolFailure("设置或标签操作失败，请稍后重试。")
 
-    def _remember_memory(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def _remember_memory(self, arguments: dict[str, Any]) -> dict[str, Any] | ToolFailure:
         if self._store is None:
-            return {"ok": False, "error": "长期记忆服务当前不可用。"}
+            return ToolFailure("长期记忆服务当前不可用。")
         key = arguments.get("key")
         text = arguments.get("text")
         try:
             write_memory(self._store, cast(str, key), cast(str, text))
         except AgentInputValidationError as error:
-            return {"ok": False, "error": str(error)}
+            return ToolFailure(str(error))
         except Exception:
             logger.exception("长期记忆写入失败")
-            return {"ok": False, "error": "长期记忆写入失败，请稍后重试。"}
+            return ToolFailure("长期记忆写入失败，请稍后重试。")
         return {"key": key, "memory": text}

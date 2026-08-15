@@ -35,7 +35,7 @@ from ..knowledge.service import (
 from ..knowledge.vector_store import VectorStoreError
 from .session_lifecycle import execute_with_owned_session
 from .task_tools import ToolSpec
-from .tool_execution import execute_registered_tool
+from .tool_execution import ToolFailure, execute_registered_tool
 
 logger = logging.getLogger(__name__)
 
@@ -260,22 +260,22 @@ class RetrievalToolSet:
         handler: RetrievalHandler,
         arguments: dict[str, Any],
         db: Session,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | ToolFailure:
         try:
             service = self._ensure_service(db)
         except (EmbedderError, VectorStoreError) as error:
             logger.warning("知识库组装失败，检索工具不可用: %s", error)
-            return {"ok": False, "error": f"知识库不可用：{error}"}
+            return ToolFailure(f"知识库不可用：{error}")
         try:
             return handler(db, service, arguments)
         except RetrievalToolError as error:
-            return {"ok": False, "error": str(error)}
+            return ToolFailure(str(error))
         except (EmbedderError, VectorStoreError, FTSError) as error:
             logger.warning("检索工具 %s 知识库不可用: %s", name, error)
-            return {"ok": False, "error": f"知识库不可用：{error}"}
+            return ToolFailure(f"知识库不可用：{error}")
         except Exception:
             logger.exception("检索工具 %s 执行失败", name)
-            return {"ok": False, "error": "检索操作失败，请稍后重试。"}
+            return ToolFailure("检索操作失败，请稍后重试。")
 
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return execute_registered_tool(
