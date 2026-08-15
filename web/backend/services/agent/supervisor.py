@@ -8,13 +8,14 @@ sub-agents (function-calling loops over thin business-capability wrappers).
 from __future__ import annotations
 
 import json
-from collections.abc import Hashable, Iterator, Sequence
+from collections.abc import Callable, Hashable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
 
+from ...input_limits import MAX_MEMORY_WRITES_PER_TURN
 from .service import (
     AgentService,
     ChatTurn,
@@ -227,6 +228,7 @@ def _run_tool_loop(
     last successful call of a given tool without duplicating the loop.
     """
     steps = 0
+    memory_writes = 0
     results: list[tuple[str, dict[str, Any]]] = []
     while steps < MAX_TOOL_STEPS:
         calls = invoke_chat_model(
@@ -234,17 +236,33 @@ def _run_tool_loop(
         )
         if not calls:
             break
+        memory_limit_reached = False
         for call in calls:
+            operation: Callable[[], dict[str, Any]]
+            if call.name == "remember_memory" and memory_writes >= MAX_MEMORY_WRITES_PER_TURN:
+                operation = lambda: {
+                    "ok": False,
+                    "error": ("单次对话最多写入 " f"{MAX_MEMORY_WRITES_PER_TURN} 条长期记忆。"),
+                }
+                memory_limit_reached = True
+            else:
+                if call.name == "remember_memory":
+                    memory_writes += 1
+                operation = lambda: tools.execute(call.name, call.arguments)
             result, safe_result = execute_tool_with_events(
                 name=call.name,
                 arguments=call.arguments,
-                operation=lambda: tools.execute(call.name, call.arguments),
+                operation=operation,
                 failure_message="工具执行失败，请稍后重试。",
                 writer=writer,
             )
             results.append((call.name, result))
             prompt = f"{prompt}\n\n{_render_tool_result(call.name, safe_result)}"
+            if memory_limit_reached:
+                break
         steps += 1
+        if memory_limit_reached:
+            break
     return prompt, steps, results
 
 
@@ -272,9 +290,7 @@ def _run_standard_tool_agent(
 ) -> dict[str, object]:
     """Run the common prompt → tool loop → streamed answer sub-agent shape."""
     prompt = _base_prompt(state["messages"], store)
-    prompt, steps, _results = _run_tool_loop(
-        model, tools, prompt, system_prompt, writer
-    )
+    prompt, steps, _results = _run_tool_loop(model, tools, prompt, system_prompt, writer)
     if steps >= MAX_TOOL_STEPS:
         writer(loop_failure_answer)
         return {"messages": [{"role": "assistant", "content": loop_failure_answer}]}
@@ -312,9 +328,7 @@ def build_supervisor_agent_service(
     def supervisor(state: SupervisorState) -> dict[str, str]:
         return {
             "route": parse_agent_route(
-                invoke_chat_model(
-                    lambda: model.classify(_latest_user_message(state["messages"]))
-                )
+                invoke_chat_model(lambda: model.classify(_latest_user_message(state["messages"])))
             )
         }
 
@@ -361,8 +375,7 @@ def build_supervisor_agent_service(
 
         if last_search is not None:
             prompt = (
-                f"{prompt}\n\n请根据上述检索结果回答用户问题，"
-                "并在回答中引用来源编号（如 [1]）。"
+                f"{prompt}\n\n请根据上述检索结果回答用户问题，" "并在回答中引用来源编号（如 [1]）。"
             )
 
         deltas = list(stream_model_reply(model, prompt))
@@ -403,9 +416,7 @@ def build_supervisor_agent_service(
             writer(item)
             if isinstance(item, str):
                 text_items.append(item)
-        return {
-            "messages": [{"role": "assistant", "content": "\n\n".join(text_items)}]
-        }
+        return {"messages": [{"role": "assistant", "content": "\n\n".join(text_items)}]}
 
     builder = StateGraph(SupervisorState)
     builder.add_node("supervisor", supervisor)

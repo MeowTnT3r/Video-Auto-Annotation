@@ -22,6 +22,7 @@ from .checkpoint import get_agent_state_path
 
 #: 长期记忆统一命名空间（本地单用户部署，无多租户隔离）
 DEFAULT_MEMORY_NAMESPACE = ("memory",)
+_MEMORY_WRITE_LOCK = threading.Lock()
 
 
 class LongTermMemoryStore:
@@ -80,13 +81,14 @@ def write_memory(
     validate_memory_namespace(namespace)
     validate_memory_key(key)
     validate_memory_text(text)
-    if store.get(namespace, key) is None:
-        items = store.search(namespace, limit=MAX_MEMORY_ITEMS_PER_NAMESPACE)
-        if len(items) >= MAX_MEMORY_ITEMS_PER_NAMESPACE:
-            raise AgentInputValidationError(
-                "单个长期记忆 namespace 不能超过 " f"{MAX_MEMORY_ITEMS_PER_NAMESPACE} 条。"
-            )
-    store.put(namespace, key, {"memory": text})
+    with _MEMORY_WRITE_LOCK:
+        if store.get(namespace, key) is None:
+            items = store.search(namespace, limit=MAX_MEMORY_ITEMS_PER_NAMESPACE)
+            if len(items) >= MAX_MEMORY_ITEMS_PER_NAMESPACE:
+                raise AgentInputValidationError(
+                    "单个长期记忆 namespace 不能超过 " f"{MAX_MEMORY_ITEMS_PER_NAMESPACE} 条。"
+                )
+        store.put(namespace, key, {"memory": text})
 
 
 def recall_memories(

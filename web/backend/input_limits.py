@@ -11,6 +11,7 @@ MAX_MEMORY_KEY_CHARS = 128
 MAX_MEMORY_TEXT_CHARS = 4_096
 MAX_MEMORY_TEXT_BYTES = 8 * 1024
 MAX_MEMORY_ITEMS_PER_NAMESPACE = 100
+MAX_MEMORY_WRITES_PER_TURN = 4
 MAX_RECALLED_MEMORY_ITEMS = 20
 MAX_RECALLED_MEMORY_BYTES = 32 * 1024
 _SAFE_THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -21,17 +22,36 @@ class AgentInputValidationError(ValueError):
     """An Agent input is unsafe to place in a prompt or state namespace."""
 
 
+def _validate_bounded_text(
+    value: str,
+    *,
+    label: str,
+    max_chars: int,
+    max_bytes: int,
+) -> str:
+    if not isinstance(value, str):
+        raise AgentInputValidationError(f"{label}必须是字符串。")
+    if not value.strip():
+        raise AgentInputValidationError(f"{label}不能为空或只包含空白字符。")
+    if len(value) > max_chars:
+        raise AgentInputValidationError(f"{label}不能超过 {max_chars} 个字符。")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise AgentInputValidationError(f"{label}必须是有效的 Unicode 文本。") from error
+    if len(encoded) > max_bytes:
+        raise AgentInputValidationError(f"{label}编码后不能超过 {max_bytes} 字节。")
+    return value
+
+
 def validate_chat_message(value: str) -> str:
     """Reject a user message before it reaches Agent state or a Provider."""
-    if not isinstance(value, str):
-        raise AgentInputValidationError("用户消息必须是字符串。")
-    if not value.strip():
-        raise AgentInputValidationError("用户消息不能为空或只包含空白字符。")
-    if len(value) > MAX_CHAT_MESSAGE_CHARS:
-        raise AgentInputValidationError(f"用户消息不能超过 {MAX_CHAT_MESSAGE_CHARS} 个字符。")
-    if len(value.encode("utf-8")) > MAX_CHAT_MESSAGE_BYTES:
-        raise AgentInputValidationError(f"用户消息编码后不能超过 {MAX_CHAT_MESSAGE_BYTES} 字节。")
-    return value
+    return _validate_bounded_text(
+        value,
+        label="用户消息",
+        max_chars=MAX_CHAT_MESSAGE_CHARS,
+        max_bytes=MAX_CHAT_MESSAGE_BYTES,
+    )
 
 
 def validate_thread_id(value: str) -> str:
@@ -79,14 +99,9 @@ def validate_memory_key(key: str) -> str:
 
 def validate_memory_text(text: str) -> str:
     """Validate text before it can be persisted or injected into a prompt."""
-    if not isinstance(text, str):
-        raise AgentInputValidationError("长期记忆内容必须是字符串。")
-    if not text.strip():
-        raise AgentInputValidationError("长期记忆内容不能为空或只包含空白字符。")
-    if len(text) > MAX_MEMORY_TEXT_CHARS:
-        raise AgentInputValidationError(f"长期记忆内容不能超过 {MAX_MEMORY_TEXT_CHARS} 个字符。")
-    if len(text.encode("utf-8")) > MAX_MEMORY_TEXT_BYTES:
-        raise AgentInputValidationError(
-            f"长期记忆内容编码后不能超过 {MAX_MEMORY_TEXT_BYTES} 字节。"
-        )
-    return text
+    return _validate_bounded_text(
+        text,
+        label="长期记忆内容",
+        max_chars=MAX_MEMORY_TEXT_CHARS,
+        max_bytes=MAX_MEMORY_TEXT_BYTES,
+    )

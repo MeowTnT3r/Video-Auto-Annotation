@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Sequence
+from typing import Any, Sequence, cast
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -273,12 +273,8 @@ class SettingsTagToolSet:
             return {"ok": False, "error": "长期记忆服务当前不可用。"}
         key = arguments.get("key")
         text = arguments.get("text")
-        if not isinstance(key, str) or not key.strip():
-            return {"ok": False, "error": "记忆写入需要有效的 key（记忆标识）。"}
-        if not isinstance(text, str) or not text.strip():
-            return {"ok": False, "error": "记忆写入需要有效的 text（偏好或事实）。"}
         try:
-            write_memory(self._store, key, text)
+            write_memory(self._store, cast(str, key), cast(str, text))
         except AgentInputValidationError as error:
             return {"ok": False, "error": str(error)}
         except Exception:
