@@ -16,6 +16,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
 
 from ...input_limits import MAX_MEMORY_WRITES_PER_TURN
+from .formatting import format_seconds
 from .service import (
     AgentService,
     ChatTurn,
@@ -177,13 +178,6 @@ def _render_tool_result(name: str, result: dict[str, Any]) -> str:
     return f"工具 {name} 调用失败：{error}"
 
 
-def _format_seconds(value: Any) -> str:
-    try:
-        return f"{float(value):g}"
-    except (TypeError, ValueError):
-        return str(value)
-
-
 def _render_citations(results: Sequence[dict[str, Any]]) -> str:
     """Deterministic source-citation footer derived from actual search hits."""
     if not results:
@@ -197,7 +191,7 @@ def _render_citations(results: Sequence[dict[str, Any]]) -> str:
         start = result.get("start_seconds")
         end = result.get("end_seconds")
         if start is not None and end is not None:
-            detail = f"，分段 {_format_seconds(start)}–{_format_seconds(end)} 秒"
+            detail = f"，分段 {format_seconds(start)}–{format_seconds(end)} 秒"
         lines.append(f"{number}. {file_name}（标注记录 #{annotation_id}{detail}）")
     return "\n".join(lines)
 

@@ -33,8 +33,9 @@ from ..knowledge.service import (
     build_knowledge_service,
 )
 from ..knowledge.vector_store import VectorStoreError
-from .task_tools import ToolSpec
 from .session_lifecycle import execute_with_owned_session
+from .task_tools import ToolSpec
+from .tool_execution import execute_registered_tool
 
 logger = logging.getLogger(__name__)
 
@@ -186,14 +187,9 @@ def _handle_search(
         granularity=granularity,
     )
     return {
-        "ok": True,
-        "data": {
-            "query": query,
-            "total": len(results),
-            "results": [
-                _format_result(index, result) for index, result in enumerate(results, start=1)
-            ],
-        },
+        "query": query,
+        "total": len(results),
+        "results": [_format_result(index, result) for index, result in enumerate(results, start=1)],
     }
 
 
@@ -209,13 +205,10 @@ def _handle_reingest(
 
     outcome = service.ingest_annotation(db, record)
     return {
-        "ok": True,
-        "data": {
-            "annotation_id": annotation_id,
-            "status": outcome.status,
-            "indexed": record.indexed,
-            "reason": outcome.reason,
-        },
+        "annotation_id": annotation_id,
+        "status": outcome.status,
+        "indexed": record.indexed,
+        "reason": outcome.reason,
     }
 
 
@@ -285,12 +278,14 @@ class RetrievalToolSet:
             return {"ok": False, "error": "检索操作失败，请稍后重试。"}
 
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        handler: RetrievalHandler | None = _HANDLERS.get(name)
-        if handler is None:
-            return {"ok": False, "error": f"未知工具：{name}"}
-        return execute_with_owned_session(
-            db=self._db,
-            session_factory=self._session_factory,
-            unavailable_error="知识库数据库当前不可用。",
-            operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+        return execute_registered_tool(
+            name=name,
+            arguments=arguments,
+            handlers=_HANDLERS,
+            invoke=lambda handler, arguments: execute_with_owned_session(
+                db=self._db,
+                session_factory=self._session_factory,
+                unavailable_error="知识库数据库当前不可用。",
+                operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+            ),
         )

@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from langgraph.types import StreamWriter
 
@@ -15,6 +15,25 @@ from .cancellation import (
 from .events import TOOL_FAILURE_CODE
 
 logger = logging.getLogger(__name__)
+
+ToolHandler = TypeVar("ToolHandler")
+
+
+def execute_registered_tool(
+    *,
+    name: str,
+    arguments: dict[str, Any],
+    handlers: dict[str, ToolHandler],
+    invoke: Callable[[ToolHandler, dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """Look up and invoke one tool, preserving the public result envelope."""
+    handler = handlers.get(name)
+    if handler is None:
+        return {"ok": False, "error": f"未知工具：{name}"}
+    result = invoke(handler, arguments)
+    if result.get("ok") is False:
+        return result
+    return {"ok": True, "data": result}
 
 
 def execute_tool_with_events(

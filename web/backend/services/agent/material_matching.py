@@ -9,15 +9,15 @@ from typing import Annotated, Any, Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, StreamWriter
 
+from .formatting import format_seconds
 from .service import invoke_chat_model
 from .tool_execution import execute_tool_with_events
 
-
 MATERIAL_DECOMPOSITION_SYSTEM_PROMPT = (
     "你是视频剪辑的分镜拆解助手。把用户脚本拆成可独立检索素材的分镜，"
-    "只输出 JSON 对象，格式为 {\"storyboards\": [{\"semantic_description\": "
-    "\"用于检索的语义描述\", \"domain_tags\": [\"领域标签\"], "
-    "\"duration_seconds\": 5, \"scene\": \"场景\"}]}。"
+    '只输出 JSON 对象，格式为 {"storyboards": [{"semantic_description": '
+    '"用于检索的语义描述", "domain_tags": ["领域标签"], '
+    '"duration_seconds": 5, "scene": "场景"}]}。'
     "不要省略任何字段；无法判断时 domain_tags 使用空列表，duration_seconds 使用 null。"
 )
 
@@ -120,20 +120,13 @@ def render_storyboard_plan(storyboards: Sequence[StoryboardQuery]) -> str:
     return "\n".join(lines)
 
 
-def _format_seconds(value: Any) -> str:
-    try:
-        return f"{float(value):g}"
-    except (TypeError, ValueError):
-        return str(value)
-
-
 def _render_candidate(result: dict[str, Any]) -> str:
     file_name = str(result.get("file_name") or "未知文件")
     annotation_id = result.get("annotation_id")
     start = result.get("start_seconds")
     end = result.get("end_seconds")
     if start is not None and end is not None:
-        location = f"，分段 {_format_seconds(start)}–{_format_seconds(end)} 秒"
+        location = f"，分段 {format_seconds(start)}–{format_seconds(end)} 秒"
     else:
         location = "，未提供分段时间"
     description = str(result.get("segment_description") or "命中相关素材")
@@ -179,7 +172,7 @@ def _recommendation_reason(candidate: dict[str, Any]) -> str:
     else:
         start, end = segment_range
         availability_text = (
-            f"命中分段 {_format_seconds(start)}–{_format_seconds(end)} 秒，可直接定位使用"
+            f"命中分段 {format_seconds(start)}–{format_seconds(end)} 秒，可直接定位使用"
         )
     return f"相关度 {relevance_text}；{availability_text}"
 
@@ -222,12 +215,8 @@ def _rank_and_deduplicate(
                 )
             )
 
-    candidates.sort(
-        key=lambda item: (-item[0], -item[1], item[2], item[3])
-    )
-    selected: dict[int, list[dict[str, Any]]] = {
-        index: [] for index in range(len(ordered_matches))
-    }
+    candidates.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+    selected: dict[int, list[dict[str, Any]]] = {index: [] for index in range(len(ordered_matches))}
     seen_materials: set[tuple[str, str]] = set()
     for _, _, match_position, _, candidate in candidates:
         if len(selected[match_position]) >= top_n:
@@ -273,9 +262,7 @@ def render_material_matches(matches: Sequence[dict[str, Any]]) -> str:
             continue
         lines.append(f"分镜 {index}：")
         lines.extend(
-            _render_candidate(candidate)
-            for candidate in candidates
-            if isinstance(candidate, dict)
+            _render_candidate(candidate) for candidate in candidates if isinstance(candidate, dict)
         )
     return "\n".join(lines)
 
@@ -291,9 +278,7 @@ def build_material_matching_subgraph(
         writer: StreamWriter,
     ) -> dict[str, object]:
         storyboards = normalize_storyboards(
-            invoke_chat_model(
-                lambda: model.decompose_storyboards(state.get("script", ""))
-            )
+            invoke_chat_model(lambda: model.decompose_storyboards(state.get("script", "")))
         )
         output = render_storyboard_plan(storyboards)
         writer(output)

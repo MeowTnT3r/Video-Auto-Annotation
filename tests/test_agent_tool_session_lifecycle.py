@@ -38,6 +38,14 @@ class ExplodingSession(TrackingSession):
         raise RuntimeError("database exploded")
 
 
+class RollbackTrackingSession(ExplodingSession):
+    rollback_threads: list[int] = []
+
+    def rollback(self) -> None:
+        self.rollback_threads.append(get_ident())
+        super().rollback()
+
+
 def _run_in_worker(operation):
     result: list[dict[str, Any]] = []
     worker = Thread(target=lambda: result.append(operation()))
@@ -95,6 +103,21 @@ def test_settings_tool_closes_execution_session_after_domain_failure(db_session)
 
     assert result["ok"] is False
     assert TrackingSession.created_threads == [worker_ident]
+    assert TrackingSession.closed_threads == [worker_ident]
+
+
+def test_settings_tool_rolls_back_unexpected_database_failure(db_session) -> None:
+    TrackingSession.created_threads = []
+    TrackingSession.closed_threads = []
+    RollbackTrackingSession.rollback_threads = []
+    factory = sessionmaker(bind=db_session.get_bind(), class_=RollbackTrackingSession)
+
+    result, worker_ident = _run_in_worker(
+        lambda: SettingsTagToolSet(session_factory=factory).execute("list_tags", {})
+    )
+
+    assert result == {"ok": False, "error": "设置或标签操作失败，请稍后重试。"}
+    assert RollbackTrackingSession.rollback_threads == [worker_ident]
     assert TrackingSession.closed_threads == [worker_ident]
 
 

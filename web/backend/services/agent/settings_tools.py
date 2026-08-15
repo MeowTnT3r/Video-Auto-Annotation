@@ -42,9 +42,10 @@ from ..provider_registry import (
 )
 from ..secret_store import redact_sensitive_fields
 from ..tag_manager import TagManager
-from .store import write_memory
 from .session_lifecycle import execute_with_owned_session
+from .store import write_memory
 from .task_tools import ToolSpec
+from .tool_execution import execute_registered_tool
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +165,7 @@ def _require_tag_id(arguments: dict[str, Any]) -> int:
 def _handle_list_tags(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
     active_only = _require_bool(arguments, "active_only", False)
     tags = TagManager.get_all_tags(db, active_only=active_only)
-    return {"ok": True, "data": {"total": len(tags), "tags": [_tag_data(tag) for tag in tags]}}
+    return {"total": len(tags), "tags": [_tag_data(tag) for tag in tags]}
 
 
 def _handle_create_tag(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -172,7 +173,7 @@ def _handle_create_tag(db: Session, arguments: dict[str, Any]) -> dict[str, Any]
         request = TagCreate.model_validate(arguments)
     except ValidationError as error:
         raise SettingsTagToolError("创建标签需要有效的 name、value 和可选 description。") from error
-    return {"ok": True, "data": _tag_data(TagManager.create_tag(db, request))}
+    return _tag_data(TagManager.create_tag(db, request))
 
 
 def _handle_set_tag_active(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -183,7 +184,7 @@ def _handle_set_tag_active(db: Session, arguments: dict[str, Any]) -> dict[str, 
         tag_id,
         TagUpdate(name=None, description=None, is_active=is_active),
     )
-    return {"ok": True, "data": _tag_data(tag)}
+    return _tag_data(tag)
 
 
 def _parse_json_list(raw: str | None, label: str) -> list[Any]:
@@ -240,17 +241,14 @@ def _handle_provider_status(db: Session, arguments: dict[str, Any]) -> dict[str,
         "api_key": "***" if chat_api_key else "",
     }
     return {
-        "ok": True,
-        "data": {
-            "visual": {
-                "configured": visual_valid,
-                "diagnostic": visual_diagnostic,
-                "current": current,
-                "fallback_chain": fallback_chain,
-                "presets": presets,
-            },
-            "chat": chat,
+        "visual": {
+            "configured": visual_valid,
+            "diagnostic": visual_diagnostic,
+            "current": current,
+            "fallback_chain": fallback_chain,
+            "presets": presets,
         },
+        "chat": chat,
     }
 
 
@@ -285,15 +283,22 @@ class SettingsTagToolSet:
 
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == REMEMBER_MEMORY_TOOL_SPEC.name:
-            return self._remember_memory(arguments)
-        handler = _HANDLERS.get(name)
-        if handler is None:
-            return {"ok": False, "error": f"未知工具：{name}"}
-        return execute_with_owned_session(
-            db=self._db,
-            session_factory=self._session_factory,
-            unavailable_error="设置数据库当前不可用。",
-            operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+            return execute_registered_tool(
+                name=name,
+                arguments=arguments,
+                handlers={REMEMBER_MEMORY_TOOL_SPEC.name: self._remember_memory},
+                invoke=lambda handler, arguments: handler(arguments),
+            )
+        return execute_registered_tool(
+            name=name,
+            arguments=arguments,
+            handlers=_HANDLERS,
+            invoke=lambda handler, arguments: execute_with_owned_session(
+                db=self._db,
+                session_factory=self._session_factory,
+                unavailable_error="设置数据库当前不可用。",
+                operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+            ),
         )
 
     @staticmethod
@@ -324,7 +329,4 @@ class SettingsTagToolSet:
         except Exception:
             logger.exception("长期记忆写入失败")
             return {"ok": False, "error": "长期记忆写入失败，请稍后重试。"}
-        return {
-            "ok": True,
-            "data": {"key": key, "memory": text},
-        }
+        return {"key": key, "memory": text}

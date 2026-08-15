@@ -20,6 +20,7 @@ from src.video_agent.input_limits import MAX_TASK_NAME_CHARS
 from ..task_manager import TaskManager
 from ..video_input import VideoInputError
 from .session_lifecycle import execute_with_owned_session
+from .tool_execution import execute_registered_tool
 
 logger = logging.getLogger(__name__)
 
@@ -130,13 +131,10 @@ def _handle_create(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
         max_workers=max_workers,
     )
     return {
-        "ok": True,
-        "data": {
-            "task_id": task.id,
-            "name": task.name,
-            "status": task.status,
-            "total_videos": task.total_videos,
-        },
+        "task_id": task.id,
+        "name": task.name,
+        "status": task.status,
+        "total_videos": task.total_videos,
     }
 
 
@@ -158,20 +156,17 @@ def _handle_get(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
         for record in TaskManager.get_task_annotations(db, task_id)
     ]
     return {
-        "ok": True,
-        "data": {
-            "task": {
-                "task_id": task.id,
-                "name": task.name,
-                "status": task.status,
-                "total_videos": task.total_videos,
-                "processed_videos": task.processed_videos,
-                "successful_videos": task.successful_videos,
-                "failed_videos": task.failed_videos,
-                "current_video": task.current_video,
-            },
-            "annotations": annotations,
+        "task": {
+            "task_id": task.id,
+            "name": task.name,
+            "status": task.status,
+            "total_videos": task.total_videos,
+            "processed_videos": task.processed_videos,
+            "successful_videos": task.successful_videos,
+            "failed_videos": task.failed_videos,
+            "current_video": task.current_video,
         },
+        "annotations": annotations,
     }
 
 
@@ -199,11 +194,8 @@ def _handle_retry(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
             progress_callback=get_progress_callback(task_id),
         )
     return {
-        "ok": True,
-        "data": {
-            "task_id": task_id,
-            "message": "失败标注记录已重新排队，任务已启动。",
-        },
+        "task_id": task_id,
+        "message": "失败标注记录已重新排队，任务已启动。",
     }
 
 
@@ -215,10 +207,7 @@ def _handle_cancel(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
         raise TaskToolError(f"任务 {task_id} 当前未在运行，无法取消。")
 
     TaskManager.cancel_task(task_id)
-    return {
-        "ok": True,
-        "data": {"task_id": task_id, "message": "已请求取消任务。"},
-    }
+    return {"task_id": task_id, "message": "已请求取消任务。"}
 
 
 _HANDLERS = {
@@ -247,14 +236,16 @@ class TaskToolSet:
         return TASK_TOOL_SPECS
 
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        handler = _HANDLERS.get(name)
-        if handler is None:
-            return {"ok": False, "error": f"未知工具：{name}"}
-        return execute_with_owned_session(
-            db=self._db,
-            session_factory=self._session_factory,
-            unavailable_error="任务数据库当前不可用。",
-            operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+        return execute_registered_tool(
+            name=name,
+            arguments=arguments,
+            handlers=_HANDLERS,
+            invoke=lambda handler, arguments: execute_with_owned_session(
+                db=self._db,
+                session_factory=self._session_factory,
+                unavailable_error="任务数据库当前不可用。",
+                operation=lambda db: self._execute_with_session(name, handler, arguments, db),
+            ),
         )
 
     @staticmethod

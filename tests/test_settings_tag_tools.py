@@ -20,9 +20,7 @@ def test_tag_tools_list_create_and_toggle_existing_tags(db_session) -> None:
         {"name": "夜间", "value": "night", "description": "夜间场景"},
     )
     tag_id = created["data"]["id"]
-    disabled = toolset.execute(
-        "set_tag_active", {"tag_id": tag_id, "is_active": False}
-    )
+    disabled = toolset.execute("set_tag_active", {"tag_id": tag_id, "is_active": False})
     listed = toolset.execute("list_tags", {"active_only": False})
 
     assert created["ok"] is True
@@ -108,9 +106,13 @@ def test_provider_status_reports_invalid_configuration(db_session) -> None:
     assert result["data"]["chat"]["diagnostic"]
 
 
-def test_remember_memory_tool_persists_explicit_preference(
-    db_session, tmp_path
-) -> None:
+def test_unknown_settings_tool_is_chinese(db_session) -> None:
+    result = SettingsTagToolSet(db_session).execute("explode", {})
+
+    assert result == {"ok": False, "error": "未知工具：explode"}
+
+
+def test_remember_memory_tool_persists_explicit_preference(db_session, tmp_path) -> None:
     memory = create_long_term_memory_store(tmp_path / "agent-state.db")
     try:
         toolset = SettingsTagToolSet(db_session, store=memory.store)
