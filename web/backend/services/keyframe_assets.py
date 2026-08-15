@@ -8,13 +8,14 @@ import shutil
 import uuid
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Iterable, Mapping, TypedDict
+from typing import Iterable, Literal, Mapping, TypedDict, cast
 
 DEFAULT_THUMBNAIL_ROOT = Path(__file__).parents[3] / "data" / "keyframe_thumbnails"
 _ASSET_NAME = re.compile(r"^[0-9a-f]{32}\.jpg$")
 _TOMBSTONE_NAME = re.compile(
     r"^(?P<kind>task|annotation_record)-(?P<owner_id>[0-9]+)-[0-9a-f]{32}$"
 )
+DeletionOwnerKind = Literal["task", "annotation_record"]
 
 
 class KeyframeAssetError(RuntimeError):
@@ -155,7 +156,7 @@ def delete_annotation_assets(record_id: int) -> None:
 
 
 def stage_asset_deletion(
-    record_ids: Iterable[int], owner_kind: str, owner_id: int
+    record_ids: Iterable[int], owner_kind: DeletionOwnerKind, owner_id: int
 ) -> StagedAssetDeletion:
     """Move owned directories to one reversible tombstone before database deletion."""
 
@@ -176,7 +177,7 @@ def stage_asset_deletion(
         raise KeyframeAssetError(f"暂存关键帧缩略图清理失败: {error}") from error
 
 
-def finalize_pending_deletions(owner_kind: str, owner_id: int) -> bool:
+def finalize_pending_deletions(owner_kind: DeletionOwnerKind, owner_id: int) -> bool:
     """Retry tombstone cleanup after a prior post-commit filesystem failure."""
 
     trash = thumbnail_root() / ".trash"
@@ -203,7 +204,7 @@ def reconcile_staged_deletions(task_ids: set[int], annotation_record_ids: set[in
         match = _TOMBSTONE_NAME.fullmatch(tombstone.name)
         if match is None or not tombstone.is_dir():
             continue
-        owner_kind = match.group("kind")
+        owner_kind = cast(DeletionOwnerKind, match.group("kind"))
         owner_id = int(match.group("owner_id"))
         staged = StagedAssetDeletion(tombstone)
         if owner_id in existing_owners[owner_kind]:
