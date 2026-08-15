@@ -14,7 +14,7 @@ from ..utils.ai_client import AIClient, AIClientError
 from .transport import TransportResult, select_transport_strategy
 from ..input_limits import (
     DomainInputValidationError,
-    validate_annotation_content,
+    validate_annotation_record_content,
     validate_segments as validate_domain_segments,
 )
 
@@ -375,14 +375,14 @@ def analyze_video_with_ai(
             )
             if api_response_payload.get("segments_parsed"):
                 try:
-                    validate_annotation_content(
+                    validate_annotation_record_content(
                         api_response_payload.get("description"),
                         api_response_payload.get("tags", []),
                         api_response_payload.get("segments", []),
                         duration_seconds=video_data.get("duration_seconds"),
                     )
                 except DomainInputValidationError as error:
-                    logger.warning("模型标注或分段集合无效，将重试或降级: %s", error)
+                    logger.warning("模型返回的标注记录或分段集合无效，将重试或降级: %s", error)
                     api_response_payload["segments_parsed"] = False
             if api_response_payload.get("segments_parsed"):
                 break
@@ -433,14 +433,14 @@ def analyze_video_with_ai(
         validated_tags = [default_tag]
 
     try:
-        description, validated_tags, segments = validate_annotation_content(
+        description, validated_tags, segments = validate_annotation_record_content(
             api_response_payload.get("description", ""),
             validated_tags,
             segments,
             duration_seconds=video_data.get("duration_seconds"),
         )
     except DomainInputValidationError as error:
-        raise AIAnalysisError(f"模型标注输入无效: {error}") from error
+        raise AIAnalysisError(f"模型返回的标注记录内容无效: {error}") from error
 
     result = {
         "description": description,

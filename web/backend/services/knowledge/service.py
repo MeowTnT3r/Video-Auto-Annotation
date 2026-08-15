@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from src.video_agent.input_limits import (
     DomainInputValidationError,
-    validate_annotation_content,
+    validate_annotation_record_content,
     validate_search_query,
 )
 
@@ -180,14 +180,14 @@ class KnowledgeService:
             return IngestOutcome(record.id, INGEST_SKIPPED, "无描述内容，跳过入库")
 
         try:
-            description, tags, segments = validate_annotation_content(
+            description, tags, segments = validate_annotation_record_content(
                 record.description,
                 record.tags or [],
                 record.segments or [],
                 duration_seconds=record.duration_seconds,
             )
         except DomainInputValidationError as error:
-            logger.warning("Annotation %s rejected before ingest: %s", record.id, error)
+            logger.warning("标注记录 %s 在入库前被拒绝: %s", record.id, error)
             return IngestOutcome(record.id, INGEST_FAILED, f"标注记录输入无效: {error}")
 
         summary = " ".join([description, *tags])

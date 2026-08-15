@@ -1,4 +1,4 @@
-"""Shared domain limits for text and annotation content.
+"""Shared domain limits for text and annotation-record content.
 
 These validators sit below HTTP schemas and Agent tools so every path into
 prompts, persistence, embedding, and full-text indexing observes the same
@@ -15,9 +15,9 @@ MAX_TASK_NAME_CHARS = 255
 MAX_TAG_NAME_CHARS = 100
 MAX_TAG_VALUE_CHARS = 100
 MAX_TAG_DESCRIPTION_CHARS = 500
-MAX_ANNOTATION_DESCRIPTION_CHARS = 4_096
-MAX_ANNOTATION_TAGS = 32
-MAX_ANNOTATION_TAG_TOTAL_CHARS = 2_048
+MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS = 4_096
+MAX_ANNOTATION_RECORD_TAGS = 32
+MAX_ANNOTATION_RECORD_TAG_TOTAL_CHARS = 2_048
 MAX_SEGMENT_COUNT = 100
 MAX_SEGMENT_DESCRIPTION_CHARS = 1_000
 MAX_SEGMENT_TOTAL_CHARS = 32_000
@@ -63,23 +63,23 @@ def validate_tag_description(value: Any) -> str:
     return validate_bounded_text(value, label="标签描述", max_chars=MAX_TAG_DESCRIPTION_CHARS)
 
 
-def validate_annotation_description(value: Any) -> str:
+def validate_annotation_record_description(value: Any) -> str:
     return validate_bounded_text(
         value,
         label="标注记录描述",
-        max_chars=MAX_ANNOTATION_DESCRIPTION_CHARS,
+        max_chars=MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
     )
 
 
-def validate_annotation_tags(values: Any) -> list[str]:
+def validate_annotation_record_tags(values: Any) -> list[str]:
     if not isinstance(values, list):
         raise DomainInputValidationError("标注记录标签必须是列表。")
-    if len(values) > MAX_ANNOTATION_TAGS:
-        raise DomainInputValidationError(f"标注记录标签不能超过 {MAX_ANNOTATION_TAGS} 个。")
+    if len(values) > MAX_ANNOTATION_RECORD_TAGS:
+        raise DomainInputValidationError(f"标注记录标签不能超过 {MAX_ANNOTATION_RECORD_TAGS} 个。")
     normalized = [validate_tag_value(value) for value in values]
-    if sum(len(value) for value in normalized) > MAX_ANNOTATION_TAG_TOTAL_CHARS:
+    if sum(len(value) for value in normalized) > MAX_ANNOTATION_RECORD_TAG_TOTAL_CHARS:
         raise DomainInputValidationError(
-            f"标注记录标签总文本不能超过 {MAX_ANNOTATION_TAG_TOTAL_CHARS} 个字符。"
+            "标注记录标签总文本不能超过 " f"{MAX_ANNOTATION_RECORD_TAG_TOTAL_CHARS} 个字符。"
         )
     return normalized
 
@@ -138,7 +138,7 @@ def validate_segments(
     return normalized
 
 
-def validate_annotation_content(
+def validate_annotation_record_content(
     description: Any,
     tags: Any,
     segments: Any,
@@ -147,7 +147,7 @@ def validate_annotation_content(
 ) -> tuple[str, list[str], list[dict[str, Any]]]:
     """Validate one complete annotation record before any downstream side effect."""
     return (
-        validate_annotation_description(description),
-        validate_annotation_tags(tags),
+        validate_annotation_record_description(description),
+        validate_annotation_record_tags(tags),
         validate_segments(segments, duration_seconds=duration_seconds),
     )

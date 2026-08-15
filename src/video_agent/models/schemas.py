@@ -3,7 +3,10 @@ from typing import List, Optional, Dict, Any
 from enum import Enum
 import datetime
 
-from ..input_limits import validate_annotation_content
+from ..input_limits import (
+    MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
+    validate_annotation_record_content,
+)
 
 
 class TagEnum(str, Enum):
@@ -37,8 +40,8 @@ class VideoAnnotation(BaseModel):
     file_path: str = Field(..., description="The absolute or relative path to the video file.")
     description: str = Field(
         ...,
-        max_length=200,
-        description="A concise description of the video content (max 200 chars to be safe, though target is 50 words).",
+        max_length=MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
+        description="A concise, bounded description of the video content.",
     )
     tags: List[TagEnum] = Field(
         ...,
@@ -99,7 +102,7 @@ class VideoAnnotation(BaseModel):
 
     @model_validator(mode="after")
     def validate_domain_content(self):
-        description, tags, segments = validate_annotation_content(
+        description, tags, segments = validate_annotation_record_content(
             self.description,
             [tag.value if isinstance(tag, TagEnum) else str(tag) for tag in self.tags],
             self.segments or [],

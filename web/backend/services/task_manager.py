@@ -10,7 +10,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from sqlalchemy.orm import Session
 from sqlalchemy import select, update
 
-from src.video_agent.input_limits import validate_annotation_content, validate_task_name
+from src.video_agent.input_limits import (
+    validate_annotation_record_content,
+    validate_task_name,
+)
 
 from ..models import Task, VideoAnnotationRecord, Tag
 from ..database import SessionLocal
@@ -416,7 +419,7 @@ class TaskManager:
                 # 多 Provider 降级链上的产出来源标识（单 Provider 时为 None）
                 "provider_name": ai_result.get("provider_name"),
             }
-            description, tags, segments = validate_annotation_content(
+            description, tags, segments = validate_annotation_record_content(
                 result["description"],
                 result["tags"],
                 result["segments"],
@@ -440,7 +443,7 @@ class TaskManager:
 
     @staticmethod
     def _update_record_success(db: Session, record_id: int, result_data: Dict[str, Any]):
-        description, tags, segments = validate_annotation_content(
+        description, tags, segments = validate_annotation_record_content(
             result_data.get("description"),
             result_data.get("tags", []),
             result_data.get("segments", []),

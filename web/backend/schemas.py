@@ -4,15 +4,15 @@ from datetime import datetime
 from enum import Enum
 
 from src.video_agent.input_limits import (
-    MAX_ANNOTATION_DESCRIPTION_CHARS,
+    MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
     MAX_SEGMENT_COUNT,
     MAX_SEGMENT_DESCRIPTION_CHARS,
     MAX_TAG_DESCRIPTION_CHARS,
     MAX_TAG_NAME_CHARS,
     MAX_TAG_VALUE_CHARS,
     MAX_TASK_NAME_CHARS,
-    validate_annotation_description,
-    validate_annotation_tags,
+    validate_annotation_record_description,
+    validate_annotation_record_tags,
     validate_segments,
     validate_tag_description,
     validate_tag_name,
@@ -354,7 +354,7 @@ class AnnotationUpdateRequest(BaseModel):
 
     description: Optional[str] = Field(
         default=None,
-        max_length=MAX_ANNOTATION_DESCRIPTION_CHARS,
+        max_length=MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
         description="整段描述",
     )
     tags: Optional[List[str]] = Field(default=None, description="标签列表（整体替换）")
@@ -369,9 +369,9 @@ class AnnotationUpdateRequest(BaseModel):
         if self.description is None and self.tags is None and self.segments is None:
             raise ValueError("至少提供一个可编辑字段（description / tags / segments）")
         if self.description is not None:
-            self.description = validate_annotation_description(self.description)
+            self.description = validate_annotation_record_description(self.description)
         if self.tags is not None:
-            self.tags = validate_annotation_tags(self.tags)
+            self.tags = validate_annotation_record_tags(self.tags)
         if self.segments is not None:
             normalized = validate_segments([segment.model_dump() for segment in self.segments])
             self.segments = [SegmentEditItem(**segment) for segment in normalized]

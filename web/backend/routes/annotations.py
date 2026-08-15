@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from src.video_agent.input_limits import (
     DomainInputValidationError,
-    validate_annotation_content,
+    validate_annotation_record_content,
 )
 
 from ..database import get_db
@@ -173,7 +173,7 @@ def update_annotation(
         else (annotation.segments or [])
     )
     try:
-        description, tags, segments = validate_annotation_content(
+        description, tags, segments = validate_annotation_record_content(
             candidate_description,
             candidate_tags,
             candidate_segments,

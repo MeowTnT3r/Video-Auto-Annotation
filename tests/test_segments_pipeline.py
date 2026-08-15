@@ -27,7 +27,7 @@ except ImportError:
 from src.video_agent.core.video_processor import extract_keyframes, process_video_file
 from src.video_agent.core.ai_analyzer import AIAnalysisError, analyze_video_with_ai
 from src.video_agent.input_limits import (
-    MAX_ANNOTATION_DESCRIPTION_CHARS,
+    MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
     MAX_SEGMENT_COUNT,
 )
 from src.video_agent.models.schemas import VideoAnnotation, TagEnum
@@ -232,7 +232,7 @@ class TestSegmentsParsing:
         payload = _make_response(
             json.dumps(
                 {
-                    "description": "界" * (MAX_ANNOTATION_DESCRIPTION_CHARS + 1),
+                    "description": "界" * (MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS + 1),
                     "tags": ["daily_activity"],
                     "segments": [
                         {"start_seconds": 0.0, "end_seconds": 10.0, "description": "whole"}
