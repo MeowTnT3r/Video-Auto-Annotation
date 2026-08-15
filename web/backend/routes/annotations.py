@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
@@ -25,6 +25,7 @@ from ..services.knowledge.embedder import EmbedderError
 from ..services.knowledge.fts_store import FTSError
 from ..services.knowledge.vector_store import VectorStoreError
 from ..services.task_manager import TaskManager
+from ..services.keyframe_assets import KeyframeAssetError, resolve_thumbnail
 from .knowledge import get_knowledge_service
 from ..services.knowledge.service import KnowledgeService
 
@@ -108,6 +109,7 @@ def download_task_annotations(
                 "abnormality_reason": a.abnormality_reason,
                 "confidence_scores": a.confidence_scores,
                 "segments": a.segments if a.segments else [],
+                "keyframes": a.keyframes if a.keyframes else [],
                 "provider_name": a.provider_name,
                 "processing_timestamp": (
                     a.processing_timestamp.isoformat() if a.processing_timestamp else None
@@ -142,6 +144,35 @@ def get_single_annotation(
     if not annotation:
         raise HTTPException(status_code=404, detail=f"Annotation with id {annotation_id} not found")
     return VideoAnnotationResponse.model_validate(annotation)
+
+
+@router.get("/video/{annotation_id}/keyframes/{asset_name}", response_class=FileResponse)
+def get_keyframe_thumbnail(
+    annotation_id: int,
+    asset_name: str,
+    db: Session = Depends(get_db),
+):
+    annotation = db.get(VideoAnnotationRecord, annotation_id)
+    if not annotation:
+        raise HTTPException(status_code=404, detail="标注记录不存在")
+    thumbnail = resolve_thumbnail(annotation_id, asset_name, annotation.keyframes)
+    if thumbnail is None:
+        raise HTTPException(status_code=404, detail="关键帧缩略图不存在")
+    return FileResponse(thumbnail, media_type="image/jpeg")
+
+
+@router.delete("/video/{annotation_id}", response_model=MessageResponse)
+def delete_annotation(
+    annotation_id: int,
+    db: Session = Depends(get_db),
+):
+    try:
+        TaskManager.delete_annotation(db, annotation_id)
+        return MessageResponse(message=f"Annotation {annotation_id} deleted", success=True)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except KeyframeAssetError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 
 @router.patch("/video/{annotation_id}", response_model=VideoAnnotationResponse)

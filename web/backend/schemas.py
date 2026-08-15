@@ -44,6 +44,12 @@ class VideoStatus(str, Enum):
     FAILED = "failed"
 
 
+class KeyframeResponse(BaseModel):
+    frame_idx: int = Field(..., ge=0)
+    timestamp_sec: float = Field(..., ge=0, allow_inf_nan=False)
+    thumbnail_url: str
+
+
 class TaskCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_TASK_NAME_CHARS, description="Task name")
     max_workers: int = Field(default=5, ge=1, le=20, description="Max concurrent workers")
@@ -80,6 +86,7 @@ class VideoAnnotationResponse(BaseModel):
     abnormality_reason: Optional[str] = None
     confidence_scores: Optional[Dict[str, float]] = None
     segments: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    keyframes: List[KeyframeResponse] = Field(default_factory=list)
     provider_name: Optional[str] = None
     indexed: bool = False
     processing_timestamp: Optional[datetime] = None
@@ -90,6 +97,11 @@ class VideoAnnotationResponse(BaseModel):
     def coerce_segments(cls, v):
         # 旧记录（无 segments 列或值为 NULL）按空分段处理，不崩溃
         return v if v else []
+
+    @field_validator("keyframes", mode="before")
+    @classmethod
+    def coerce_keyframes(cls, value):
+        return value if value else []
 
     class Config:
         from_attributes = True

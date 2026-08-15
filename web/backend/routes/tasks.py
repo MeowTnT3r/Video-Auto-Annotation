@@ -14,6 +14,7 @@ from ..schemas import (
     MessageResponse,
 )
 from ..services.task_manager import TaskManager
+from ..services.keyframe_assets import KeyframeAssetError
 from ..services.video_input import (
     StagedUpload,
     VideoInputError,
@@ -76,9 +77,7 @@ def get_task(
 
     base = _task_to_response(task)
     annotations = TaskManager.get_task_annotations(db, task_id)
-    annotation_responses = [
-        VideoAnnotationResponse.model_validate(a) for a in annotations
-    ]
+    annotation_responses = [VideoAnnotationResponse.model_validate(a) for a in annotations]
 
     return TaskDetailResponse(
         **base.model_dump(),
@@ -130,13 +129,9 @@ async def create_task_with_upload(
             file_size = 0
             with temp_path.open("wb") as out:
                 while chunk := await f.read(1024 * 1024):
-                    file_size = budget.add_chunk(
-                        f.filename, file_size, len(chunk)
-                    )
+                    file_size = budget.add_chunk(f.filename, file_size, len(chunk))
                     out.write(chunk)
-            uploaded_files.append(
-                StagedUpload(temp_path, f.filename, staging_area.token)
-            )
+            uploaded_files.append(StagedUpload(temp_path, f.filename, staging_area.token))
 
         task = TaskManager.create_task(
             db,
@@ -168,6 +163,7 @@ def start_task(
 
     try:
         from ..app import get_progress_callback
+
         callback = get_progress_callback(task_id)
         TaskManager.start_task(task_id, progress_callback=callback)
         return MessageResponse(message=f"Task {task_id} started", success=True)
@@ -192,6 +188,7 @@ def retry_failed(
         task = TaskManager.retry_failed(db, task_id)
         if not TaskManager.is_task_running(task_id):
             from ..app import get_progress_callback
+
             callback = get_progress_callback(task_id)
             TaskManager.start_task(task_id, progress_callback=callback)
         return MessageResponse(message=f"Task {task_id} retry started", success=True)
@@ -209,3 +206,5 @@ def delete_task(
         return MessageResponse(message=f"Task {task_id} deleted", success=True)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except KeyframeAssetError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e

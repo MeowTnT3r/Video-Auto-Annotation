@@ -13,12 +13,10 @@ DB_PATH = Path(os.environ.get("VA_DB_PATH", str(DB_DIR / "video_annotation.db"))
 
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False}
-)
+engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
 
 class Base(DeclarativeBase):
     pass
@@ -34,6 +32,7 @@ def get_db():
 
 def init_db():
     from .models import Task, VideoAnnotationRecord, Tag, Setting
+
     Base.metadata.create_all(bind=engine)
     _ensure_schema(engine)
 
@@ -48,6 +47,7 @@ def _ensure_schema(target_engine):
     旧记录该列为 NULL，按无来源标识处理。
     P1 工单 02：video_annotations 新增 indexed 列（知识库入库标记）；
     旧记录按未入库处理（默认 false）。
+    P2.5 工单 07：video_annotations 新增 keyframes JSON 列；旧记录按空列表处理。
     """
     try:
         inspector = inspect(target_engine)
@@ -56,21 +56,25 @@ def _ensure_schema(target_engine):
         columns = {c["name"] for c in inspector.get_columns("video_annotations")}
         if "segments" not in columns:
             with target_engine.begin() as conn:
-                conn.execute(text(
-                    "ALTER TABLE video_annotations ADD COLUMN segments JSON"
-                ))
+                conn.execute(text("ALTER TABLE video_annotations ADD COLUMN segments JSON"))
             logger.info("Migrated video_annotations: added 'segments' column")
         if "provider_name" not in columns:
             with target_engine.begin() as conn:
-                conn.execute(text(
-                    "ALTER TABLE video_annotations ADD COLUMN provider_name VARCHAR(100)"
-                ))
+                conn.execute(
+                    text("ALTER TABLE video_annotations ADD COLUMN provider_name VARCHAR(100)")
+                )
             logger.info("Migrated video_annotations: added 'provider_name' column")
         if "indexed" not in columns:
             with target_engine.begin() as conn:
-                conn.execute(text(
-                    "ALTER TABLE video_annotations ADD COLUMN indexed BOOLEAN NOT NULL DEFAULT 0"
-                ))
+                conn.execute(
+                    text(
+                        "ALTER TABLE video_annotations ADD COLUMN indexed BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
             logger.info("Migrated video_annotations: added 'indexed' column")
+        if "keyframes" not in columns:
+            with target_engine.begin() as conn:
+                conn.execute(text("ALTER TABLE video_annotations ADD COLUMN keyframes JSON"))
+            logger.info("Migrated video_annotations: added 'keyframes' column")
     except Exception as e:
         logger.error(f"Schema migration check failed: {e}")

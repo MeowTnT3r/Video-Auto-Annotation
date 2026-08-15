@@ -1,4 +1,15 @@
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, JSON, text
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    Float,
+    Boolean,
+    DateTime,
+    Text,
+    ForeignKey,
+    JSON,
+    text,
+)
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from datetime import datetime
 from typing import Optional, List
@@ -43,6 +54,9 @@ class VideoAnnotationRecord(Base):
     # 分段（Segment）列表 JSON 列：每项 {start_seconds, end_seconds, description}。
     # 起步形态，不拆独立表（ADR-0001）；旧记录无此列/值为 NULL 时按空分段处理
     segments: Mapped[Optional[List]] = mapped_column(JSON, default=list, nullable=True)
+    # 持久关键帧列表：每项 {frame_idx, timestamp_sec, thumbnail_url}。
+    # 缩略图由标注记录独占，旧记录 NULL 时在 API 层按空列表兼容。
+    keyframes: Mapped[Optional[List]] = mapped_column(JSON, default=list, nullable=True)
     # 产出来源 Provider 的 preset 名称（工单 05）：仅多 Provider 降级链上写入，
     # 单 Provider（默认配置）时为 NULL，行为与改造前一致；旧记录按 NULL 处理
     provider_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
@@ -64,7 +78,9 @@ class Tag(Base):
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
 
 class Setting(Base):
@@ -74,4 +90,6 @@ class Setting(Base):
     key: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     encrypted: Mapped[bool] = mapped_column(Boolean, default=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )

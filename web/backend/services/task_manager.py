@@ -30,6 +30,12 @@ from src.video_agent.providers import ProviderError
 from src.video_agent.utils.ai_client import AIClientError
 from .provider_registry import create_fallback_runner, ProviderConfigError
 from .knowledge.service import build_knowledge_service
+from .keyframe_assets import (
+    delete_annotation_assets,
+    discard_keyframes,
+    persist_keyframes,
+    prune_annotation_assets,
+)
 from .video_input import (
     StagedUpload,
     configured_video_input_policy,
@@ -130,11 +136,28 @@ class TaskManager:
         if task.status == "processing":
             TaskManager.cancel_task(task_id)
 
+        annotations = TaskManager.get_task_annotations(db, task_id)
+        for annotation in annotations:
+            delete_annotation_assets(annotation.id)
+
         upload_dir = os.path.join(UPLOAD_DIR, str(task_id))
         if os.path.isdir(upload_dir):
             shutil.rmtree(upload_dir, ignore_errors=True)
 
         db.delete(task)
+        db.commit()
+        return True
+
+    @staticmethod
+    def delete_annotation(db: Session, annotation_id: int) -> bool:
+        annotation = db.get(VideoAnnotationRecord, annotation_id)
+        if not annotation:
+            raise ValueError(f"Annotation with id {annotation_id} not found")
+
+        if annotation.indexed:
+            build_knowledge_service(db).invalidate_annotation(db, annotation)
+        delete_annotation_assets(annotation_id)
+        db.delete(annotation)
         db.commit()
         return True
 
@@ -193,12 +216,14 @@ class TaskManager:
             raise ValueError(f"No failed videos found in task {task_id}")
 
         for record in failed_records:
+            delete_annotation_assets(record.id)
             record.status = "pending"
             record.error_message = None
             record.description = None
             record.tags = []
             record.confidence_scores = None
             record.segments = []
+            record.keyframes = []
 
         task.status = "pending"
         task.processed_videos = task.successful_videos
@@ -299,18 +324,25 @@ class TaskManager:
 
                 for future in as_completed(future_to_record):
                     record_id = future_to_record[future]
-                    if not TaskManager._running_tasks.get(task_id, False):
-                        logger.info(f"Task {task_id} cancelled, stopping workers")
-                        break
+                    cancelled_during_processing = not TaskManager._running_tasks.get(task_id, False)
 
                     try:
                         result_data = future.result()
+                        if cancelled_during_processing:
+                            _cleanup_processing_temp(result_data)
+                            logger.info(
+                                f"Task {task_id} cancelled; discarded completed worker "
+                                f"result for record {record_id}"
+                            )
+                            continue
                         TaskManager._update_record_success(db, record_id, result_data)
                     except Exception as e:
                         logger.error(f"Error processing video record {record_id}: {e}")
-                        TaskManager._update_record_failed(db, record_id, str(e))
+                        if not cancelled_during_processing:
+                            TaskManager._update_record_failed(db, record_id, str(e))
 
-                    TaskManager._update_task_progress(db, task_id, progress_callback)
+                    if not cancelled_during_processing:
+                        TaskManager._update_task_progress(db, task_id, progress_callback)
 
             cancelled = not TaskManager._running_tasks.get(task_id, False)
             task = TaskManager.get_task(db, task_id)
@@ -374,6 +406,8 @@ class TaskManager:
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         db: Session = SessionLocal()
+        video_data: Dict[str, Any] = {}
+        handed_off = False
         try:
             db.execute(
                 update(VideoAnnotationRecord)
@@ -416,6 +450,8 @@ class TaskManager:
                 "abnormality_reason": video_data.get("abnormality_reason"),
                 "confidence_scores": ai_result.get("confidence_scores"),
                 "segments": ai_result.get("segments", []),
+                "keyframes": video_data.get("keyframes", []),
+                "temp_dir": video_data.get("temp_dir"),
                 # 多 Provider 降级链上的产出来源标识（单 Provider 时为 None）
                 "provider_name": ai_result.get("provider_name"),
             }
@@ -429,43 +465,59 @@ class TaskManager:
             result["tags"] = tags
             result["segments"] = segments
 
-            temp_dir = video_data.get("temp_dir")
-            if temp_dir:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-
+            handed_off = True
             return result
 
         except Exception as e:
             logger.error(f"Error in _process_single_video for record {record_id}: {e}")
             raise
         finally:
+            if not handed_off:
+                _cleanup_processing_temp(video_data)
             db.close()
 
     @staticmethod
     def _update_record_success(db: Session, record_id: int, result_data: Dict[str, Any]):
-        description, tags, segments = validate_annotation_record_content(
-            result_data.get("description"),
-            result_data.get("tags", []),
-            result_data.get("segments", []),
-            duration_seconds=result_data.get("duration_seconds"),
-        )
-        db.execute(
-            update(VideoAnnotationRecord)
-            .where(VideoAnnotationRecord.id == record_id)
-            .values(
-                status="completed",
-                description=description,
-                tags=tags,
+        persisted_keyframes: List[Dict[str, Any]] = []
+        try:
+            description, tags, segments = validate_annotation_record_content(
+                result_data.get("description"),
+                result_data.get("tags", []),
+                result_data.get("segments", []),
                 duration_seconds=result_data.get("duration_seconds"),
-                is_abnormal=result_data.get("is_abnormal", False),
-                abnormality_reason=result_data.get("abnormality_reason"),
-                confidence_scores=result_data.get("confidence_scores"),
-                segments=segments,
-                provider_name=result_data.get("provider_name"),
-                processing_timestamp=datetime.utcnow(),
             )
-        )
-        db.commit()
+            persisted_keyframes = persist_keyframes(record_id, result_data.get("keyframes", []))
+            db.execute(
+                update(VideoAnnotationRecord)
+                .where(VideoAnnotationRecord.id == record_id)
+                .values(
+                    status="completed",
+                    description=description,
+                    tags=tags,
+                    duration_seconds=result_data.get("duration_seconds"),
+                    is_abnormal=result_data.get("is_abnormal", False),
+                    abnormality_reason=result_data.get("abnormality_reason"),
+                    confidence_scores=result_data.get("confidence_scores"),
+                    segments=segments,
+                    keyframes=persisted_keyframes,
+                    provider_name=result_data.get("provider_name"),
+                    processing_timestamp=datetime.utcnow(),
+                )
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            discard_keyframes(record_id, persisted_keyframes)
+            raise
+        finally:
+            _cleanup_processing_temp(result_data)
+
+        try:
+            prune_annotation_assets(record_id, persisted_keyframes)
+        except OSError as error:
+            logger.error(
+                f"Record {record_id} persisted but stale thumbnail cleanup failed: {error}"
+            )
 
     @staticmethod
     def _update_record_failed(db: Session, record_id: int, error_message: str):
@@ -570,6 +622,12 @@ def _notify(
             callback(data)
         except Exception as e:
             logger.error(f"Progress callback error: {e}")
+
+
+def _cleanup_processing_temp(result_data: Dict[str, Any]) -> None:
+    temp_dir = result_data.get("temp_dir")
+    if temp_dir:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def _ingest_task_knowledge(db: Session, task_id: int) -> None:
