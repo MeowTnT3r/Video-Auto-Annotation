@@ -10,6 +10,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).parent
 FRONTEND_DIR = PROJECT_ROOT / "web" / "frontend"
 BACKEND_MODULE = "web.backend.app:app"
+_DEFAULT_WEB_HOST = "127.0.0.1"
 
 
 def check_dependencies():
@@ -81,7 +82,7 @@ def build_frontend():
     return True
 
 
-def start_server(host="127.0.0.1", port=8000, reload=False):
+def start_server(host=_DEFAULT_WEB_HOST, port=8000, reload=False):
     print(f"\n{'='*50}")
     print(f"  Video Auto Annotation - Web Application")
     print(f"  Server: http://{host}:{port}")
@@ -113,7 +114,7 @@ def main():
         if proceed != "y":
             sys.exit(1)
 
-    host = os.environ.get("VA_HOST", "127.0.0.1")
+    host = os.environ.get("VA_HOST", _DEFAULT_WEB_HOST)
     port = int(os.environ.get("VA_PORT", "8000"))
     reload = os.environ.get("VA_RELOAD", "0") == "1"
 
