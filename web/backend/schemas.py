@@ -3,6 +3,13 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
 
+from .input_limits import (
+    MAX_CHAT_MESSAGE_CHARS,
+    MAX_THREAD_ID_CHARS,
+    validate_chat_message,
+    validate_thread_id,
+)
+
 
 class TaskStatus(str, Enum):
     PENDING = "pending"
@@ -23,7 +30,9 @@ class VideoStatus(str, Enum):
 class TaskCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255, description="Task name")
     max_workers: int = Field(default=5, ge=1, le=20, description="Max concurrent workers")
-    video_paths: Optional[List[str]] = Field(default=None, description="Local video paths to process")
+    video_paths: Optional[List[str]] = Field(
+        default=None, description="Local video paths to process"
+    )
 
 
 class TaskUpdate(BaseModel):
@@ -111,7 +120,9 @@ class TaskListResponse(BaseModel):
 
 class TagCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100, description="Display name of the tag")
-    value: str = Field(..., min_length=1, max_length=100, description="Value used in API (e.g., 'daily_activity')")
+    value: str = Field(
+        ..., min_length=1, max_length=100, description="Value used in API (e.g., 'daily_activity')"
+    )
     description: Optional[str] = Field(None, max_length=500, description="Tag description")
 
 
@@ -196,16 +207,35 @@ class MessageResponse(BaseModel):
 class ChatRequest(BaseModel):
     """One user turn sent to the SSE conversation endpoint."""
 
-    message: str = Field(..., min_length=1, description="用户消息")
-    thread_id: Optional[str] = Field(
-        default=None, min_length=1, max_length=255, description="会话标识"
+    message: str = Field(
+        ..., min_length=1, max_length=MAX_CHAT_MESSAGE_CHARS, description="用户消息"
     )
+    thread_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=MAX_THREAD_ID_CHARS, description="会话标识"
+    )
+
+    @field_validator("message")
+    @classmethod
+    def validate_message_size(cls, value: str) -> str:
+        return validate_chat_message(value)
+
+    @field_validator("thread_id")
+    @classmethod
+    def validate_optional_thread_id(cls, value: str | None) -> str | None:
+        return validate_thread_id(value) if value is not None else None
 
 
 class ChatCancelRequest(BaseModel):
     """Identify the active conversation run that should stop generating."""
 
-    thread_id: str = Field(..., min_length=1, max_length=255, description="会话标识")
+    thread_id: str = Field(
+        ..., min_length=1, max_length=MAX_THREAD_ID_CHARS, description="会话标识"
+    )
+
+    @field_validator("thread_id")
+    @classmethod
+    def validate_cancel_thread_id(cls, value: str) -> str:
+        return validate_thread_id(value)
 
 
 class ChatCancelResponse(BaseModel):
@@ -302,9 +332,7 @@ class SearchResultItem(BaseModel):
     segment_description: Optional[str] = Field(
         default=None, description="分段级命中的分段描述；视频级命中为 null"
     )
-    sources: List[str] = Field(
-        default_factory=list, description="命中的召回路：vector / fts"
-    )
+    sources: List[str] = Field(default_factory=list, description="命中的召回路：vector / fts")
 
 
 class SearchResponse(BaseModel):

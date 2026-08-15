@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...input_limits import AgentInputValidationError
 from ...models import Setting, Tag
 from ...schemas import TagCreate, TagUpdate
 from ..chat_provider_config import (
@@ -87,8 +88,7 @@ SETTINGS_TAG_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="get_provider_status",
         description=(
-            "查询视觉与对话 Provider 的当前配置状态、预置和降级链；"
-            "所有密钥只返回掩码。"
+            "查询视觉与对话 Provider 的当前配置状态、预置和降级链；" "所有密钥只返回掩码。"
         ),
         parameters={"type": "object", "properties": {}},
     ),
@@ -277,14 +277,14 @@ class SettingsTagToolSet:
             return {"ok": False, "error": "记忆写入需要有效的 key（记忆标识）。"}
         if not isinstance(text, str) or not text.strip():
             return {"ok": False, "error": "记忆写入需要有效的 text（偏好或事实）。"}
-        normalized_key = key.strip()
-        normalized_text = text.strip()
         try:
-            write_memory(self._store, normalized_key, normalized_text)
+            write_memory(self._store, key, text)
+        except AgentInputValidationError as error:
+            return {"ok": False, "error": str(error)}
         except Exception:
             logger.exception("长期记忆写入失败")
             return {"ok": False, "error": "长期记忆写入失败，请稍后重试。"}
         return {
             "ok": True,
-            "data": {"key": normalized_key, "memory": normalized_text},
+            "data": {"key": key, "memory": text},
         }

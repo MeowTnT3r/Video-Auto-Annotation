@@ -1,5 +1,19 @@
 """Agent service foundations shared by the P2 conversation features."""
 
+from ...input_limits import (
+    AgentInputValidationError,
+    MAX_CHAT_MESSAGE_BYTES,
+    MAX_CHAT_MESSAGE_CHARS,
+    MAX_MEMORY_KEY_CHARS,
+    MAX_MEMORY_ITEMS_PER_NAMESPACE,
+    MAX_MEMORY_NAMESPACE_SEGMENT_CHARS,
+    MAX_MEMORY_TEXT_BYTES,
+    MAX_MEMORY_TEXT_CHARS,
+    MAX_RECALLED_MEMORY_BYTES,
+    MAX_RECALLED_MEMORY_ITEMS,
+    MAX_THREAD_ID_CHARS,
+)
+
 from .checkpoint import (
     AgentStateCheckpointer,
     DEFAULT_AGENT_STATE_PATH,
@@ -51,6 +65,7 @@ __all__ = [
     "AgentService",
     "AgentRoute",
     "AgentGenerationCancelled",
+    "AgentInputValidationError",
     "AgentRunRegistry",
     "AgentStateCheckpointer",
     "AgentStreamErrorCode",
@@ -64,6 +79,16 @@ __all__ = [
     "LongTermMemoryStore",
     "INTERNAL_STREAM_ERROR_CODE",
     "MAX_TOOL_STEPS",
+    "MAX_CHAT_MESSAGE_BYTES",
+    "MAX_CHAT_MESSAGE_CHARS",
+    "MAX_MEMORY_KEY_CHARS",
+    "MAX_MEMORY_ITEMS_PER_NAMESPACE",
+    "MAX_MEMORY_NAMESPACE_SEGMENT_CHARS",
+    "MAX_MEMORY_TEXT_BYTES",
+    "MAX_MEMORY_TEXT_CHARS",
+    "MAX_RECALLED_MEMORY_BYTES",
+    "MAX_RECALLED_MEMORY_ITEMS",
+    "MAX_THREAD_ID_CHARS",
     "OpenAISupervisorChatModel",
     "StoryboardQuery",
     "RetrievalToolError",

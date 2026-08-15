@@ -9,6 +9,8 @@ from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
 
+from ...input_limits import validate_chat_message, validate_thread_id
+
 from .cancellation import (
     AgentGenerationCancelled,
     cancellation_scope,
@@ -42,9 +44,7 @@ def _translate_chat_model_errors() -> Iterator[None]:
     except ChatModelUnavailableError:
         raise
     except Exception as error:
-        raise ChatModelUnavailableError(
-            "对话 Provider 暂时不可用，请稍后重试。"
-        ) from error
+        raise ChatModelUnavailableError("对话 Provider 暂时不可用，请稍后重试。") from error
 
 
 def invoke_chat_model(operation: Callable[[], ModelResult]) -> ModelResult:
@@ -85,6 +85,8 @@ class AgentService:
         thread_id: str,
         cancellation: Event | None = None,
     ) -> Iterator[str]:
+        validate_chat_message(message)
+        validate_thread_id(thread_id)
         stream = iter(
             self._graph.stream(
                 {"messages": [{"role": "user", "content": message}]},
@@ -149,9 +151,7 @@ def build_agent_service(
         for delta in stream_model_reply(model, prompt):
             deltas.append(delta)
             writer(delta)
-        return {
-            "messages": [{"role": "assistant", "content": "".join(deltas)}]
-        }
+        return {"messages": [{"role": "assistant", "content": "".join(deltas)}]}
 
     builder = StateGraph(ConversationState)
     builder.add_node("respond", respond)
