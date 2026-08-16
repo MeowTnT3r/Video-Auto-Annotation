@@ -1,55 +1,94 @@
 <template>
-  <n-config-provider :theme="darkTheme" :locale="zhCN" :date-locale="dateZhCN">
+  <n-config-provider :theme="darkTheme" :theme-overrides="themeOverrides" :locale="zhCN" :date-locale="dateZhCN">
     <n-notification-provider>
       <n-message-provider>
         <n-dialog-provider>
-          <n-layout has-sider style="height: 100vh">
-            <n-layout-sider
-              bordered
-              :width="220"
-              :collapsed-width="64"
-              collapse-mode="width"
-              :collapsed="collapsed"
-              show-trigger
-              @collapse="collapsed = true"
-              @expand="collapsed = false"
-            >
-              <div class="logo" :class="{ 'logo-collapsed': collapsed }">
-                <n-text v-if="!collapsed" strong style="font-size: 18px">Video Annotation</n-text>
-                <n-text v-else strong style="font-size: 16px">VA</n-text>
+          <div class="app-shell" :class="{ 'nav-is-collapsed': navigationCollapsed }">
+            <div ref="ambientField" class="ambient-field" aria-hidden="true" />
+            <div class="ambient-grain" aria-hidden="true" />
+
+            <aside class="desktop-navigation" aria-label="主导航">
+              <div class="brand-lockup">
+                <div class="brand-mark" aria-hidden="true">VA</div>
+                <div v-show="!navigationCollapsed" class="brand-copy">
+                  <strong>视频标注</strong>
+                  <span>影像工作台</span>
+                </div>
               </div>
-              <n-menu
-                :options="menuOptions"
-                :value="activeKey"
-                :collapsed="collapsed"
-                :collapsed-width="64"
-                :collapsed-icon-size="22"
-                @update:value="handleMenuUpdate"
-              />
-            </n-layout-sider>
-            <n-layout>
-              <n-layout-header bordered style="height: 56px; padding: 0 24px; display: flex; align-items: center; justify-content: space-between;">
-                <n-breadcrumb>
-                  <n-breadcrumb-item @click="router.push('/')">首页</n-breadcrumb-item>
-                  <n-breadcrumb-item v-for="item in breadcrumbs" :key="item.path">
-                    <span v-if="item.current">{{ item.label }}</span>
-                    <a v-else style="cursor: pointer" @click="router.push(item.path)">{{ item.label }}</a>
-                  </n-breadcrumb-item>
-                </n-breadcrumb>
-                <n-space align="center">
-                  <n-tag :type="backendOnline ? 'success' : 'error'" size="small" round>
-                    {{ backendOnline ? '后端已连接' : '后端未连接' }}
-                  </n-tag>
-                </n-space>
-              </n-layout-header>
-              <n-layout-content
-                content-style="padding: 24px; overflow: auto;"
-                :native-scrollbar="false"
+
+              <nav class="navigation-list" aria-label="产品功能">
+                <button
+                  v-for="item in navigationItems"
+                  :key="item.key"
+                  type="button"
+                  class="navigation-item"
+                  :aria-current="activeKey === item.key ? 'page' : undefined"
+                  :title="navigationCollapsed ? item.label : undefined"
+                  @click="navigateTo(item.routeName)"
+                >
+                  <n-icon :component="item.icon" aria-hidden="true" />
+                  <span v-show="!navigationCollapsed">{{ item.label }}</span>
+                </button>
+              </nav>
+
+              <button
+                type="button"
+                class="collapse-control"
+                :aria-label="navigationCollapsed ? '展开主导航' : '收起主导航'"
+                :aria-expanded="!navigationCollapsed"
+                @click="navigationCollapsed = !navigationCollapsed"
               >
+                <n-icon :component="navigationCollapsed ? ChevronForwardOutline : ChevronBackOutline" />
+                <span v-show="!navigationCollapsed">收起导航</span>
+              </button>
+            </aside>
+
+            <section class="workspace">
+              <header class="workspace-header">
+                <button
+                  type="button"
+                  class="mobile-menu-control"
+                  aria-label="打开主导航"
+                  :aria-expanded="mobileNavigationOpen"
+                  @click="mobileNavigationOpen = true"
+                >
+                  <n-icon :component="MenuOutline" />
+                </button>
+
+                <div class="page-context">
+                  <span class="page-section">{{ currentSection }}</span>
+                  <h1>{{ currentTitle }}</h1>
+                </div>
+
+                <div class="connection-status" :class="`is-${connectionState}`" role="status" aria-live="polite">
+                  <n-icon :component="connectionIcon" aria-hidden="true" />
+                  <span>{{ connectionLabel }}</span>
+                </div>
+              </header>
+
+              <main id="main-content" class="workspace-content" tabindex="-1">
                 <router-view />
-              </n-layout-content>
-            </n-layout>
-          </n-layout>
+              </main>
+            </section>
+          </div>
+
+          <n-drawer v-model:show="mobileNavigationOpen" placement="left" :width="304">
+            <n-drawer-content title="视频标注" closable>
+              <nav class="mobile-navigation-list" aria-label="移动端主导航">
+                <button
+                  v-for="item in navigationItems"
+                  :key="item.key"
+                  type="button"
+                  class="navigation-item"
+                  :aria-current="activeKey === item.key ? 'page' : undefined"
+                  @click="navigateTo(item.routeName, true)"
+                >
+                  <n-icon :component="item.icon" aria-hidden="true" />
+                  <span>{{ item.label }}</span>
+                </button>
+              </nav>
+            </n-drawer-content>
+          </n-drawer>
         </n-dialog-provider>
       </n-message-provider>
     </n-notification-provider>
@@ -57,124 +96,121 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, onMounted, ref } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
-import { darkTheme, NIcon, zhCN, dateZhCN } from 'naive-ui'
-import type { MenuOption } from 'naive-ui'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { darkTheme, dateZhCN, zhCN } from 'naive-ui'
+import type { Component } from 'vue'
 import {
-  VideocamOutline,
-  PricetagsOutline,
-  SettingsOutline,
+  ChatbubbleEllipsesOutline,
+  CheckmarkCircleOutline,
+  ChevronBackOutline,
+  ChevronForwardOutline,
+  CloudOfflineOutline,
   DocumentTextOutline,
+  MenuOutline,
+  PricetagsOutline,
+  SearchOutline,
+  SettingsOutline,
+  SyncOutline,
+  VideocamOutline,
 } from '@vicons/ionicons5'
+
 import { healthApi } from '@/api'
+import { installThemeTokens, themeOverrides } from '@/theme'
+
+installThemeTokens()
+
+type ConnectionState = 'checking' | 'online' | 'offline'
+
+interface NavigationItem {
+  key: string
+  label: string
+  routeName: string
+  icon: Component
+}
+
+const navigationItems: NavigationItem[] = [
+  { key: 'tasks', label: '任务', routeName: 'Tasks', icon: VideocamOutline },
+  { key: 'annotations', label: '标注记录', routeName: 'Annotations', icon: DocumentTextOutline },
+  { key: 'search', label: '知识库', routeName: 'Search', icon: SearchOutline },
+  { key: 'chat', label: '对话', routeName: 'Chat', icon: ChatbubbleEllipsesOutline },
+  { key: 'tags', label: '标签', routeName: 'Tags', icon: PricetagsOutline },
+  { key: 'settings', label: '设置', routeName: 'Settings', icon: SettingsOutline },
+]
 
 const router = useRouter()
 const route = useRoute()
-const collapsed = ref(false)
-const backendOnline = ref(false)
-
-onMounted(async () => {
-  try {
-    await healthApi.check()
-    backendOnline.value = true
-  } catch {
-    backendOnline.value = false
-  }
-  setInterval(async () => {
-    try {
-      await healthApi.check()
-      backendOnline.value = true
-    } catch {
-      backendOnline.value = false
-    }
-  }, 30000)
-})
+const navigationCollapsed = ref(true)
+const mobileNavigationOpen = ref(false)
+const connectionState = ref<ConnectionState>('checking')
+const ambientField = shallowRef<HTMLElement>()
+let healthTimer: ReturnType<typeof setInterval> | undefined
+let pointerFrame: number | undefined
+let removePointerListener: (() => void) | undefined
 
 const activeKey = computed(() => {
-  const path = route.path
-  if (path.startsWith('/tasks')) return 'tasks'
-  if (path.startsWith('/annotations')) return 'annotations'
-  if (path.startsWith('/tags')) return 'tags'
-  if (path.startsWith('/settings')) return 'settings'
-  return 'tasks'
+  const currentPath = route.path
+  return navigationItems.find((item) => currentPath.startsWith(`/${item.key}`))?.key
 })
 
-const routeLabelMap: Record<string, string> = {
-  Tasks: '任务管理',
-  TaskDetail: '任务详情',
-  Annotations: '标注预览',
-  Tags: '标签管理',
-  Settings: '设置',
+const currentTitle = computed(() => String(route.meta.title ?? '页面未找到'))
+const currentSection = computed(() => String(route.meta.section ?? '视频标注工作台'))
+const connectionLabel = computed(() => ({
+  checking: '正在检查后端',
+  online: '后端已连接',
+  offline: '后端未连接',
+})[connectionState.value])
+const connectionIcon = computed(() => ({
+  checking: SyncOutline,
+  online: CheckmarkCircleOutline,
+  offline: CloudOfflineOutline,
+})[connectionState.value])
+
+async function checkBackend() {
+  try {
+    await healthApi.check()
+    connectionState.value = 'online'
+  } catch {
+    connectionState.value = 'offline'
+  }
 }
 
-const breadcrumbs = computed(() => {
-  const items: { label: string; path: string; current: boolean }[] = []
+function navigateTo(routeName: string, closeDrawer = false) {
+  if (closeDrawer) mobileNavigationOpen.value = false
+  void router.push({ name: routeName })
+}
 
-  if (route.name === 'TaskDetail') {
-    items.push({ label: '任务管理', path: '/tasks', current: false })
-    items.push({ label: '任务详情', path: route.path, current: true })
-  } else {
-    const label = routeLabelMap[route.name as string] ?? '未知'
-    items.push({ label, path: route.path, current: true })
+function enableAmbientPointer() {
+  const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)')
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  if (!finePointer.matches || reducedMotion.matches || !ambientField.value) return
+
+  const updatePosition = (event: PointerEvent) => {
+    if (pointerFrame !== undefined) cancelAnimationFrame(pointerFrame)
+    pointerFrame = requestAnimationFrame(() => {
+      const x = ((event.clientX / window.innerWidth) - 0.5) * 28
+      const y = ((event.clientY / window.innerHeight) - 0.5) * 28
+      ambientField.value?.style.setProperty('--ambient-x', `${x.toFixed(2)}px`)
+      ambientField.value?.style.setProperty('--ambient-y', `${y.toFixed(2)}px`)
+    })
   }
 
-  return items
+  window.addEventListener('pointermove', updatePosition, { passive: true })
+  removePointerListener = () => window.removeEventListener('pointermove', updatePosition)
+}
+
+onMounted(() => {
+  void checkBackend()
+  healthTimer = setInterval(checkBackend, 30_000)
+  enableAmbientPointer()
 })
 
-function renderIcon(icon: any) {
-  return () => h(NIcon, null, { default: () => h(icon) })
-}
-
-const menuOptions: MenuOption[] = [
-  {
-    label: '任务管理',
-    key: 'tasks',
-    icon: renderIcon(VideocamOutline),
-  },
-  {
-    label: '标注预览',
-    key: 'annotations',
-    icon: renderIcon(DocumentTextOutline),
-  },
-  {
-    label: '标签管理',
-    key: 'tags',
-    icon: renderIcon(PricetagsOutline),
-  },
-  {
-    label: '设置',
-    key: 'settings',
-    icon: renderIcon(SettingsOutline),
-  },
-]
-
-function handleMenuUpdate(key: string) {
-  router.push({ name: key.charAt(0).toUpperCase() + key.slice(1) })
-}
+onBeforeUnmount(() => {
+  if (healthTimer !== undefined) clearInterval(healthTimer)
+  if (pointerFrame !== undefined) cancelAnimationFrame(pointerFrame)
+  removePointerListener?.()
+})
 </script>
 
-<style>
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-}
-
-body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-}
-
-.logo {
-  height: 56px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-bottom: 1px solid var(--n-border-color);
-  transition: all 0.3s;
-}
-
-.logo-collapsed {
-  font-size: 14px;
-}
-</style>
+<style src="@/styles/tokens.css"></style>
+<style src="@/styles/app-shell.css"></style>
