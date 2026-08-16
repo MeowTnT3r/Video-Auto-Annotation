@@ -62,6 +62,7 @@ async function mountAt(path: string) {
     template: '<router-view />',
   })
   const wrapper = mount(host, {
+    attachTo: document.body,
     global: { plugins: [createPinia(), router, naive] },
   })
   await flushPromises()
@@ -70,6 +71,7 @@ async function mountAt(path: string) {
 
 describe('标注记录路由流程', () => {
   beforeEach(() => {
+    document.body.innerHTML = ''
     vi.spyOn(window, 'fetch').mockResolvedValue(new Response(
       new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
       { headers: { 'Content-Type': 'image/jpeg' } },
@@ -139,6 +141,7 @@ describe('标注记录路由流程', () => {
     expect(annotationsApi.delete).toHaveBeenCalledWith(42)
     expect(wrapper.text()).not.toContain('雨后的城市街道')
     expect(wrapper.text()).toContain('标注记录已删除')
+    expect(document.activeElement).toBe(wrapper.get('#annotation-list-heading').element)
   })
 
   it('没有关键帧、分段或完整元数据的兼容记录仍显示整段描述', async () => {
@@ -214,6 +217,35 @@ describe('标注记录路由流程', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('清晨的河岸步道')
+    expect(wrapper.text()).not.toContain('雨后的城市街道')
+  })
+
+  it('详情路由复用时取消旧请求并显示新路由对应的记录', async () => {
+    let resolveFirst!: (value: Awaited<ReturnType<typeof annotationsApi.get>>) => void
+    const firstRequest = new Promise<Awaited<ReturnType<typeof annotationsApi.get>>>((resolve) => {
+      resolveFirst = resolve
+    })
+    const requestSignals: AbortSignal[] = []
+    vi.mocked(annotationsApi.get).mockImplementation((id, signal) => {
+      if (signal) requestSignals.push(signal)
+      if (id === 42) return firstRequest
+      return Promise.resolve({
+        data: { ...annotation, id: 43, file_name: 'riverside.mp4', description: '清晨的河岸步道。' },
+      } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+    })
+
+    const { wrapper, router } = await mountAt('/annotations/42')
+    await router.push('/annotations/43')
+    await flushPromises()
+
+    expect(requestSignals[0]?.aborted).toBe(true)
+    expect(wrapper.text()).toContain('riverside.mp4')
+    expect(wrapper.text()).toContain('清晨的河岸步道')
+
+    resolveFirst({ data: annotation } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+    await flushPromises()
+
+    expect(wrapper.get('#annotation-detail-heading').text()).toBe('riverside.mp4')
     expect(wrapper.text()).not.toContain('雨后的城市街道')
   })
 })

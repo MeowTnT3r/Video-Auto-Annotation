@@ -3,7 +3,7 @@
     <header class="annotation-toolbar">
       <div>
         <p class="eyebrow">复核工作区</p>
-        <h2 id="annotation-list-heading">标注记录</h2>
+        <h2 id="annotation-list-heading" ref="listHeading" tabindex="-1">标注记录</h2>
         <p class="section-intro">按任务检查描述质量、处理状态与知识库入库状态。</p>
       </div>
       <div class="annotation-actions">
@@ -98,6 +98,7 @@ const deleting = ref(false)
 const deleteError = ref('')
 const cancelDeleteButton = ref<HTMLButtonElement>()
 const confirmDeleteButton = ref<HTMLButtonElement>()
+const listHeading = ref<HTMLHeadingElement>()
 let deleteTrigger: HTMLElement | null = null
 let annotationRequest: AbortController | undefined
 const taskOptions = computed(() => taskList.value.map((item) => ({ label: `${item.name} · ${statusLabel(item.status)}`, value: item.id })))
@@ -146,6 +147,7 @@ async function confirmDelete() {
     annotations.value = annotations.value.filter((item) => item.id !== target.id)
     deleteCandidate.value = null
     downloadFeedback.value = { kind: 'success', text: `标注记录已删除：${target.file_name}` }
+    void nextTick(() => listHeading.value?.focus())
   } catch (error: unknown) {
     deleteError.value = apiErrorMessage(error, '删除失败，记录仍然保留。请检查后端连接后重试。')
   } finally { deleting.value = false }

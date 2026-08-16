@@ -58,7 +58,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { isAxiosError } from 'axios'
 import { useRoute } from 'vue-router'
 import { annotationsApi } from '@/api'
@@ -72,6 +72,7 @@ const annotation = ref<VideoAnnotation | null>(null)
 const loading = ref(true)
 const error = ref('')
 const failedKeyframes = ref(new Set<number>())
+let detailRequest: AbortController | undefined
 const keyframes = computed(() => annotation.value?.keyframes ?? [])
 const segments = computed(() => annotation.value?.segments ?? [])
 
@@ -79,17 +80,29 @@ function markKeyframeUnavailable(frameIndex: number) {
   failedKeyframes.value = new Set(failedKeyframes.value).add(frameIndex)
 }
 async function loadAnnotation() {
+  detailRequest?.abort()
+  const controller = new AbortController()
+  const annotationId = Number(props.id)
+  detailRequest = controller
   loading.value = true
   error.value = ''
   try {
-    const { data } = await annotationsApi.get(Number(props.id))
+    const { data } = await annotationsApi.get(annotationId, controller.signal)
+    if (detailRequest !== controller || Number(props.id) !== annotationId) return
     annotation.value = data
     failedKeyframes.value = new Set()
   } catch (cause: unknown) {
+    if (controller.signal.aborted) return
     error.value = isAxiosError<{ detail?: string }>(cause) && typeof cause.response?.data?.detail === 'string' ? cause.response.data.detail : '无法读取这条标注记录。'
-  } finally { loading.value = false }
+  } finally {
+    if (detailRequest === controller) {
+      detailRequest = undefined
+      loading.value = false
+    }
+  }
 }
-onMounted(loadAnnotation)
+watch(() => props.id, loadAnnotation, { immediate: true })
+onBeforeUnmount(() => detailRequest?.abort())
 </script>
 
 <style src="@/styles/annotations.css"></style>

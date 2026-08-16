@@ -1,4 +1,8 @@
-const STATUS_LABELS: Record<string, string> = {
+import type { TaskStatus, VideoStatus } from '@/types'
+
+type DisplayStatus = TaskStatus | VideoStatus
+
+const STATUS_LABELS: Record<DisplayStatus, string> = {
   pending: '等待处理',
   processing: '处理中',
   completed: '处理完成',
@@ -7,8 +11,8 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: '已取消',
 }
 
-export function statusLabel(status: string) {
-  return STATUS_LABELS[status] ?? status
+export function statusLabel(status: DisplayStatus) {
+  return STATUS_LABELS[status]
 }
 
 export function formatSeconds(seconds: number | null) {
