@@ -219,8 +219,8 @@ describe('标注记录路由流程', () => {
         ...annotation,
         duration_seconds: 20,
         segments: [
-          { start_seconds: 0, end_seconds: 8, description: '连续街景' },
-          { start_seconds: 0, end_seconds: 8, description: '完全重叠的行人画面' },
+          { start_seconds: 0, end_seconds: 0, description: '开场定格' },
+          { start_seconds: 1, end_seconds: 1, description: '相邻的短分段' },
           { start_seconds: 19.9, end_seconds: 19.9, description: '结束定格' },
         ],
         keyframes: [
@@ -232,8 +232,8 @@ describe('标注记录路由流程', () => {
 
     const { wrapper } = await mountAt('/annotations/42')
 
-    const overlappingSegment = wrapper.get('button[aria-label="选择分段 2，0 秒至 8 秒，完全重叠的行人画面"]')
-    await overlappingSegment.trigger('click')
+    const nearbySegment = wrapper.get('button[aria-label="选择分段 2，1 秒至 1 秒，相邻的短分段"]')
+    await nearbySegment.trigger('click')
     expect(wrapper.get('[aria-live="polite"]').text()).toContain('已选择分段 2')
     expect(wrapper.get('button[aria-label="选择分段 3，19.9 秒至 19.9 秒，结束定格"]').text()).toContain('3')
     wrapper.get('[role="img"][aria-label="关键帧 0 秒"]')

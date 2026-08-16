@@ -50,6 +50,7 @@ const props = defineProps<{
   keyframes: AnnotationKeyframe[]
 }>()
 
+const minimumHitAreaFraction = 0.2
 const selectedIndex = ref(0)
 const selectedSegment = computed(() => props.segments[selectedIndex.value] ?? null)
 const positionedSegments = computed(() => {
@@ -60,7 +61,10 @@ const positionedSegments = computed(() => {
     .sort((left, right) => left.range.start - right.range.start || left.index - right.index)
 
   for (const item of ordered) {
-    const visibleEnd = Math.max(item.range.end, item.range.start + props.durationSeconds * 0.001)
+    const visibleEnd = Math.max(
+      item.range.end,
+      item.range.start + props.durationSeconds * minimumHitAreaFraction,
+    )
     let lane = laneEnds.findIndex((end) => end <= item.range.start)
     if (lane < 0) lane = laneEnds.length
     laneEnds[lane] = visibleEnd
