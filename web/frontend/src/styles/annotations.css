@@ -62,13 +62,13 @@
 .segment-list li { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 16px; padding: 14px 16px; border-radius: var(--radius-control); background: var(--color-surface-secondary); }
 .segment-list span { color: var(--color-accent-strong); font-size: 12px; font-weight: 700; }
 .segment-list p { margin: 0; color: var(--color-text-secondary); line-height: 1.55; }
-.segment-timeline { display: grid; gap: 18px; }
-.segment-timeline__track { position: relative; height: 72px; margin: 0 10px; border-block: 1px solid var(--color-border-subtle); background: var(--color-surface-secondary); }
-.segment-timeline__segment { position: absolute; top: 14px; min-width: 24px; height: 30px; overflow: visible; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface-subtle); color: var(--color-text-secondary); cursor: pointer; }
+.segment-timeline { display: grid; gap: 16px; }
+.segment-timeline__track { position: relative; margin: 0 10px; border-block: 1px solid var(--color-border-subtle); background: var(--color-surface-secondary); }
+.segment-timeline__segment { position: absolute; min-width: 40px; height: 40px; overflow: visible; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface-subtle); color: var(--color-text-secondary); cursor: pointer; }
 .segment-timeline__segment.is-selected { z-index: var(--layer-ambient); border-color: var(--color-accent); background: var(--color-accent); color: var(--color-canvas); font-weight: 700; }
 .segment-timeline__segment:focus-visible { z-index: var(--layer-content); outline: 3px solid var(--color-accent); outline-offset: 3px; }
 .segment-timeline__keyframe { position: absolute; bottom: 7px; width: 2px; height: 12px; background: var(--color-text-primary); transform: translateX(-1px); }
-.segment-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 260px); align-items: center; gap: 20px; padding: 18px; border-left: 3px solid var(--color-accent); border-radius: var(--radius-control); background: var(--color-surface-secondary); }
+.segment-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 260px); align-items: center; gap: 24px; padding: 16px; border-left: 3px solid var(--color-accent); border-radius: var(--radius-control); background: var(--color-surface-secondary); }
 .segment-review strong, .segment-review span { display: block; }
 .segment-review strong { color: var(--color-text-primary); }
 .segment-review span { margin-top: 4px; color: var(--color-accent-strong); font-size: 12px; }

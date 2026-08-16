@@ -1,20 +1,20 @@
 <template>
   <div class="segment-timeline">
-    <div class="segment-timeline__track" aria-label="分段时间轴">
+    <div class="segment-timeline__track" aria-label="分段时间轴" :style="trackStyle">
       <button
-        v-for="(segment, index) in segments"
-        :key="`${index}-${segment.start_seconds}-${segment.end_seconds}`"
+        v-for="positioned in positionedSegments"
+        :key="`${positioned.index}-${positioned.segment.start_seconds}-${positioned.segment.end_seconds}`"
         type="button"
         class="segment-timeline__segment"
-        :class="{ 'is-selected': index === selectedIndex }"
-        :style="segmentStyle(segment)"
-        :aria-label="segmentLabel(segment, index)"
-        :aria-pressed="index === selectedIndex"
-        @click="selectedIndex = index"
-        @keydown.right.prevent="selectAdjacent(index, 1, $event)"
-        @keydown.left.prevent="selectAdjacent(index, -1, $event)"
+        :class="{ 'is-selected': positioned.index === selectedIndex }"
+        :style="segmentStyle(positioned)"
+        :aria-label="segmentLabel(positioned.segment, positioned.index)"
+        :aria-pressed="positioned.index === selectedIndex"
+        @click="selectedIndex = positioned.index"
+        @keydown.right.prevent="selectAdjacent(positioned.index, 1, $event)"
+        @keydown.left.prevent="selectAdjacent(positioned.index, -1, $event)"
       >
-        <span>{{ index + 1 }}</span>
+        <span>{{ positioned.index + 1 }}</span>
       </button>
       <span
         v-for="keyframe in keyframes"
@@ -52,6 +52,25 @@ const props = defineProps<{
 
 const selectedIndex = ref(0)
 const selectedSegment = computed(() => props.segments[selectedIndex.value] ?? null)
+const positionedSegments = computed(() => {
+  const laneEnds: number[] = []
+  const lanes = new Array<number>(props.segments.length)
+  const ordered = props.segments
+    .map((segment, index) => ({ index, range: normalizedRange(segment) }))
+    .sort((left, right) => left.range.start - right.range.start || left.index - right.index)
+
+  for (const item of ordered) {
+    const visibleEnd = Math.max(item.range.end, item.range.start + props.durationSeconds * 0.001)
+    let lane = laneEnds.findIndex((end) => end <= item.range.start)
+    if (lane < 0) lane = laneEnds.length
+    laneEnds[lane] = visibleEnd
+    lanes[item.index] = lane
+  }
+
+  return props.segments.map((segment, index) => ({ segment, index, lane: lanes[index] ?? 0 }))
+})
+const laneCount = computed(() => Math.max(1, ...positionedSegments.value.map(({ lane }) => lane + 1)))
+const trackStyle = computed(() => ({ height: `${laneCount.value * 48 + 32}px` }))
 const nearestKeyframe = computed(() => {
   if (!selectedSegment.value || !props.keyframes.length) return null
   const midpoint = (selectedSegment.value.start_seconds + selectedSegment.value.end_seconds) / 2
@@ -68,11 +87,24 @@ function percent(value: number) {
   return Math.min(100, Math.max(0, value / props.durationSeconds * 100))
 }
 
-function segmentStyle(segment: AnnotationSegment) {
-  const start = percent(segment.start_seconds)
-  const end = percent(segment.end_seconds)
-  if (start >= 100) return { right: '0', width: '1%' }
-  return { left: `${start}%`, width: `${Math.max(1, end - start)}%` }
+function normalizedRange(segment: AnnotationSegment) {
+  const rawStart = Number.isFinite(segment.start_seconds) ? segment.start_seconds : 0
+  const rawEnd = Number.isFinite(segment.end_seconds) ? segment.end_seconds : rawStart
+  return {
+    start: Math.min(rawStart, rawEnd),
+    end: Math.max(rawStart, rawEnd),
+  }
+}
+
+function segmentStyle(positioned: { segment: AnnotationSegment; lane: number }) {
+  const range = normalizedRange(positioned.segment)
+  const start = percent(range.start)
+  const end = percent(range.end)
+  return {
+    top: `${8 + positioned.lane * 48}px`,
+    left: `clamp(0px, ${start}%, calc(100% - 40px))`,
+    width: `${Math.max(1, end - start)}%`,
+  }
 }
 
 function keyframeStyle(timestamp: number) {

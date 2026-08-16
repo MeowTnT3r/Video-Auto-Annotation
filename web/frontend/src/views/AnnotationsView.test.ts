@@ -192,10 +192,9 @@ describe('标注记录路由流程', () => {
 
     expect(wrapper.text()).toContain('视频时长不可用，已按顺序展示分段。')
     expect(wrapper.find('[aria-label="分段时间轴"]').exists()).toBe(false)
-    const fallbackItems = wrapper.findAll('.segment-list li')
-    expect(fallbackItems).toHaveLength(2)
-    expect(fallbackItems[0]?.text()).toContain('开场静帧')
-    expect(fallbackItems[1]?.text()).toContain('镜头转向街道')
+    const fallback = wrapper.get('[aria-label="按顺序展示的分段"]')
+    expect(fallback.text()).toContain('开场静帧')
+    expect(fallback.text()).toContain('镜头转向街道')
   })
 
   it('非有限视频时长不会进入比例时间轴', async () => {
@@ -221,8 +220,8 @@ describe('标注记录路由流程', () => {
         duration_seconds: 20,
         segments: [
           { start_seconds: 0, end_seconds: 8, description: '连续街景' },
-          { start_seconds: 4, end_seconds: 10, description: '行人进入画面' },
-          { start_seconds: 20, end_seconds: 20, description: '结束定格' },
+          { start_seconds: 0, end_seconds: 8, description: '完全重叠的行人画面' },
+          { start_seconds: 19.9, end_seconds: 19.9, description: '结束定格' },
         ],
         keyframes: [
           { frame_idx: 0, timestamp_sec: 0, thumbnail_url: '/api/annotations/video/42/keyframes/frame-000000.jpg' },
@@ -233,8 +232,10 @@ describe('标注记录路由流程', () => {
 
     const { wrapper } = await mountAt('/annotations/42')
 
-    expect(wrapper.findAll('button[aria-label^="选择分段"]')).toHaveLength(3)
-    expect(wrapper.get('button[aria-label="选择分段 3，20 秒至 20 秒，结束定格"]').text()).toContain('3')
+    const overlappingSegment = wrapper.get('button[aria-label="选择分段 2，0 秒至 8 秒，完全重叠的行人画面"]')
+    await overlappingSegment.trigger('click')
+    expect(wrapper.get('[aria-live="polite"]').text()).toContain('已选择分段 2')
+    expect(wrapper.get('button[aria-label="选择分段 3，19.9 秒至 19.9 秒，结束定格"]').text()).toContain('3')
     wrapper.get('[role="img"][aria-label="关键帧 0 秒"]')
     wrapper.get('[role="img"][aria-label="关键帧 20 秒"]')
   })

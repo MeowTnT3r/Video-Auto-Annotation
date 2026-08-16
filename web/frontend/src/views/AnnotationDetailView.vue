@@ -53,7 +53,7 @@
         />
         <div v-else-if="segments.length" class="segment-fallback">
           <p>视频时长不可用，已按顺序展示分段。</p>
-          <ol class="segment-list">
+          <ol class="segment-list" aria-label="按顺序展示的分段">
             <li v-for="segment in segments" :key="`${segment.start_seconds}-${segment.end_seconds}-${segment.description}`">
               <span>{{ formatSeconds(segment.start_seconds) }}至 {{ formatSeconds(segment.end_seconds) }}</span>
               <p>{{ segment.description }}</p>
