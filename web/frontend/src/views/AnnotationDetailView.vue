@@ -45,12 +45,21 @@
 
       <section class="detail-section" aria-labelledby="segment-heading">
         <div class="detail-section__heading"><div><p class="eyebrow">内容结构</p><h3 id="segment-heading">分段</h3></div><span>{{ segments.length }} 段</span></div>
-        <ol v-if="segments.length" class="segment-list">
-          <li v-for="segment in segments" :key="`${segment.start_seconds}-${segment.end_seconds}-${segment.description}`">
-            <span>{{ formatSeconds(segment.start_seconds) }}至 {{ formatSeconds(segment.end_seconds) }}</span>
-            <p>{{ segment.description }}</p>
-          </li>
-        </ol>
+        <SegmentTimeline
+          v-if="segments.length && timelineDuration !== null"
+          :duration-seconds="timelineDuration"
+          :segments="segments"
+          :keyframes="keyframes"
+        />
+        <div v-else-if="segments.length" class="segment-fallback">
+          <p>视频时长不可用，已按顺序展示分段。</p>
+          <ol class="segment-list">
+            <li v-for="segment in segments" :key="`${segment.start_seconds}-${segment.end_seconds}-${segment.description}`">
+              <span>{{ formatSeconds(segment.start_seconds) }}至 {{ formatSeconds(segment.end_seconds) }}</span>
+              <p>{{ segment.description }}</p>
+            </li>
+          </ol>
+        </div>
         <div v-else class="compact-empty">这条兼容记录没有分段，整段描述是当前可用内容。</div>
       </section>
     </article>
@@ -62,6 +71,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { isAxiosError } from 'axios'
 import { useRoute } from 'vue-router'
 import { annotationsApi } from '@/api'
+import SegmentTimeline from '@/components/SegmentTimeline.vue'
 import type { VideoAnnotation } from '@/types'
 import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presentation'
 
@@ -75,6 +85,10 @@ const failedKeyframes = ref(new Set<number>())
 let detailRequest: AbortController | undefined
 const keyframes = computed(() => annotation.value?.keyframes ?? [])
 const segments = computed(() => annotation.value?.segments ?? [])
+const timelineDuration = computed(() => {
+  const duration = annotation.value?.duration_seconds
+  return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null
+})
 
 function markKeyframeUnavailable(frameIndex: number) {
   failedKeyframes.value = new Set(failedKeyframes.value).add(frameIndex)

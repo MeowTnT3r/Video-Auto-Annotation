@@ -124,6 +124,121 @@ describe('标注记录路由流程', () => {
     expect(wrapper.text()).toContain('车辆驶入画面')
   })
 
+  it('用户选择分段后同步复核区间、描述和时间上最近的关键帧', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: {
+        ...annotation,
+        duration_seconds: 20,
+        segments: [
+          { start_seconds: 0, end_seconds: 5, description: '车辆驶入画面' },
+          { start_seconds: 12, end_seconds: 18, description: '行人穿过斑马线' },
+        ],
+        keyframes: [
+          { frame_idx: 30, timestamp_sec: 3, thumbnail_url: '/api/annotations/video/42/keyframes/frame-000030.jpg' },
+          { frame_idx: 150, timestamp_sec: 15, thumbnail_url: '/api/annotations/video/42/keyframes/frame-000150.jpg' },
+        ],
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[aria-label="选择分段 2，12 秒至 18 秒，行人穿过斑马线"]').trigger('click')
+
+    const review = wrapper.get('[aria-live="polite"]')
+    expect(review.text()).toContain('已选择分段 2')
+    expect(review.text()).toContain('12 秒至 18 秒')
+    expect(review.text()).toContain('行人穿过斑马线')
+    expect(review.get('img').attributes('src')).toBe('/api/annotations/video/42/keyframes/frame-000150.jpg')
+    expect(review.text()).toContain('最近关键帧 15 秒')
+  })
+
+  it('键盘用户可用方向键依次选择分段且焦点跟随当前选择', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: {
+        ...annotation,
+        duration_seconds: 20,
+        segments: [
+          { start_seconds: 0, end_seconds: 5, description: '车辆驶入画面' },
+          { start_seconds: 12, end_seconds: 18, description: '行人穿过斑马线' },
+        ],
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountAt('/annotations/42')
+    const firstSegment = wrapper.get('button[aria-label^="选择分段 1"]')
+
+    ;(firstSegment.element as HTMLElement).focus()
+    await firstSegment.trigger('keydown', { key: 'ArrowRight' })
+
+    const secondSegment = wrapper.get('button[aria-label^="选择分段 2"]')
+    expect(secondSegment.attributes('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(secondSegment.element)
+    expect(wrapper.get('[aria-live="polite"]').text()).toContain('已选择分段 2')
+  })
+
+  it('视频时长不可用时按顺序展示分段并说明时间轴已降级', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: {
+        ...annotation,
+        duration_seconds: null,
+        segments: [
+          { start_seconds: 0, end_seconds: 0, description: '开场静帧' },
+          { start_seconds: 4, end_seconds: 9, description: '镜头转向街道' },
+        ],
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountAt('/annotations/42')
+
+    expect(wrapper.text()).toContain('视频时长不可用，已按顺序展示分段。')
+    expect(wrapper.find('[aria-label="分段时间轴"]').exists()).toBe(false)
+    const fallbackItems = wrapper.findAll('.segment-list li')
+    expect(fallbackItems).toHaveLength(2)
+    expect(fallbackItems[0]?.text()).toContain('开场静帧')
+    expect(fallbackItems[1]?.text()).toContain('镜头转向街道')
+  })
+
+  it('非有限视频时长不会进入比例时间轴', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: {
+        ...annotation,
+        duration_seconds: Number.POSITIVE_INFINITY,
+        segments: [{ start_seconds: 1, end_seconds: 2, description: '不可计算比例的分段' }],
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountAt('/annotations/42')
+
+    expect(wrapper.find('[aria-label="分段时间轴"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('视频时长不可用，已按顺序展示分段。')
+    expect(wrapper.text()).toContain('不可计算比例的分段')
+  })
+
+  it('重叠与零长度分段及边界关键帧仍保留为可访问的时间轴内容', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: {
+        ...annotation,
+        duration_seconds: 20,
+        segments: [
+          { start_seconds: 0, end_seconds: 8, description: '连续街景' },
+          { start_seconds: 4, end_seconds: 10, description: '行人进入画面' },
+          { start_seconds: 20, end_seconds: 20, description: '结束定格' },
+        ],
+        keyframes: [
+          { frame_idx: 0, timestamp_sec: 0, thumbnail_url: '/api/annotations/video/42/keyframes/frame-000000.jpg' },
+          { frame_idx: 200, timestamp_sec: 20, thumbnail_url: '/api/annotations/video/42/keyframes/frame-000200.jpg' },
+        ],
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountAt('/annotations/42')
+
+    expect(wrapper.findAll('button[aria-label^="选择分段"]')).toHaveLength(3)
+    expect(wrapper.get('button[aria-label="选择分段 3，20 秒至 20 秒，结束定格"]').text()).toContain('3')
+    wrapper.get('[role="img"][aria-label="关键帧 0 秒"]')
+    wrapper.get('[role="img"][aria-label="关键帧 20 秒"]')
+  })
+
   it('删除前说明对象与后果，成功后从当前列表移除记录', async () => {
     vi.spyOn(annotationsApi, 'delete').mockResolvedValue({
       data: { success: true, message: '已删除' },
