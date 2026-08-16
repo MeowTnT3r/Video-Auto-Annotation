@@ -1,0 +1,22 @@
+const STATUS_LABELS: Record<string, string> = {
+  pending: '等待处理',
+  processing: '处理中',
+  completed: '处理完成',
+  partial: '部分完成',
+  failed: '处理失败',
+  cancelled: '已取消',
+}
+
+export function statusLabel(status: string) {
+  return STATUS_LABELS[status] ?? status
+}
+
+export function formatSeconds(seconds: number | null) {
+  return typeof seconds === 'number' && Number.isFinite(seconds) ? `${seconds.toFixed(1)} 秒` : '未知'
+}
+
+export function parsePositiveInteger(value: unknown) {
+  const candidate = Array.isArray(value) ? value[0] : value
+  const parsed = Number(candidate)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}

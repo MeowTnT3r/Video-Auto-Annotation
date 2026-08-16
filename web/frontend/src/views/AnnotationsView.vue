@@ -7,7 +7,7 @@
         <p class="section-intro">按任务检查描述质量、处理状态与知识库入库状态。</p>
       </div>
       <div class="annotation-actions">
-        <n-select v-model:value="selectedTaskId" :options="taskOptions" aria-label="选择任务" placeholder="选择任务" clearable @update:value="handleTaskChange" />
+        <n-select v-model:value="selectedTaskId" :options="taskOptions" data-testid="task-filter" aria-label="选择任务" placeholder="选择任务" clearable @update:value="handleTaskChange" />
         <n-button :disabled="!selectedTaskId || downloading" @click="handleDownloadAll">
           {{ downloading ? '正在准备下载…' : '下载任务标注数据' }}
         </n-button>
@@ -43,7 +43,7 @@
           </div>
         </div>
         <dl class="annotation-facts">
-          <div><dt>时长</dt><dd>{{ formatDuration(item.duration_seconds) }}</dd></div>
+          <div><dt>时长</dt><dd>{{ formatSeconds(item.duration_seconds) }}</dd></div>
           <div><dt>Provider</dt><dd>{{ item.provider_name || '未记录' }}</dd></div>
           <div><dt>处理状态</dt><dd>{{ statusLabel(item.status) }}</dd></div>
           <div><dt>入库状态</dt><dd>{{ item.indexed ? '已入库' : '未入库' }}</dd></div>
@@ -52,39 +52,42 @@
           <span v-if="item.is_abnormal" class="status-label is-error">异常记录</span>
           <span v-else class="status-label is-success">质量正常</span>
           <router-link class="detail-link" :to="detailLocation(item.id)" :aria-label="`查看 ${item.file_name} 的标注记录详情`">查看详情</router-link>
-          <button type="button" class="delete-link" :aria-label="`删除 ${item.file_name} 的标注记录`" @click="requestDelete(item)">删除</button>
+          <button type="button" class="delete-link" :aria-label="`删除 ${item.file_name} 的标注记录`" @click="requestDelete(item, $event)">删除</button>
         </div>
       </article>
     </div>
 
-    <div v-if="deleteCandidate" class="delete-confirmation" role="alertdialog" aria-labelledby="delete-title" aria-describedby="delete-consequence">
-      <div>
-        <p class="eyebrow">不可撤销</p>
-        <h3 id="delete-title">确认删除 {{ deleteCandidate.file_name }}</h3>
-        <p id="delete-consequence">标注记录、持久关键帧和知识库中的关联内容也会被移除。</p>
-        <p v-if="deleteError" class="delete-error" role="alert">{{ deleteError }}</p>
-      </div>
-      <div class="confirmation-actions">
-        <n-button :disabled="deleting" @click="cancelDelete">保留记录</n-button>
-        <n-button type="error" :loading="deleting" data-testid="confirm-delete" @click="confirmDelete">{{ deleteError ? '重试删除' : '确认删除' }}</n-button>
+    <div v-if="deleteCandidate" class="delete-overlay">
+      <div class="delete-confirmation" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-consequence" @keydown="handleConfirmationKeydown">
+        <div>
+          <p class="eyebrow">不可撤销</p>
+          <h3 id="delete-title">确认删除 {{ deleteCandidate.file_name }}</h3>
+          <p id="delete-consequence">标注记录、持久关键帧和知识库中的关联内容也会被移除。</p>
+          <p v-if="deleteError" class="delete-error" role="alert">{{ deleteError }}</p>
+        </div>
+        <div class="confirmation-actions">
+          <button ref="cancelDeleteButton" type="button" class="confirmation-button" :disabled="deleting" @click="cancelDelete">保留记录</button>
+          <button ref="confirmDeleteButton" type="button" class="confirmation-button is-danger" :disabled="deleting" data-testid="confirm-delete" @click="confirmDelete">{{ deleting ? '正在删除…' : deleteError ? '重试删除' : '确认删除' }}</button>
+        </div>
       </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { isAxiosError } from 'axios'
 import { useRoute, useRouter } from 'vue-router'
 import { annotationsApi, tasksApi } from '@/api'
 import type { Task, VideoAnnotation } from '@/types'
+import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presentation'
 
 type FeedbackKind = 'success' | 'error'
 const route = useRoute()
 const router = useRouter()
 const annotations = ref<VideoAnnotation[]>([])
 const taskList = ref<Task[]>([])
-const selectedTaskId = ref<number | null>(parseTaskId(route.query.task))
+const selectedTaskId = ref<number | null>(parsePositiveInteger(route.query.task))
 const loading = ref(false)
 const downloading = ref(false)
 const taskError = ref('')
@@ -93,34 +96,45 @@ const downloadFeedback = ref<{ kind: FeedbackKind; text: string } | null>(null)
 const deleteCandidate = ref<VideoAnnotation | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
+const cancelDeleteButton = ref<HTMLButtonElement>()
+const confirmDeleteButton = ref<HTMLButtonElement>()
+let deleteTrigger: HTMLElement | null = null
+let annotationRequest: AbortController | undefined
 const taskOptions = computed(() => taskList.value.map((item) => ({ label: `${item.name} · ${statusLabel(item.status)}`, value: item.id })))
 
-function parseTaskId(value: unknown) {
-  const candidate = Array.isArray(value) ? value[0] : value
-  const parsed = Number(candidate)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
-}
 function apiErrorMessage(error: unknown, fallback: string) {
   if (isAxiosError<{ detail?: string }>(error) && typeof error.response?.data?.detail === 'string') return error.response.data.detail
   return fallback
 }
-function formatDuration(seconds: number | null) {
-  return typeof seconds === 'number' && Number.isFinite(seconds) ? `${seconds.toFixed(1)} 秒` : '未知'
-}
-function statusLabel(status: string) {
-  return ({ pending: '等待处理', processing: '处理中', completed: '处理完成', failed: '处理失败' })[status] ?? status
-}
 function detailLocation(id: number) {
   return { name: 'AnnotationDetail', params: { id }, query: selectedTaskId.value ? { task: selectedTaskId.value } : {} }
 }
-function requestDelete(item: VideoAnnotation) {
+function requestDelete(item: VideoAnnotation, event: MouseEvent) {
   deleteCandidate.value = item
   deleteError.value = ''
+  deleteTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  void nextTick(() => confirmDeleteButton.value?.focus())
 }
 function cancelDelete() {
   if (deleting.value) return
   deleteCandidate.value = null
   deleteError.value = ''
+  void nextTick(() => deleteTrigger?.focus())
+}
+function handleConfirmationKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelDelete()
+    return
+  }
+  if (event.key !== 'Tab') return
+  if (event.shiftKey && document.activeElement === cancelDeleteButton.value) {
+    event.preventDefault()
+    confirmDeleteButton.value?.focus()
+  } else if (!event.shiftKey && document.activeElement === confirmDeleteButton.value) {
+    event.preventDefault()
+    cancelDeleteButton.value?.focus()
+  }
 }
 async function confirmDelete() {
   if (!deleteCandidate.value || deleting.value) return
@@ -147,14 +161,25 @@ async function loadTasks() {
 }
 async function reloadAnnotations() {
   if (!selectedTaskId.value) return
+  annotationRequest?.abort()
+  const controller = new AbortController()
+  const taskId = selectedTaskId.value
+  annotationRequest = controller
   loading.value = true
   annotationError.value = ''
   try {
-    const { data } = await annotationsApi.list(selectedTaskId.value)
+    const { data } = await annotationsApi.list(taskId, controller.signal)
+    if (annotationRequest !== controller || selectedTaskId.value !== taskId) return
     annotations.value = data
   } catch (error: unknown) {
+    if (controller.signal.aborted) return
     annotationError.value = apiErrorMessage(error, '无法读取当前任务的标注记录。')
-  } finally { loading.value = false }
+  } finally {
+    if (annotationRequest === controller) {
+      annotationRequest = undefined
+      loading.value = false
+    }
+  }
 }
 async function handleTaskChange(taskId: number | null) {
   selectedTaskId.value = taskId
@@ -185,6 +210,7 @@ onMounted(async () => {
   await loadTasks()
   if (selectedTaskId.value) await reloadAnnotations()
 })
+onBeforeUnmount(() => annotationRequest?.abort())
 </script>
 
 <style src="@/styles/annotations.css"></style>

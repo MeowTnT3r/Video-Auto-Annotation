@@ -26,10 +26,13 @@ export interface TagListResponse {
   total: number
 }
 
+export type TaskStatus = 'pending' | 'processing' | 'completed' | 'partial' | 'failed' | 'cancelled'
+export type VideoStatus = 'pending' | 'processing' | 'completed' | 'failed'
+
 export interface Task {
   id: number
   name: string
-  status: string
+  status: TaskStatus
   created_at: string
   started_at: string | null
   completed_at: string | null
@@ -62,7 +65,7 @@ export interface VideoAnnotation {
   task_id: number
   file_name: string
   file_path: string
-  status: string
+  status: VideoStatus
   description: string | null
   tags: string[]
   duration_seconds: number | null
@@ -141,7 +144,7 @@ export interface WsProgressData {
   successful_videos?: number
   failed_videos?: number
   progress?: number
-  status?: string
+  status?: TaskStatus
   message?: string
   error?: string
   result?: Record<string, unknown>

@@ -51,8 +51,8 @@ export const tasksApi = {
 
 // Annotations
 export const annotationsApi = {
-  list: (taskId: number) =>
-    http.get<VideoAnnotation[]>(`/annotations/task/${taskId}`),
+  list: (taskId: number, signal?: AbortSignal) =>
+    http.get<VideoAnnotation[]>(`/annotations/task/${taskId}`, { signal }),
   summary: (taskId: number) =>
     http.get<AnnotationExportResponse>(`/annotations/task/${taskId}/summary`),
   download: (taskId: number) =>

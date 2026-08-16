@@ -63,11 +63,11 @@ import { isAxiosError } from 'axios'
 import { useRoute } from 'vue-router'
 import { annotationsApi } from '@/api'
 import type { VideoAnnotation } from '@/types'
+import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presentation'
 
 const props = defineProps<{ id: string }>()
 const route = useRoute()
-const taskCandidate = Number(Array.isArray(route.query.task) ? route.query.task[0] : route.query.task)
-const taskId = Number.isInteger(taskCandidate) && taskCandidate > 0 ? taskCandidate : null
+const taskId = parsePositiveInteger(route.query.task)
 const annotation = ref<VideoAnnotation | null>(null)
 const loading = ref(true)
 const error = ref('')
@@ -75,12 +75,6 @@ const failedKeyframes = ref(new Set<number>())
 const keyframes = computed(() => annotation.value?.keyframes ?? [])
 const segments = computed(() => annotation.value?.segments ?? [])
 
-function formatSeconds(seconds: number | null) {
-  return typeof seconds === 'number' && Number.isFinite(seconds) ? `${seconds.toFixed(1)} 秒` : '未知'
-}
-function statusLabel(status: string) {
-  return ({ pending: '等待处理', processing: '处理中', completed: '处理完成', failed: '处理失败' })[status] ?? status
-}
 function markKeyframeUnavailable(frameIndex: number) {
   failedKeyframes.value = new Set(failedKeyframes.value).add(frameIndex)
 }

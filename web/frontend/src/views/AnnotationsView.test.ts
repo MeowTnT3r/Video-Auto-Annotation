@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import naive from 'naive-ui'
 import { defineComponent } from 'vue'
@@ -80,6 +80,9 @@ describe('标注记录路由流程', () => {
     vi.spyOn(annotationsApi, 'list').mockResolvedValue({
       data: [annotation],
     } as Awaited<ReturnType<typeof annotationsApi.list>>)
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: annotation,
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
   })
 
   it('用户可判断标注记录质量并从列表进入稳定详情路由', async () => {
@@ -178,5 +181,39 @@ describe('标注记录路由流程', () => {
 
     expect(wrapper.text()).toContain('下载失败，请稍后重试。')
     expect(wrapper.text()).toContain('雨后的城市街道')
+  })
+
+  it('快速切换任务时取消旧请求且旧响应不会覆盖当前列表', async () => {
+    const secondTask: Task = { ...task, id: 8, name: '河岸素材' }
+    vi.mocked(tasksApi.list).mockResolvedValue({
+      data: { tasks: [task, secondTask], total: 2 },
+    } as Awaited<ReturnType<typeof tasksApi.list>>)
+
+    let resolveFirst!: (value: Awaited<ReturnType<typeof annotationsApi.list>>) => void
+    const firstRequest = new Promise<Awaited<ReturnType<typeof annotationsApi.list>>>((resolve) => {
+      resolveFirst = resolve
+    })
+    const requestSignals: AbortSignal[] = []
+    vi.mocked(annotationsApi.list).mockImplementation((taskId, signal) => {
+      if (signal) requestSignals.push(signal)
+      if (taskId === 7) return firstRequest
+      return Promise.resolve({
+        data: [{ ...annotation, id: 43, task_id: 8, file_name: 'riverside.mp4', description: '清晨的河岸步道。' }],
+      } as unknown as Awaited<ReturnType<typeof annotationsApi.list>>)
+    })
+
+    const { wrapper } = await mountAt('/annotations?task=7')
+    const taskFilter = wrapper.getComponent('[data-testid="task-filter"]') as VueWrapper
+    taskFilter.vm.$emit('update:value', 8)
+    await flushPromises()
+
+    expect(requestSignals[0]?.aborted).toBe(true)
+    expect(wrapper.text()).toContain('清晨的河岸步道')
+
+    resolveFirst({ data: [annotation] } as unknown as Awaited<ReturnType<typeof annotationsApi.list>>)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('清晨的河岸步道')
+    expect(wrapper.text()).not.toContain('雨后的城市街道')
   })
 })
