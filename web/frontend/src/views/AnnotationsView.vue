@@ -1,215 +1,190 @@
 <template>
-  <div>
-    <n-space justify="space-between" align="center" style="margin-bottom: 16px">
-      <n-h2 style="margin: 0">标注预览</n-h2>
-      <n-space>
-        <n-select
-          v-model:value="selectedTaskId"
-          :options="taskOptions"
-          placeholder="选择任务"
-          style="width: 260px"
-          clearable
-          @update:value="handleTaskChange"
-        />
-        <n-button :disabled="!selectedTaskId" @click="handleDownloadAll">批量下载 JSON</n-button>
-      </n-space>
-    </n-space>
+  <section class="annotation-page" aria-labelledby="annotation-list-heading">
+    <header class="annotation-toolbar">
+      <div>
+        <p class="eyebrow">复核工作区</p>
+        <h2 id="annotation-list-heading">标注记录</h2>
+        <p class="section-intro">按任务检查描述质量、处理状态与知识库入库状态。</p>
+      </div>
+      <div class="annotation-actions">
+        <n-select v-model:value="selectedTaskId" :options="taskOptions" aria-label="选择任务" placeholder="选择任务" clearable @update:value="handleTaskChange" />
+        <n-button :disabled="!selectedTaskId || downloading" @click="handleDownloadAll">
+          {{ downloading ? '正在准备下载…' : '下载任务标注数据' }}
+        </n-button>
+      </div>
+    </header>
 
-    <n-spin :show="loading">
-      <n-empty v-if="!selectedTaskId" description="请选择一个任务查看标注数据" />
-      <n-empty v-else-if="annotations.length === 0 && !loading" description="该任务暂无标注数据" />
-      <template v-else-if="annotations.length > 0">
-        <n-space style="margin-bottom: 16px">
-          <n-statistic label="总标注数" :value="annotations.length" />
-          <n-statistic label="已完成">
-            <template #default>
-              <n-text type="success">{{ completedCount }}</n-text>
-            </template>
-          </n-statistic>
-          <n-statistic label="失败">
-            <template #default>
-              <n-text type="error">{{ failedCount }}</n-text>
-            </template>
-          </n-statistic>
-          <n-statistic label="异常视频">
-            <template #default>
-              <n-text type="warning">{{ abnormalCount }}</n-text>
-            </template>
-          </n-statistic>
-        </n-space>
+    <div v-if="taskError" class="state-panel state-panel--error" role="alert">
+      <strong>任务列表不可用</strong><span>{{ taskError }}</span>
+      <n-button size="small" @click="loadTasks">重新加载</n-button>
+    </div>
+    <div v-if="downloadFeedback" class="inline-feedback" :class="`is-${downloadFeedback.kind}`" role="status">{{ downloadFeedback.text }}</div>
 
-        <n-grid :cols="1" :y-gap="12">
-          <n-gi v-for="item in annotations" :key="item.id">
-            <n-card size="small" hoverable>
-              <template #header>
-                <n-space align="center">
-                  <n-text>{{ item.file_name }}</n-text>
-                  <n-tag :type="videoStatusMap[item.status]?.type ?? 'default'" size="small" round>
-                    {{ videoStatusMap[item.status]?.label ?? item.status }}
-                  </n-tag>
-                  <n-tag v-if="item.is_abnormal" type="error" size="small">异常</n-tag>
-                </n-space>
-              </template>
-              <template #header-extra>
-                <n-button text type="primary" @click="showDetail(item)">详情</n-button>
-              </template>
-              <n-space vertical size="small">
-                <n-text v-if="item.description" depth="2">{{ item.description }}</n-text>
-                <n-space v-if="item.tags && item.tags.length > 0" size="small">
-                  <n-tag v-for="tag in item.tags" :key="tag" size="small" type="info" round>{{ tag }}</n-tag>
-                </n-space>
-                <n-space size="large">
-                  <n-text v-if="item.duration_seconds" depth="3">时长: {{ item.duration_seconds.toFixed(1) }}s</n-text>
-                  <n-text v-if="item.processing_timestamp" depth="3">处理时间: {{ formatTime(item.processing_timestamp) }}</n-text>
-                </n-space>
-                <n-text v-if="item.error_message" type="error">错误: {{ item.error_message }}</n-text>
-                <template v-if="item.confidence_scores">
-                  <n-divider style="margin: 4px 0" />
-                  <n-space vertical size="small">
-                    <n-text depth="3" style="font-size: 12px">置信度:</n-text>
-                    <n-space v-for="(score, key) in item.confidence_scores" :key="key" size="small" align="center">
-                      <n-text style="min-width: 80px; font-size: 12px">{{ key }}</n-text>
-                      <n-progress type="line" :percentage="Math.round(score * 100)" :show-indicator="true" style="width: 160px" :height="14" />
-                    </n-space>
-                  </n-space>
-                </template>
-              </n-space>
-            </n-card>
-          </n-gi>
-        </n-grid>
-      </template>
-    </n-spin>
+    <div v-if="loading" class="annotation-skeletons" aria-label="正在加载标注记录">
+      <div v-for="index in 3" :key="index" class="annotation-skeleton" />
+    </div>
+    <div v-else-if="annotationError" class="state-panel state-panel--error" role="alert">
+      <strong>标注记录加载失败</strong><span>{{ annotationError }}</span>
+      <n-button size="small" @click="reloadAnnotations">重试</n-button>
+    </div>
+    <div v-else-if="!selectedTaskId" class="state-panel">
+      <strong>选择一个任务</strong><span>选择后将在这里显示该任务产生的标注记录。</span>
+    </div>
+    <div v-else-if="annotations.length === 0" class="state-panel">
+      <strong>该任务暂无标注记录</strong><span>任务完成分析后，描述、标签和关键帧会出现在这里。</span>
+    </div>
+    <div v-else class="annotation-list">
+      <article v-for="item in annotations" :key="item.id" class="annotation-row">
+        <div class="annotation-row__identity">
+          <span class="file-name">{{ item.file_name }}</span>
+          <p>{{ item.description || '暂无整段描述' }}</p>
+          <div v-if="item.tags.length" class="tag-list" aria-label="标签">
+            <span v-for="tag in item.tags" :key="tag" class="domain-tag">{{ tag }}</span>
+          </div>
+        </div>
+        <dl class="annotation-facts">
+          <div><dt>时长</dt><dd>{{ formatDuration(item.duration_seconds) }}</dd></div>
+          <div><dt>Provider</dt><dd>{{ item.provider_name || '未记录' }}</dd></div>
+          <div><dt>处理状态</dt><dd>{{ statusLabel(item.status) }}</dd></div>
+          <div><dt>入库状态</dt><dd>{{ item.indexed ? '已入库' : '未入库' }}</dd></div>
+        </dl>
+        <div class="annotation-row__status">
+          <span v-if="item.is_abnormal" class="status-label is-error">异常记录</span>
+          <span v-else class="status-label is-success">质量正常</span>
+          <router-link class="detail-link" :to="detailLocation(item.id)" :aria-label="`查看 ${item.file_name} 的标注记录详情`">查看详情</router-link>
+          <button type="button" class="delete-link" :aria-label="`删除 ${item.file_name} 的标注记录`" @click="requestDelete(item)">删除</button>
+        </div>
+      </article>
+    </div>
 
-    <n-modal v-model:show="showDetailModal" preset="card" title="标注详情" style="width: 700px">
-      <template v-if="selectedAnnotation">
-        <n-descriptions :column="1" bordered label-placement="left">
-          <n-descriptions-item label="文件名">{{ selectedAnnotation.file_name }}</n-descriptions-item>
-          <n-descriptions-item label="文件路径">{{ selectedAnnotation.file_path }}</n-descriptions-item>
-          <n-descriptions-item label="状态">
-            <n-tag :type="videoStatusMap[selectedAnnotation.status]?.type ?? 'default'" size="small">
-              {{ videoStatusMap[selectedAnnotation.status]?.label ?? selectedAnnotation.status }}
-            </n-tag>
-          </n-descriptions-item>
-          <n-descriptions-item label="描述">{{ selectedAnnotation.description ?? '-' }}</n-descriptions-item>
-          <n-descriptions-item label="标签">
-            <n-space v-if="selectedAnnotation.tags && selectedAnnotation.tags.length > 0" size="small">
-              <n-tag v-for="tag in selectedAnnotation.tags" :key="tag" size="small" type="info">{{ tag }}</n-tag>
-            </n-space>
-            <n-text v-else depth="3">无</n-text>
-          </n-descriptions-item>
-          <n-descriptions-item label="是否异常">
-            <n-tag :type="selectedAnnotation.is_abnormal ? 'error' : 'success'" size="small">
-              {{ selectedAnnotation.is_abnormal ? '异常' : '正常' }}
-            </n-tag>
-          </n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.abnormality_reason" label="异常原因">
-            {{ selectedAnnotation.abnormality_reason }}
-          </n-descriptions-item>
-          <n-descriptions-item label="时长">
-            {{ selectedAnnotation.duration_seconds ? selectedAnnotation.duration_seconds.toFixed(1) + 's' : '-' }}
-          </n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.confidence_scores" label="置信度">
-            <n-space vertical size="small">
-              <n-space v-for="(score, key) in selectedAnnotation.confidence_scores" :key="key" size="small" align="center">
-                <n-text style="min-width: 80px">{{ key }}</n-text>
-                <n-progress type="line" :percentage="Math.round(score * 100)" :show-indicator="true" style="width: 200px" />
-              </n-space>
-            </n-space>
-          </n-descriptions-item>
-          <n-descriptions-item label="处理时间">{{ formatTime(selectedAnnotation.processing_timestamp) }}</n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.provider_name" label="产出 Provider">
-            {{ selectedAnnotation.provider_name }}
-          </n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.error_message" label="错误信息">
-            <n-text type="error">{{ selectedAnnotation.error_message }}</n-text>
-          </n-descriptions-item>
-        </n-descriptions>
-      </template>
-    </n-modal>
-  </div>
+    <div v-if="deleteCandidate" class="delete-confirmation" role="alertdialog" aria-labelledby="delete-title" aria-describedby="delete-consequence">
+      <div>
+        <p class="eyebrow">不可撤销</p>
+        <h3 id="delete-title">确认删除 {{ deleteCandidate.file_name }}</h3>
+        <p id="delete-consequence">标注记录、持久关键帧和知识库中的关联内容也会被移除。</p>
+        <p v-if="deleteError" class="delete-error" role="alert">{{ deleteError }}</p>
+      </div>
+      <div class="confirmation-actions">
+        <n-button :disabled="deleting" @click="cancelDelete">保留记录</n-button>
+        <n-button type="error" :loading="deleting" data-testid="confirm-delete" @click="confirmDelete">{{ deleteError ? '重试删除' : '确认删除' }}</n-button>
+      </div>
+    </div>
+  </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useMessage } from 'naive-ui'
+import { isAxiosError } from 'axios'
+import { useRoute, useRouter } from 'vue-router'
 import { annotationsApi, tasksApi } from '@/api'
-import type { VideoAnnotation, Task } from '@/types'
+import type { Task, VideoAnnotation } from '@/types'
 
-const message = useMessage()
-
-const loading = ref(false)
+type FeedbackKind = 'success' | 'error'
+const route = useRoute()
+const router = useRouter()
 const annotations = ref<VideoAnnotation[]>([])
-const selectedTaskId = ref<number | null>(null)
 const taskList = ref<Task[]>([])
-const showDetailModal = ref(false)
-const selectedAnnotation = ref<VideoAnnotation | null>(null)
+const selectedTaskId = ref<number | null>(parseTaskId(route.query.task))
+const loading = ref(false)
+const downloading = ref(false)
+const taskError = ref('')
+const annotationError = ref('')
+const downloadFeedback = ref<{ kind: FeedbackKind; text: string } | null>(null)
+const deleteCandidate = ref<VideoAnnotation | null>(null)
+const deleting = ref(false)
+const deleteError = ref('')
+const taskOptions = computed(() => taskList.value.map((item) => ({ label: `${item.name} · ${statusLabel(item.status)}`, value: item.id })))
 
-const taskOptions = computed(() =>
-  taskList.value.map((t) => ({ label: `${t.name} (${t.status})`, value: t.id }))
-)
-
-const completedCount = computed(() => annotations.value.filter((a) => a.status === 'completed').length)
-const failedCount = computed(() => annotations.value.filter((a) => a.status === 'failed').length)
-const abnormalCount = computed(() => annotations.value.filter((a) => a.is_abnormal).length)
-
-const videoStatusMap: Record<string, { type: 'default' | 'info' | 'success' | 'warning' | 'error'; label: string }> = {
-  pending: { type: 'default', label: '待处理' },
-  processing: { type: 'info', label: '处理中' },
-  completed: { type: 'success', label: '已完成' },
-  failed: { type: 'error', label: '失败' },
-  skipped: { type: 'warning', label: '已跳过' },
+function parseTaskId(value: unknown) {
+  const candidate = Array.isArray(value) ? value[0] : value
+  const parsed = Number(candidate)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
 }
-
-function formatTime(iso: string | null) {
-  if (!iso) return '-'
-  const str = iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z'
-  return new Date(str).toLocaleString('zh-CN')
+function apiErrorMessage(error: unknown, fallback: string) {
+  if (isAxiosError<{ detail?: string }>(error) && typeof error.response?.data?.detail === 'string') return error.response.data.detail
+  return fallback
 }
-
-function showDetail(item: VideoAnnotation) {
-  selectedAnnotation.value = item
-  showDetailModal.value = true
+function formatDuration(seconds: number | null) {
+  return typeof seconds === 'number' && Number.isFinite(seconds) ? `${seconds.toFixed(1)} 秒` : '未知'
 }
-
-async function handleTaskChange(taskId: number | null) {
-  if (!taskId) {
-    annotations.value = []
-    return
-  }
-  loading.value = true
+function statusLabel(status: string) {
+  return ({ pending: '等待处理', processing: '处理中', completed: '处理完成', failed: '处理失败' })[status] ?? status
+}
+function detailLocation(id: number) {
+  return { name: 'AnnotationDetail', params: { id }, query: selectedTaskId.value ? { task: selectedTaskId.value } : {} }
+}
+function requestDelete(item: VideoAnnotation) {
+  deleteCandidate.value = item
+  deleteError.value = ''
+}
+function cancelDelete() {
+  if (deleting.value) return
+  deleteCandidate.value = null
+  deleteError.value = ''
+}
+async function confirmDelete() {
+  if (!deleteCandidate.value || deleting.value) return
+  deleting.value = true
+  deleteError.value = ''
+  const target = deleteCandidate.value
   try {
-    const { data } = await annotationsApi.list(taskId)
-    annotations.value = data
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '获取标注数据失败')
-  } finally {
-    loading.value = false
-  }
+    await annotationsApi.delete(target.id)
+    annotations.value = annotations.value.filter((item) => item.id !== target.id)
+    deleteCandidate.value = null
+    downloadFeedback.value = { kind: 'success', text: `标注记录已删除：${target.file_name}` }
+  } catch (error: unknown) {
+    deleteError.value = apiErrorMessage(error, '删除失败，记录仍然保留。请检查后端连接后重试。')
+  } finally { deleting.value = false }
 }
-
-async function handleDownloadAll() {
-  if (!selectedTaskId.value) return
-  try {
-    const res = await annotationsApi.download(selectedTaskId.value)
-    const blob = new Blob([res.data], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `annotations_task_${selectedTaskId.value}.json`
-    a.click()
-    URL.revokeObjectURL(url)
-    message.success('下载成功')
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '下载失败')
-  }
-}
-
-onMounted(async () => {
+async function loadTasks() {
+  taskError.value = ''
   try {
     const { data } = await tasksApi.list()
     taskList.value = data.tasks
-  } catch {
-    // ignore
+  } catch (error: unknown) {
+    taskError.value = apiErrorMessage(error, '无法读取任务，请检查后端连接后重试。')
   }
+}
+async function reloadAnnotations() {
+  if (!selectedTaskId.value) return
+  loading.value = true
+  annotationError.value = ''
+  try {
+    const { data } = await annotationsApi.list(selectedTaskId.value)
+    annotations.value = data
+  } catch (error: unknown) {
+    annotationError.value = apiErrorMessage(error, '无法读取当前任务的标注记录。')
+  } finally { loading.value = false }
+}
+async function handleTaskChange(taskId: number | null) {
+  selectedTaskId.value = taskId
+  annotations.value = []
+  annotationError.value = ''
+  downloadFeedback.value = null
+  await router.replace({ name: 'Annotations', query: taskId ? { task: taskId } : {} })
+  if (taskId) await reloadAnnotations()
+}
+async function handleDownloadAll() {
+  if (!selectedTaskId.value || downloading.value) return
+  downloading.value = true
+  downloadFeedback.value = null
+  try {
+    const response = await annotationsApi.download(selectedTaskId.value)
+    const url = URL.createObjectURL(response.data)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `annotations_task_${selectedTaskId.value}.json`
+    anchor.click()
+    URL.revokeObjectURL(url)
+    downloadFeedback.value = { kind: 'success', text: '下载已开始，请在浏览器下载列表中查看。' }
+  } catch (error: unknown) {
+    downloadFeedback.value = { kind: 'error', text: apiErrorMessage(error, '下载失败，请稍后重试。') }
+  } finally { downloading.value = false }
+}
+onMounted(async () => {
+  await loadTasks()
+  if (selectedTaskId.value) await reloadAnnotations()
 })
 </script>
+
+<style src="@/styles/annotations.css"></style>

@@ -1,0 +1,182 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import naive from 'naive-ui'
+import { defineComponent } from 'vue'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { annotationsApi, tasksApi } from '@/api'
+import AnnotationsView from '@/views/AnnotationsView.vue'
+import AnnotationDetailView from '@/views/AnnotationDetailView.vue'
+import type { Task, VideoAnnotation } from '@/types'
+
+const task: Task = {
+  id: 7,
+  name: '城市素材',
+  status: 'completed',
+  created_at: '2026-08-16T08:00:00Z',
+  started_at: '2026-08-16T08:01:00Z',
+  completed_at: '2026-08-16T08:04:00Z',
+  total_videos: 1,
+  processed_videos: 1,
+  successful_videos: 1,
+  failed_videos: 0,
+  current_video: null,
+  max_workers: 1,
+  progress: 100,
+}
+
+const annotation: VideoAnnotation = {
+  id: 42,
+  task_id: 7,
+  file_name: 'street.mp4',
+  file_path: 'D:/videos/street.mp4',
+  status: 'completed',
+  description: '雨后的城市街道，行人穿过斑马线。',
+  tags: ['城市', '雨天'],
+  duration_seconds: 12.4,
+  is_abnormal: false,
+  abnormality_reason: null,
+  confidence_scores: null,
+  segments: [],
+  keyframes: [],
+  provider_name: 'MiMo-V2.5',
+  indexed: true,
+  processing_timestamp: '2026-08-16T08:03:00Z',
+  error_message: null,
+}
+
+async function mountAt(path: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/annotations', name: 'Annotations', component: AnnotationsView },
+      { path: '/annotations/:id', name: 'AnnotationDetail', component: AnnotationDetailView, props: true },
+    ],
+  })
+  await router.push(path)
+  await router.isReady()
+
+  const host = defineComponent({
+    components: { RouterView },
+    template: '<router-view />',
+  })
+  const wrapper = mount(host, {
+    global: { plugins: [createPinia(), router, naive] },
+  })
+  await flushPromises()
+  return { wrapper, router }
+}
+
+describe('标注记录路由流程', () => {
+  beforeEach(() => {
+    vi.spyOn(window, 'fetch').mockResolvedValue(new Response(
+      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      { headers: { 'Content-Type': 'image/jpeg' } },
+    ))
+    vi.spyOn(tasksApi, 'list').mockResolvedValue({
+      data: { tasks: [task], total: 1 },
+    } as Awaited<ReturnType<typeof tasksApi.list>>)
+    vi.spyOn(annotationsApi, 'list').mockResolvedValue({
+      data: [annotation],
+    } as Awaited<ReturnType<typeof annotationsApi.list>>)
+  })
+
+  it('用户可判断标注记录质量并从列表进入稳定详情路由', async () => {
+    const { wrapper, router } = await mountAt('/annotations?task=7')
+
+    expect(wrapper.text()).toContain('雨后的城市街道')
+    expect(wrapper.text()).toContain('12.4 秒')
+    expect(wrapper.text()).toContain('MiMo-V2.5')
+    expect(wrapper.text()).toContain('已入库')
+    expect(wrapper.text()).toContain('处理完成')
+
+    await wrapper.get('a[aria-label="查看 street.mp4 的标注记录详情"]').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.fullPath).toBe('/annotations/42?task=7')
+  })
+
+  it('深链详情使用后端公开地址展示持久关键帧及秒级时间戳', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: {
+        ...annotation,
+        segments: [{ start_seconds: 0, end_seconds: 6.5, description: '车辆驶入画面' }],
+        keyframes: [{
+          frame_idx: 96,
+          timestamp_sec: 3.2,
+          thumbnail_url: '/api/annotations/video/42/keyframes/frame-000096.jpg',
+        }],
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountAt('/annotations/42?task=7')
+
+    const thumbnail = wrapper.get('img[alt="street.mp4 在 3.2 秒的关键帧"]')
+    expect(thumbnail.attributes('src')).toBe('/api/annotations/video/42/keyframes/frame-000096.jpg')
+    expect(wrapper.text()).toContain('3.2 秒')
+    expect(wrapper.text()).toContain('帧 96')
+    expect(wrapper.text()).toContain('车辆驶入画面')
+  })
+
+  it('删除前说明对象与后果，成功后从当前列表移除记录', async () => {
+    vi.spyOn(annotationsApi, 'delete').mockResolvedValue({
+      data: { success: true, message: '已删除' },
+    } as Awaited<ReturnType<typeof annotationsApi.delete>>)
+    const { wrapper } = await mountAt('/annotations?task=7')
+
+    await wrapper.get('button[aria-label="删除 street.mp4 的标注记录"]').trigger('click')
+
+    expect(wrapper.text()).toContain('确认删除 street.mp4')
+    expect(wrapper.text()).toContain('持久关键帧和知识库中的关联内容也会被移除')
+
+    await wrapper.get('button[data-testid="confirm-delete"]').trigger('click')
+    await flushPromises()
+
+    expect(annotationsApi.delete).toHaveBeenCalledWith(42)
+    expect(wrapper.text()).not.toContain('雨后的城市街道')
+    expect(wrapper.text()).toContain('标注记录已删除')
+  })
+
+  it('没有关键帧、分段或完整元数据的兼容记录仍显示整段描述', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: {
+        ...annotation,
+        description: '旧版记录保留的整段描述。',
+        duration_seconds: null,
+        provider_name: null,
+        segments: [],
+        keyframes: [],
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountAt('/annotations/42')
+
+    expect(wrapper.text()).toContain('旧版记录保留的整段描述。')
+    expect(wrapper.text()).toContain('没有持久关键帧')
+    expect(wrapper.text()).toContain('没有分段')
+    expect(wrapper.find('img').exists()).toBe(false)
+  })
+
+  it('下载失败时保留任务上下文且进行中不会重复启动请求', async () => {
+    let rejectDownload!: (reason?: unknown) => void
+    const pendingDownload = new Promise<Awaited<ReturnType<typeof annotationsApi.download>>>((_, reject) => {
+      rejectDownload = reject
+    })
+    vi.spyOn(annotationsApi, 'download').mockReturnValue(pendingDownload)
+    const { wrapper } = await mountAt('/annotations?task=7')
+    const downloadButton = wrapper.get('.annotation-actions button')
+
+    await downloadButton.trigger('click')
+    await downloadButton.trigger('click')
+
+    expect(wrapper.text()).toContain('正在准备下载')
+    expect(annotationsApi.download).toHaveBeenCalledTimes(1)
+
+    rejectDownload(new Error('network unavailable'))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('下载失败，请稍后重试。')
+    expect(wrapper.text()).toContain('雨后的城市街道')
+  })
+})

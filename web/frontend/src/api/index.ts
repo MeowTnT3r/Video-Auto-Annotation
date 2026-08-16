@@ -56,8 +56,9 @@ export const annotationsApi = {
   summary: (taskId: number) =>
     http.get<AnnotationExportResponse>(`/annotations/task/${taskId}/summary`),
   download: (taskId: number) =>
-    http.get(`/annotations/task/${taskId}/download`, { responseType: 'blob' }),
+    http.get<Blob>(`/annotations/task/${taskId}/download`, { responseType: 'blob' }),
   get: (id: number) => http.get<VideoAnnotation>(`/annotations/video/${id}`),
+  delete: (id: number) => http.delete<MessageResponse>(`/annotations/video/${id}`),
 }
 
 // Settings

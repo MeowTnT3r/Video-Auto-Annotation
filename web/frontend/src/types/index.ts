@@ -64,14 +64,29 @@ export interface VideoAnnotation {
   file_path: string
   status: string
   description: string | null
-  tags: string[] | null
+  tags: string[]
   duration_seconds: number | null
   is_abnormal: boolean
   abnormality_reason: string | null
   confidence_scores: Record<string, number> | null
-  provider_name?: string | null
+  segments: AnnotationSegment[]
+  keyframes: AnnotationKeyframe[]
+  provider_name: string | null
+  indexed: boolean
   processing_timestamp: string | null
   error_message: string | null
+}
+
+export interface AnnotationSegment {
+  start_seconds: number
+  end_seconds: number
+  description: string
+}
+
+export interface AnnotationKeyframe {
+  frame_idx: number
+  timestamp_sec: number
+  thumbnail_url: string
 }
 
 export interface AnnotationExportResponse {

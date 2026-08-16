@@ -27,6 +27,13 @@ const router = createRouter({
       meta: { title: '标注记录', section: '内容复核' },
     },
     {
+      path: '/annotations/:id',
+      name: 'AnnotationDetail',
+      component: () => import('@/views/AnnotationDetailView.vue'),
+      props: true,
+      meta: { title: '标注记录详情', section: '内容复核' },
+    },
+    {
       path: '/search',
       name: 'Search',
       component: () => import('@/views/FoundationPlaceholderView.vue'),
