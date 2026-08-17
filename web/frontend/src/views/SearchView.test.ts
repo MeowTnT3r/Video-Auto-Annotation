@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import naive from 'naive-ui'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import axe from 'axe-core'
 
 import { knowledgeApi } from '@/api'
 import SearchView from '@/views/SearchView.vue'
@@ -264,6 +265,22 @@ describe('知识库检索路由流程', () => {
     expect(wrapper.text()).not.toContain('old.mp4')
   })
 
+  it('离开页面取消请求时安全处理 Axios 的取消拒绝', async () => {
+    let requestSignal: AbortSignal | undefined
+    vi.spyOn(knowledgeApi, 'search').mockImplementation((_criteria, signal) => {
+      requestSignal = signal
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject({ isAxiosError: true, code: 'ERR_CANCELED' }))
+      })
+    })
+    const { wrapper } = await mountSearch('/search?q=离开前仍在检索')
+
+    wrapper.unmount()
+    await flushPromises()
+
+    expect(requestSignal?.aborted).toBe(true)
+  })
+
   it('两个工作模式入口明确且切换到脚本匹配时不发起素材检索', async () => {
     const search = vi.spyOn(knowledgeApi, 'search')
     const { wrapper, router } = await mountSearch()
@@ -276,5 +293,15 @@ describe('知识库检索路由流程', () => {
     expect(router.currentRoute.value.query.mode).toBe('match')
     expect(wrapper.text()).toContain('脚本匹配的流式分镜拆解与候选素材将在后续工单接入')
     expect(search).not.toHaveBeenCalled()
+  })
+
+  it('检索表单没有明显的自动可访问性违规', async () => {
+    const { wrapper } = await mountSearch()
+
+    const report = await axe.run(wrapper.element, {
+      rules: { 'color-contrast': { enabled: false } },
+    })
+
+    expect(report.violations.map((violation) => violation.id)).toEqual([])
   })
 })

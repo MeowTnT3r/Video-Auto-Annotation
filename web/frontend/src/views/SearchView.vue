@@ -47,7 +47,7 @@
               :aria-invalid="Boolean(errors.q)"
               :aria-describedby="errors.q ? 'query-error' : undefined"
             >
-            <n-button type="primary" attr-type="submit" :loading="store.loading">检索素材</n-button>
+            <n-button type="primary" size="large" attr-type="submit" :loading="store.loading">检索素材</n-button>
           </div>
           <p v-if="errors.q" id="query-error" class="field-error">{{ errors.q }}</p>
         </div>
@@ -93,7 +93,7 @@
       <section v-else-if="store.errorKind" class="search-state is-error" role="alert">
         <strong>{{ errorContent.title }}</strong>
         <p>{{ errorContent.description }}</p>
-        <n-button secondary @click="retrySearch">重新检索</n-button>
+        <n-button secondary size="large" @click="retrySearch">重新检索</n-button>
       </section>
 
       <section v-else-if="store.response?.library_empty" class="search-state">
@@ -105,7 +105,7 @@
       <section v-else-if="store.response && store.results.length === 0" class="search-state">
         <strong>{{ store.response.degraded ? '关键词检索没有命中' : '没有找到匹配素材' }}</strong>
         <p>{{ store.response.degraded ? '语义召回当前不可用，本次仅完成关键词检索。可以稍后重试。' : '尝试换一种画面描述，或放宽标签、时长与命中粒度。' }}</p>
-        <n-button secondary @click="clearFilters">清空筛选</n-button>
+        <n-button secondary size="large" @click="clearFilters">清空筛选</n-button>
       </section>
 
       <section v-else-if="store.response" class="search-results" aria-labelledby="search-results-heading">

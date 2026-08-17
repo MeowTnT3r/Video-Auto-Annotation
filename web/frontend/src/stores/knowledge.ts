@@ -1,4 +1,3 @@
-import axios from 'axios'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
@@ -9,6 +8,7 @@ import type {
   KnowledgeSearchResponse,
   SearchSource,
 } from '@/types'
+import { apiErrorDetail, apiErrorStatus } from '@/utils/apiErrors'
 
 export type KnowledgeSearchErrorKind = 'validation' | 'unavailable' | 'request'
 
@@ -34,19 +34,6 @@ function groupResults(response: KnowledgeSearchResponse): GroupedKnowledgeSearch
   }
 
   return Array.from(groups.values()).sort((left, right) => right.relevance - left.relevance)
-}
-
-function responseDetail(error: unknown) {
-  if (!axios.isAxiosError(error)) return null
-  const detail = error.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail)) {
-    return detail
-      .map((item) => typeof item?.msg === 'string' ? item.msg : null)
-      .filter(Boolean)
-      .join('；') || null
-  }
-  return null
 }
 
 export const useKnowledgeStore = defineStore('knowledge', () => {
@@ -76,24 +63,26 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   async function search(criteria: KnowledgeSearchCriteria) {
     const sequence = ++requestSequence
     cancel()
-    controller = new AbortController()
+    const requestController = new AbortController()
+    controller = requestController
     loading.value = true
     errorKind.value = null
     errorDetail.value = null
 
     try {
-      const { data } = await knowledgeApi.search(criteria, controller.signal)
+      const { data } = await knowledgeApi.search(criteria, requestController.signal)
       if (sequence !== requestSequence) return
       response.value = data
       results.value = groupResults(data)
     } catch (error) {
-      if (sequence !== requestSequence || controller.signal.aborted) return
+      if (sequence !== requestSequence || requestController.signal.aborted) return
       response.value = null
       results.value = []
-      errorDetail.value = responseDetail(error)
-      if (axios.isAxiosError(error) && error.response?.status === 422) {
+      errorDetail.value = apiErrorDetail(error)
+      const status = apiErrorStatus(error)
+      if (status === 422) {
         errorKind.value = 'validation'
-      } else if (axios.isAxiosError(error) && error.response?.status === 503) {
+      } else if (status === 503) {
         errorKind.value = 'unavailable'
       } else {
         errorKind.value = 'request'
@@ -101,7 +90,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     } finally {
       if (sequence === requestSequence) {
         loading.value = false
-        controller = null
+        if (controller === requestController) controller = null
       }
     }
   }
