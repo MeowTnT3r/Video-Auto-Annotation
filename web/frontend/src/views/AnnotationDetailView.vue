@@ -16,6 +16,7 @@
         <n-button
           v-if="!isEditing"
           secondary
+          :disabled="reingesting"
           :aria-label="`编辑 ${annotation.file_name} 的标注记录`"
           @click="startEditing"
         >编辑记录</n-button>
@@ -80,7 +81,7 @@
 
       <div v-if="saveFeedback" class="inline-feedback is-success" role="status">{{ saveFeedback }}</div>
 
-      <section v-if="!annotation.indexed || reingestFeedback" class="reingest-panel" aria-labelledby="reingest-heading">
+      <section v-if="(!annotation.indexed || reingestFeedback) && !isEditing" class="reingest-panel" aria-labelledby="reingest-heading">
         <div>
           <p class="eyebrow">知识库状态</p>
           <h3 id="reingest-heading">重新入库</h3>
@@ -169,6 +170,11 @@ import {
   validateAnnotationDraft,
   type AnnotationDraft,
 } from '@/utils/annotationEditing'
+import {
+  annotationReingestFeedback,
+  annotationReingestRequestError,
+  type AnnotationReingestFeedback,
+} from '@/utils/annotationReingest'
 import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presentation'
 
 const props = defineProps<{ id: string }>()
@@ -183,12 +189,13 @@ const saving = ref(false)
 const saveError = ref('')
 const saveFeedback = ref('')
 const reingesting = ref(false)
-const reingestFeedback = ref<{ kind: 'success' | 'warning' | 'error'; message: string } | null>(null)
+const reingestFeedback = ref<AnnotationReingestFeedback | null>(null)
 const fieldErrors = reactive<{ description?: string; tags?: string }>({})
 const segmentErrors = ref<Record<number, Partial<Record<keyof AnnotationSegment, string>>>>({})
 const draft = reactive<AnnotationDraft>({ description: '', tags: '', segments: [] })
 let segmentKey = 0
 let detailRequest: AbortController | undefined
+let reingestRequest: AbortController | undefined
 const keyframes = computed(() => annotation.value?.keyframes ?? [])
 const segments = computed(() => annotation.value?.segments ?? [])
 const timelineDuration = computed(() => {
@@ -216,6 +223,7 @@ function clearFormErrors() {
 function startEditing() {
   resetDraft()
   saveFeedback.value = ''
+  reingestFeedback.value = null
   isEditing.value = true
 }
 function cancelEditing() {
@@ -244,6 +252,7 @@ async function saveAnnotation() {
     const { data } = await annotationsApi.update(annotation.value.id, payload)
     annotation.value = data
     isEditing.value = false
+    reingestFeedback.value = null
     saveFeedback.value = data.indexed ? '修改已保存。' : '修改已保存，知识库内容已失效；当前记录未入库。'
   } catch (cause: unknown) {
     const errors = annotationUpdateErrors(cause)
@@ -258,33 +267,24 @@ async function saveAnnotation() {
 }
 async function reingestAnnotation() {
   if (!annotation.value || annotation.value.indexed || reingesting.value) return
+  const controller = new AbortController()
+  const annotationId = annotation.value.id
+  reingestRequest = controller
   reingesting.value = true
   reingestFeedback.value = null
   try {
-    const { data } = await annotationsApi.reingest(annotation.value.id)
+    const { data } = await annotationsApi.reingest(annotationId, controller.signal)
+    if (reingestRequest !== controller || annotation.value?.id !== annotationId) return
     annotation.value = { ...annotation.value, indexed: data.indexed }
-    if (data.status === 'indexed') {
-      reingestFeedback.value = { kind: 'success', message: '重新入库成功，当前记录已可在知识库中检索。' }
-    } else if (data.status === 'skipped') {
-      reingestFeedback.value = { kind: 'warning', message: `重新入库已跳过：${data.reason || '这条记录不符合入库条件。'}` }
-    } else {
-      reingestFeedback.value = { kind: 'error', message: `重新入库失败：${data.reason || '知识库未能处理这条记录，请稍后重试。'}` }
-    }
+    reingestFeedback.value = annotationReingestFeedback(data)
   } catch (cause: unknown) {
-    if (isAxiosError<{ detail?: string }>(cause) && cause.response?.status === 503) {
-      const detail = cause.response.data?.detail?.replace(/^知识库不可用[:：]\s*/, '')
-      reingestFeedback.value = {
-        kind: 'error',
-        message: `知识库当前不可用${detail ? `：${detail}` : ''}。记录内容已保留，请稍后重试。`,
-      }
-    } else {
-      reingestFeedback.value = {
-        kind: 'error',
-        message: '重新入库请求失败，记录内容已保留，请检查连接后重试。',
-      }
-    }
+    if (controller.signal.aborted || reingestRequest !== controller) return
+    reingestFeedback.value = annotationReingestRequestError(cause)
   } finally {
-    reingesting.value = false
+    if (reingestRequest === controller) {
+      reingestRequest = undefined
+      reingesting.value = false
+    }
   }
 }
 function handleBeforeUnload(event: BeforeUnloadEvent) {
@@ -298,6 +298,9 @@ function markKeyframeUnavailable(frameIndex: number) {
 }
 async function loadAnnotation() {
   detailRequest?.abort()
+  reingestRequest?.abort()
+  reingestRequest = undefined
+  reingesting.value = false
   const controller = new AbortController()
   const annotationId = Number(props.id)
   detailRequest = controller
@@ -327,6 +330,7 @@ onBeforeRouteUpdate(() => !isDirty.value || window.confirm('这条标注记录�
 window.addEventListener('beforeunload', handleBeforeUnload)
 onBeforeUnmount(() => {
   detailRequest?.abort()
+  reingestRequest?.abort()
   window.removeEventListener('beforeunload', handleBeforeUnload)
 })
 </script>

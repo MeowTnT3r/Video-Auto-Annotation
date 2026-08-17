@@ -320,7 +320,7 @@ describe('标注记录路由流程', () => {
     await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
     await flushPromises()
 
-    expect(reingest).toHaveBeenCalledWith(42)
+    expect(reingest).toHaveBeenCalledWith(42, expect.any(AbortSignal))
     expect(wrapper.text()).toContain('重新入库成功，当前记录已可在知识库中检索。')
     expect(wrapper.text()).toContain('已入库')
     expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(false)
@@ -340,7 +340,7 @@ describe('标注记录路由流程', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="reingest-feedback"]').text()).toContain('已跳过：异常记录不参与入库')
-    expect(wrapper.get('[data-testid="reingest-feedback"]').classes()).toContain('is-warning')
+    expect(wrapper.get('[data-testid="reingest-feedback"]').attributes('role')).toBe('status')
     expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('未入库')
   })
@@ -381,7 +381,8 @@ describe('标注记录路由流程', () => {
 
     expect(reingest).toHaveBeenCalledTimes(1)
     expect(button.attributes('disabled')).toBeDefined()
-    expect(wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('a.back-link').attributes('href')).toBe('/annotations')
 
     resolveReingest({
       data: { annotation_id: 42, status: 'indexed', indexed: true, reason: null },
@@ -426,10 +427,66 @@ describe('标注记录路由流程', () => {
     await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
     await flushPromises()
 
-    expect(reingest).toHaveBeenCalledWith(42)
+    expect(reingest).toHaveBeenCalledWith(42, expect.any(AbortSignal))
     expect(wrapper.text()).toContain('人工确认后的街道描述')
     expect(wrapper.text()).toContain('重新入库成功')
     expect(wrapper.text()).toContain('已入库')
+  })
+
+  it('重新入库成功后再次编辑会清除过期成功反馈并隐藏入库操作', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    vi.spyOn(annotationsApi, 'reingest').mockResolvedValue({
+      data: { annotation_id: 42, status: 'indexed', indexed: true, reason: null },
+    } as Awaited<ReturnType<typeof annotationsApi.reingest>>)
+    vi.spyOn(annotationsApi, 'update').mockResolvedValue({
+      data: { ...annotation, description: '再次人工修正', indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.update>>)
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新入库成功')
+
+    await wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').trigger('click')
+    expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('重新入库成功')
+    await wrapper.get('textarea[name="description"]').setValue('再次人工修正')
+    await wrapper.get('button[data-testid="save-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('再次人工修正')
+    expect(wrapper.text()).toContain('知识库内容已失效')
+    expect(wrapper.text()).not.toContain('当前记录已可在知识库中检索')
+  })
+
+  it('切换详情记录时取消重新入库请求且旧响应不会覆盖新记录', async () => {
+    vi.spyOn(annotationsApi, 'get').mockImplementation((id) => Promise.resolve({
+      data: { ...annotation, id, file_name: id === 42 ? 'street.mp4' : 'riverside.mp4', indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.get>>))
+    let resolveReingest!: (value: Awaited<ReturnType<typeof annotationsApi.reingest>>) => void
+    let requestSignal: AbortSignal | undefined
+    vi.spyOn(annotationsApi, 'reingest').mockImplementation((_id, signal) => {
+      requestSignal = signal
+      return new Promise((resolve) => { resolveReingest = resolve })
+    })
+    const { wrapper, router } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
+    await router.push('/annotations/43')
+    await flushPromises()
+
+    expect(requestSignal?.aborted).toBe(true)
+    expect(wrapper.get('#annotation-detail-heading').text()).toBe('riverside.mp4')
+    resolveReingest({
+      data: { annotation_id: 42, status: 'indexed', indexed: true, reason: null },
+    } as Awaited<ReturnType<typeof annotationsApi.reingest>>)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('未入库')
+    expect(wrapper.text()).not.toContain('重新入库成功')
+    expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(true)
   })
 
   it('用户可整体替换标签并调整分段而不重复提交未修改描述', async () => {

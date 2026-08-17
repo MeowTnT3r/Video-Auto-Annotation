@@ -63,8 +63,8 @@ export const annotationsApi = {
     http.get<VideoAnnotation>(`/annotations/video/${id}`, { signal }),
   update: (id: number, data: AnnotationUpdate) =>
     http.patch<VideoAnnotation>(`/annotations/video/${id}`, data),
-  reingest: (id: number) =>
-    http.post<AnnotationIngestResponse>(`/knowledge/ingest/${id}`),
+  reingest: (id: number, signal?: AbortSignal) =>
+    http.post<AnnotationIngestResponse>(`/knowledge/ingest/${id}`, undefined, { signal }),
   delete: (id: number) => http.delete<MessageResponse>(`/annotations/video/${id}`),
 }
 
