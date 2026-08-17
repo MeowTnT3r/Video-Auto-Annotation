@@ -182,7 +182,7 @@ def _handle_set_tag_active(db: Session, arguments: dict[str, Any]) -> dict[str, 
     tag = TagManager.update_tag(
         db,
         tag_id,
-        TagUpdate(name=None, description=None, is_active=is_active),
+        TagUpdate(is_active=is_active),
     )
     return _tag_data(tag)
 
