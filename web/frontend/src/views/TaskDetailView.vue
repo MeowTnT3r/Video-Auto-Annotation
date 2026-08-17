@@ -145,7 +145,7 @@
             <div class="task-annotation-row__heading">
               <div>
                 <strong>{{ item.file_name }}</strong>
-                <span class="task-detail-status" :class="`is-${item.status}`">{{ videoStatusLabel(item.status) }}</span>
+                <span class="task-detail-status" :class="`is-${item.status}`">{{ statusLabel(item.status) }}</span>
                 <span v-if="item.is_abnormal" class="task-detail-status is-failed">异常</span>
               </div>
               <div class="task-annotation-row__actions">
@@ -187,12 +187,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 
-import { annotationsApi, tasksApi } from '@/api'
-import { useWebSocket } from '@/composables/useWebSocket'
+import { annotationsApi } from '@/api'
+import { useTaskProgressSocket } from '@/composables/useTaskProgressSocket'
 import { useTaskStore } from '@/stores/task'
-import type { Task, TaskStatus, VideoStatus, WsProgressData } from '@/types'
+import type { Task, TaskStatus, WsProgressData } from '@/types'
 import { apiErrorMessage } from '@/utils/apiErrors'
-import { formatSeconds, statusLabel } from '@/utils/presentation'
+import { formatDateTime, formatSeconds, statusLabel } from '@/utils/presentation'
 
 type VideoFilter = 'all' | 'completed' | 'failed' | 'pending'
 type TaskAction = 'start' | 'cancel' | 'retry'
@@ -240,10 +240,15 @@ const filteredAnnotations = computed(() => {
   return annotations
 })
 const progressPercentage = computed(() => {
-  const explicit = effectiveTask.value.progress
-  if (typeof explicit === 'number' && Number.isFinite(explicit)) return Math.min(100, Math.max(0, Math.round(explicit)))
-  if (effectiveTask.value.total_videos <= 0) return 0
-  return Math.min(100, Math.round((effectiveTask.value.processed_videos / effectiveTask.value.total_videos) * 100))
+  if (Object.prototype.hasOwnProperty.call(livePatch.value, 'progress')) {
+    return clampProgress(livePatch.value.progress ?? 0)
+  }
+  if (Object.prototype.hasOwnProperty.call(livePatch.value, 'processed_videos')
+    || Object.prototype.hasOwnProperty.call(livePatch.value, 'total_videos')) {
+    if (effectiveTask.value.total_videos <= 0) return 0
+    return clampProgress((effectiveTask.value.processed_videos / effectiveTask.value.total_videos) * 100)
+  }
+  return clampProgress(task.value?.progress ?? 0)
 })
 const currentVideoFallback = computed(() => terminalStatuses.includes(effectiveTask.value.status) ? '当前运行已结束' : '等待下一个视频')
 
@@ -254,7 +259,7 @@ const {
   lastData: wsProgress,
   connect,
   stop,
-} = useWebSocket(taskId)
+} = useTaskProgressSocket(taskId)
 
 const realtimeStatusText = computed(() => {
   if (connectionState.value === 'connecting') return '正在连接实时进度'
@@ -264,21 +269,12 @@ const realtimeStatusText = computed(() => {
   return effectiveTask.value.status === 'processing' ? '实时连接未启动' : '实时更新已结束'
 })
 
-function formatDateTime(value: string | null) {
-  if (!value) return '尚未发生'
-  const normalized = value.endsWith('Z') || value.includes('+') ? value : `${value}Z`
-  return new Date(normalized).toLocaleString('zh-CN')
-}
-
 function formatDuration(value: number | null) {
   return typeof value === 'number' ? formatSeconds(value) : '未知'
 }
 
-function videoStatusLabel(status: VideoStatus) {
-  const labels: Record<VideoStatus, string> = {
-    pending: '待处理', processing: '处理中', completed: '已完成', failed: '失败',
-  }
-  return labels[status]
+function clampProgress(value: number) {
+  return Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : 0
 }
 
 async function refreshAuthority(mode: 'initial' | 'manual' | 'scheduled') {
@@ -359,7 +355,7 @@ async function handleStart() {
   submittingAction.value = 'start'
   actionFeedback.value = null
   try {
-    await tasksApi.start(taskId)
+    await taskStore.startTask(taskId)
     setLiveStatus('processing')
     cancelRequested.value = false
     fallbackNotice.value = ''
@@ -378,7 +374,7 @@ async function handleCancel() {
   submittingAction.value = 'cancel'
   actionFeedback.value = null
   try {
-    await tasksApi.cancel(taskId)
+    await taskStore.cancelTask(taskId)
     cancelRequested.value = true
     actionFeedback.value = { kind: 'warning', message: '任务取消请求已发送，等待当前处理安全停止。' }
   } catch (cause: unknown) {
@@ -393,7 +389,7 @@ async function handleRetry() {
   submittingAction.value = 'retry'
   actionFeedback.value = null
   try {
-    await tasksApi.retry(taskId)
+    await taskStore.retryTask(taskId)
     setLiveStatus('processing')
     cancelRequested.value = false
     fallbackNotice.value = ''

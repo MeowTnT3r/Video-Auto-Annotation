@@ -38,6 +38,10 @@ class DeterministicWebSocket {
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }))
   }
 
+  emitRaw(data: unknown) {
+    this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }))
+  }
+
   serverClose() {
     this.readyState = DeterministicWebSocket.CLOSED
     this.onclose?.(new CloseEvent('close'))
@@ -150,7 +154,7 @@ describe('任务实时详情与标注记录衔接', () => {
     socket.open()
 
     socket.emit({ type: 'progress', task_id: 7, status: 'processing', total_videos: 4, processed_videos: 2, successful_videos: 2, failed_videos: 0, current_video: 'camera-03.mp4', progress: 50 })
-    socket.emit({ type: 'progress', task_id: 7, status: 'processing', total_videos: 4, processed_videos: 3, successful_videos: 2, failed_videos: 1, current_video: 'camera-04.mp4', progress: 75 })
+    socket.emit({ type: 'progress', task_id: 7, status: 'processing', total_videos: 4, processed_videos: 3, successful_videos: 2, failed_videos: 1, current_video: 'camera-04.mp4' })
     await nextTick()
 
     expect(wrapper.get('[data-testid="task-statistics"]').text()).toContain('总量4')
@@ -165,6 +169,18 @@ describe('任务实时详情与标注记录衔接', () => {
     await flushPromises()
     expect(tasksApi.get).toHaveBeenCalledTimes(2)
     expect(wrapper.get('[data-testid="task-statistics"]').text()).toContain('已处理3')
+  })
+
+  it('畸形 WebSocket 字段不会越过网络边界污染已加载任务详情', async () => {
+    const { wrapper } = await mountTaskDetail()
+    const socket = latestSocket()
+    socket.open()
+    socket.emitRaw({ type: 'progress', task_id: 7, status: 'processing', processed_videos: '99', current_video: 42 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="task-statistics"]').text()).toContain('已处理1')
+    expect(wrapper.get('[data-testid="current-video"]').text()).toContain('camera-02.mp4')
+    expect(wrapper.text()).toContain('夜间巡检任务')
   })
 
   it('把 Provider 降级、断开、重连和恢复显示为局部状态且保留任务内容', async () => {

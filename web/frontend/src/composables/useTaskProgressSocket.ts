@@ -1,6 +1,6 @@
 import { computed, onUnmounted, ref } from 'vue'
 
-import type { WsProgressData } from '@/types'
+import type { TaskStatus, WsProgressData } from '@/types'
 
 export type TaskProgressConnectionState =
   | 'idle'
@@ -11,8 +11,30 @@ export type TaskProgressConnectionState =
 
 const MAX_RECONNECT_ATTEMPTS = 10
 const PING_INTERVAL_MS = 30_000
+const TASK_STATUSES = new Set<TaskStatus>(['pending', 'processing', 'completed', 'partial', 'failed', 'cancelled'])
 
-export function useWebSocket(taskId: number) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function parseTaskProgressData(value: unknown): WsProgressData | null {
+  if (!isRecord(value) || !Number.isInteger(value.task_id) || Number(value.task_id) <= 0) return null
+
+  const stringFields = ['type', 'event', 'from_provider', 'to_provider', 'message', 'error'] as const
+  if (stringFields.some((field) => value[field] !== undefined && typeof value[field] !== 'string')) return null
+  if (value.current_video !== undefined && value.current_video !== null && typeof value.current_video !== 'string') return null
+
+  const countFields = ['processed_videos', 'total_videos', 'successful_videos', 'failed_videos'] as const
+  if (countFields.some((field) => value[field] !== undefined
+    && (!Number.isInteger(value[field]) || Number(value[field]) < 0))) return null
+  if (value.progress !== undefined && (typeof value.progress !== 'number' || !Number.isFinite(value.progress))) return null
+  if (value.status !== undefined && (typeof value.status !== 'string' || !TASK_STATUSES.has(value.status as TaskStatus))) return null
+  if (value.result !== undefined && !isRecord(value.result)) return null
+
+  return value as unknown as WsProgressData
+}
+
+export function useTaskProgressSocket(taskId: number) {
   const connectionState = ref<TaskProgressConnectionState>('idle')
   const lastData = ref<WsProgressData | null>(null)
   const reconnectAttempt = ref(0)
@@ -75,7 +97,8 @@ export function useWebSocket(taskId: number) {
     activeSocket.onmessage = (event) => {
       if (activeSocket !== socket || event.data === 'pong') return
       try {
-        lastData.value = JSON.parse(event.data) as WsProgressData
+        const parsed = parseTaskProgressData(JSON.parse(event.data) as unknown)
+        if (parsed) lastData.value = parsed
       } catch {
         // Malformed traffic does not erase the last valid progress state.
       }
