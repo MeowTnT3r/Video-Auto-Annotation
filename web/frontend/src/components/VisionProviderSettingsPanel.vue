@@ -50,7 +50,7 @@
       <div v-if="loadError" class="settings-feedback is-error" data-testid="provider-load-error" role="alert">
         <strong>设置加载失败</strong>
         <span>{{ loadError }}</span>
-        <button type="button" class="text-action" @click="loadConfiguration">重新加载</button>
+        <button type="button" class="text-action" :disabled="saving" @click="loadConfiguration">重新加载</button>
       </div>
 
       <form v-if="hasLoadedConfiguration" class="provider-form" @submit.prevent="saveConfiguration">
@@ -87,7 +87,7 @@
               type="button"
               class="secondary-action"
               data-testid="reload-provider-settings"
-              :disabled="loading"
+              :disabled="loading || saving"
               @click="loadConfiguration"
             >
               <n-icon :component="RefreshOutline" aria-hidden="true" />
@@ -97,7 +97,7 @@
 
           <label class="field-control routing-current">
             <span>当前 Provider</span>
-            <select v-model="currentProvider" name="current-provider">
+            <select v-model="currentProvider" name="current-provider" :disabled="saving">
               <option value="">请选择预置</option>
               <option v-for="preset in presets" :key="preset.name" :value="preset.name">
                 {{ preset.name || '未命名预置' }}
@@ -116,7 +116,7 @@
                   class="order-control"
                   :data-testid="`move-fallback-${index}-up`"
                   :aria-label="`将 ${name} 在降级链中上移`"
-                  :disabled="index === 0"
+                  :disabled="saving || index === 0"
                   @click="moveFallback(index, -1)"
                 >
                   <n-icon :component="ChevronUpOutline" aria-hidden="true" />
@@ -126,7 +126,7 @@
                   class="order-control"
                   :data-testid="`move-fallback-${index}-down`"
                   :aria-label="`将 ${name} 在降级链中下移`"
-                  :disabled="index === fallbackChain.length - 1"
+                  :disabled="saving || index === fallbackChain.length - 1"
                   @click="moveFallback(index, 1)"
                 >
                   <n-icon :component="ChevronDownOutline" aria-hidden="true" />
@@ -136,6 +136,7 @@
                   class="order-control"
                   :data-testid="`remove-fallback-${index}`"
                   :aria-label="`从降级链移除 ${name}`"
+                  :disabled="saving"
                   @click="removeFallback(index)"
                 >
                   <n-icon :component="CloseOutline" aria-hidden="true" />
@@ -153,7 +154,7 @@
             </div>
             <div class="section-heading-actions">
               <span>{{ presets.length }} 个预置</span>
-              <button type="button" class="secondary-action" data-testid="add-provider-preset" @click="addPreset">
+              <button type="button" class="secondary-action" data-testid="add-provider-preset" :disabled="saving" @click="addPreset">
                 <n-icon :component="AddOutline" aria-hidden="true" />
                 新增预置
               </button>
@@ -183,7 +184,7 @@
                   type="button"
                   class="secondary-action"
                   :data-testid="`add-fallback-${index}`"
-                  :disabled="!preset.name.trim()"
+                  :disabled="saving || !preset.name.trim()"
                   @click="addFallback(index)"
                 >
                   加入降级链
@@ -192,7 +193,7 @@
                   type="button"
                   class="secondary-action"
                   :data-testid="`test-provider-${index}`"
-                  :disabled="testingProviders.has(preset) || !preset.name.trim() || isDirty"
+                  :disabled="saving || testingProviders.has(preset) || !preset.name.trim() || isDirty"
                   @click="testPreset(preset)"
                 >
                   <n-icon :component="PulseOutline" aria-hidden="true" />
@@ -203,6 +204,7 @@
                   class="danger-action"
                   :data-testid="`remove-provider-${index}`"
                   :aria-label="`移除 ${preset.name || `预置 ${index + 1}`}`"
+                  :disabled="saving"
                   @click="removePreset(index)"
                 >
                   <n-icon :component="TrashOutline" aria-hidden="true" />
@@ -223,19 +225,19 @@
             <div class="provider-fields">
               <label class="field-control">
                 <span>名称</span>
-                <input v-model="preset.name" :name="`presets.${index}.name`" autocomplete="off" />
+                <input v-model="preset.name" :name="`presets.${index}.name`" :disabled="saving" autocomplete="off" />
               </label>
               <label class="field-control">
                 <span>类型</span>
-                <input v-model="preset.type" :name="`presets.${index}.type`" autocomplete="off" />
+                <input v-model="preset.type" :name="`presets.${index}.type`" :disabled="saving" autocomplete="off" />
               </label>
               <label class="field-control is-wide">
                 <span>端点</span>
-                <input v-model="preset.base_url" :name="`presets.${index}.base_url`" inputmode="url" autocomplete="url" />
+                <input v-model="preset.base_url" :name="`presets.${index}.base_url`" :disabled="saving" inputmode="url" autocomplete="url" />
               </label>
               <label class="field-control">
                 <span>模型</span>
-                <input v-model="preset.model" :name="`presets.${index}.model`" autocomplete="off" />
+                <input v-model="preset.model" :name="`presets.${index}.model`" :disabled="saving" autocomplete="off" />
               </label>
               <label class="field-control">
                 <span>API Key</span>
@@ -243,6 +245,7 @@
                   v-model="preset.api_key"
                   :name="`presets.${index}.api_key`"
                   type="password"
+                  :disabled="saving"
                   autocomplete="new-password"
                   placeholder="留空则不配置密钥"
                 />
@@ -253,24 +256,24 @@
             <fieldset class="capability-fields">
               <legend>输入能力</legend>
               <label>
-                <input v-model="preset.capabilities.supports_image_base64" type="checkbox" :name="`presets.${index}.capabilities.supports_image_base64`" />
+                <input v-model="preset.capabilities.supports_image_base64" type="checkbox" :name="`presets.${index}.capabilities.supports_image_base64`" :disabled="saving" />
                 图片 Base64
               </label>
               <label>
-                <input v-model="preset.capabilities.supports_image_url" type="checkbox" :name="`presets.${index}.capabilities.supports_image_url`" />
+                <input v-model="preset.capabilities.supports_image_url" type="checkbox" :name="`presets.${index}.capabilities.supports_image_url`" :disabled="saving" />
                 图片 URL
               </label>
               <label>
-                <input v-model="preset.capabilities.supports_video_url" type="checkbox" :name="`presets.${index}.capabilities.supports_video_url`" />
+                <input v-model="preset.capabilities.supports_video_url" type="checkbox" :name="`presets.${index}.capabilities.supports_video_url`" :disabled="saving" />
                 视频 URL
               </label>
               <label class="capability-number">
                 <span>最多图片数</span>
-                <input v-model.number="preset.capabilities.max_images" type="number" min="0" :name="`presets.${index}.capabilities.max_images`" />
+                <input v-model.number="preset.capabilities.max_images" type="number" min="0" :name="`presets.${index}.capabilities.max_images`" :disabled="saving" />
               </label>
               <label class="capability-number">
                 <span>载荷上限（字节）</span>
-                <input v-model.number="preset.capabilities.max_payload_bytes" type="number" min="0" :name="`presets.${index}.capabilities.max_payload_bytes`" />
+                <input v-model.number="preset.capabilities.max_payload_bytes" type="number" min="0" :name="`presets.${index}.capabilities.max_payload_bytes`" :disabled="saving" />
               </label>
             </fieldset>
           </article>

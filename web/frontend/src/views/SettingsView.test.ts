@@ -433,4 +433,49 @@ describe('视觉分析 Provider 设置路由流程', () => {
     expect(wrapper.find('[data-testid="provider-diagnostic-0"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('旧配置诊断不应显示')
   })
+
+  it('保存期间锁定全部 Provider 编辑与重新加载并提交同一配置版本', async () => {
+    let resolveFirst!: () => void
+    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => {
+      if (key === 'provider_presets') {
+        return new Promise<Awaited<ReturnType<typeof settingsApi.update>>>((resolve) => {
+          resolveFirst = () => resolve({
+            data: setting(10, key, data.value, true),
+          } as Awaited<ReturnType<typeof settingsApi.update>>)
+        })
+      }
+      return Promise.resolve({ data: setting(10, key, data.value) }) as ReturnType<typeof settingsApi.update>
+    })
+    const wrapper = await mountSettings()
+    await wrapper.get('input[name="presets.0.model"]').setValue('snapshot-model')
+    await wrapper.get('select[name="current-provider"]').setValue('backup')
+    await wrapper.get('button[data-testid="move-fallback-1-up"]').trigger('click')
+
+    await wrapper.get('button[data-testid="save-provider-settings"]').trigger('click')
+    await flushPromises()
+
+    const lockedControls = [
+      'button[data-testid="reload-provider-settings"]',
+      'select[name="current-provider"]',
+      'button[data-testid="move-fallback-0-down"]',
+      'input[name="presets.0.model"]',
+      'button[data-testid="add-provider-preset"]',
+      'button[data-testid="remove-provider-0"]',
+    ]
+    for (const selector of lockedControls) {
+      expect((wrapper.get(selector).element as HTMLElement).matches(':disabled')).toBe(true)
+    }
+    await wrapper.get('button[data-testid="reload-provider-settings"]').trigger('click')
+    await wrapper.get('button[data-testid="add-provider-preset"]').trigger('click')
+    expect(settingsApi.list).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('article.provider-preset')).toHaveLength(2)
+
+    resolveFirst()
+    await flushPromises()
+
+    const submittedPresets = JSON.parse(update.mock.calls[0]![1].value)
+    expect(submittedPresets[0].model).toBe('snapshot-model')
+    expect(update.mock.calls[1]?.[1].value).toBe('backup')
+    expect(update.mock.calls[2]?.[1].value).toBe(JSON.stringify(['backup', 'primary']))
+  })
 })

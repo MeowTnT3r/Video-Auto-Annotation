@@ -15,6 +15,13 @@ import {
 } from '@/utils/providerSettings'
 
 type Diagnostic = { state: 'success' | 'error'; message: string }
+type ProviderSaveSubmission = Readonly<{
+  presetsPayload: string
+  currentProvider: string
+  fallbackChainPayload: string
+  savedSnapshot: string
+}>
+
 export function useVisionProviderSettings() {
   const settingStore = useSettingStore()
   const presets = ref<ProviderPreset[]>([])
@@ -49,7 +56,29 @@ export function useVisionProviderSettings() {
     testingProviders.clear()
   }
 
+  function captureSaveSubmission(): ProviderSaveSubmission {
+    const captured = JSON.parse(
+      serializeVisionProviderConfiguration(configuration()),
+    ) as VisionProviderConfiguration
+    const presetsPayload = JSON.stringify(captured.presets)
+    const fallbackChainPayload = JSON.stringify(captured.fallbackChain)
+    maskPlaintextSecrets(captured.presets)
+    return Object.freeze({
+      presetsPayload,
+      currentProvider: captured.currentProvider,
+      fallbackChainPayload,
+      savedSnapshot: serializeVisionProviderConfiguration(captured),
+    })
+  }
+
+  function formMatchesSubmission(submission: ProviderSaveSubmission): boolean {
+    return JSON.stringify(presets.value) === submission.presetsPayload
+      && currentProvider.value === submission.currentProvider
+      && JSON.stringify(fallbackChain.value) === submission.fallbackChainPayload
+  }
+
   async function loadConfiguration() {
+    if (saving.value) return
     loadController?.abort()
     const controller = new AbortController()
     loadController = controller
@@ -87,6 +116,7 @@ export function useVisionProviderSettings() {
     if (validationErrors.value.length) return
     abortDiagnostics()
     diagnostics.clear()
+    const submission = captureSaveSubmission()
     saving.value = true
     saveError.value = ''
     saveSuccess.value = ''
@@ -95,24 +125,32 @@ export function useVisionProviderSettings() {
     try {
       await settingStore.updateSetting(
         'provider_presets',
-        JSON.stringify(presets.value),
+        submission.presetsPayload,
         controller.signal,
       )
-      await settingStore.updateSetting('provider_current', currentProvider.value, controller.signal)
+      await settingStore.updateSetting(
+        'provider_current',
+        submission.currentProvider,
+        controller.signal,
+      )
       await settingStore.updateSetting(
         'provider_fallback_chain',
-        JSON.stringify(fallbackChain.value),
+        submission.fallbackChainPayload,
         controller.signal,
       )
-      maskPlaintextSecrets(presets.value)
-      savedSnapshot.value = serializeVisionProviderConfiguration(configuration())
-      saveSuccess.value = 'Provider 设置已保存。'
+      const canMaskSubmittedSecrets = formMatchesSubmission(submission)
+      if (canMaskSubmittedSecrets) maskPlaintextSecrets(presets.value)
+      savedSnapshot.value = submission.savedSnapshot
+      saveSuccess.value = canMaskSubmittedSecrets
+        ? 'Provider 设置已保存。'
+        : '保存开始时的 Provider 设置已保存；后续修改仍未保存。'
     } catch (error) {
       if (!isCancelledRequest(error)) {
+        const submittedPresets = JSON.parse(submission.presetsPayload) as ProviderPreset[]
         saveError.value = readableProviderError(
           error,
           '无法保存 Provider 设置，请检查配置后重试。',
-          presets.value,
+          [...submittedPresets, ...presets.value],
         )
       }
     } finally {
@@ -122,6 +160,7 @@ export function useVisionProviderSettings() {
   }
 
   function moveFallback(index: number, direction: -1 | 1) {
+    if (saving.value) return
     const target = index + direction
     if (target < 0 || target >= fallbackChain.value.length) return
     const next = [...fallbackChain.value]
@@ -134,21 +173,25 @@ export function useVisionProviderSettings() {
   }
 
   function removeFallback(index: number) {
+    if (saving.value) return
     fallbackChain.value = fallbackChain.value.filter((_, position) => position !== index)
   }
 
   function addPreset() {
+    if (saving.value) return
     presets.value.push(createProviderPreset())
     saveSuccess.value = ''
   }
 
   function addFallback(index: number) {
+    if (saving.value) return
     const name = presets.value[index]?.name.trim()
     if (!name || fallbackChain.value.includes(name)) return
     fallbackChain.value = [...fallbackChain.value, name]
   }
 
   function removePreset(index: number) {
+    if (saving.value) return
     const removed = presets.value[index]
     if (!removed) return
     diagnosticControllers.get(removed)?.abort()
@@ -162,7 +205,8 @@ export function useVisionProviderSettings() {
   }
 
   async function testPreset(preset: ProviderPreset) {
-    if (!presets.value.includes(preset) || !preset.name.trim() || testingProviders.has(preset) || isDirty.value) return
+    if (saving.value || !presets.value.includes(preset) || !preset.name.trim()
+      || testingProviders.has(preset) || isDirty.value) return
     diagnosticControllers.get(preset)?.abort()
     const controller = new AbortController()
     diagnosticControllers.set(preset, controller)
