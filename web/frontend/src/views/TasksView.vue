@@ -196,7 +196,7 @@ import { isAxiosError } from 'axios'
 import { useRouter } from 'vue-router'
 import { useTaskStore } from '@/stores/task'
 import type { Task } from '@/types'
-import { statusLabel } from '@/utils/presentation'
+import { formatDateTime, statusLabel } from '@/utils/presentation'
 
 type LifecycleAction = 'start' | 'cancel' | 'retry' | 'delete'
 type UserLifecycleAction = Exclude<LifecycleAction, 'delete'>
@@ -281,12 +281,6 @@ function apiErrorInfo(error: unknown, fallback: string): ApiErrorInfo {
 
 function apiErrorMessage(error: unknown, fallback: string) {
   return apiErrorInfo(error, fallback).message
-}
-
-function formatDateTime(value: string) {
-  if (!value) return '时间未知'
-  const normalized = value.endsWith('Z') || value.includes('+') ? value : `${value}Z`
-  return new Date(normalized).toLocaleString('zh-CN')
 }
 
 function progressPercent(task: Task) {

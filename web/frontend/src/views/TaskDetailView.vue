@@ -1,440 +1,466 @@
 <template>
-  <div>
-    <n-spin :show="taskStore.loading">
-      <template v-if="task">
-        <n-page-header @back="router.push('/tasks')" title="任务详情" :subtitle="task.name">
-          <template #extra>
-            <n-space>
-              <n-button v-if="task.status === 'pending'" type="primary" @click="handleStart" :loading="actionLoading">开始处理</n-button>
-              <n-button v-if="task.status === 'processing'" type="warning" @click="handleCancel" :loading="actionLoading">取消任务</n-button>
-              <n-button v-if="task.status === 'failed' || task.status === 'partial'" type="info" @click="handleRetry" :loading="actionLoading">重试失败项</n-button>
-              <n-button v-if="task.status === 'completed' || task.status === 'partial'" @click="handleDownload">下载标注</n-button>
-              <n-button @click="refreshDetail">刷新</n-button>
-            </n-space>
-          </template>
-        </n-page-header>
+  <section class="task-detail-page" aria-labelledby="task-detail-heading">
+    <router-link class="task-detail-back" :to="{ name: 'Tasks' }">返回任务列表</router-link>
 
-        <n-grid :cols="4" :x-gap="16" :y-gap="16" style="margin-top: 16px">
-          <n-gi>
-            <n-card size="small">
-              <n-statistic label="状态">
-                <template #default>
-                  <n-tag :type="statusMap[task.status]?.type ?? 'default'" round>
-                    {{ statusMap[task.status]?.label ?? task.status }}
-                  </n-tag>
-                </template>
-              </n-statistic>
-            </n-card>
-          </n-gi>
-          <n-gi>
-            <n-card size="small">
-              <n-statistic label="总视频数" :value="displayTotalVideos" />
-            </n-card>
-          </n-gi>
-          <n-gi>
-            <n-card size="small">
-              <n-statistic label="成功">
-                <template #default>
-                  <n-text type="success">{{ displaySuccessfulVideos }}</n-text>
-                </template>
-              </n-statistic>
-            </n-card>
-          </n-gi>
-          <n-gi>
-            <n-card size="small">
-              <n-statistic label="失败">
-                <template #default>
-                  <n-text type="error">{{ displayFailedVideos }}</n-text>
-                </template>
-              </n-statistic>
-            </n-card>
-          </n-gi>
-        </n-grid>
+    <div v-if="initialLoading" class="task-detail-skeleton" aria-label="正在加载任务详情" />
+    <div v-else-if="loadError || !task" class="task-detail-state is-error" role="alert">
+      <strong>任务详情加载失败</strong>
+      <span>{{ loadError || '该任务可能已被删除。' }}</span>
+      <n-button size="small" @click="loadTask">重试</n-button>
+    </div>
 
-        <n-card title="处理进度" style="margin-top: 16px">
-          <n-space vertical :size="12">
-            <n-progress
-              type="line"
-              :percentage="progressPercent"
-              :status="progressStatus"
-              indicator-placement="inside"
-              :height="24"
-            />
-            <n-space justify="space-between">
-              <n-text depth="3">
-                {{ displayProcessedVideos }} / {{ displayTotalVideos }} 已处理
-              </n-text>
-              <n-text v-if="displayCurrentVideo" depth="3">
-                当前处理: {{ displayCurrentVideo }}
-              </n-text>
-            </n-space>
-            <n-space>
-              <n-tag :type="wsConnected ? 'success' : 'default'" size="small">
-                {{ wsConnected ? '实时连接中' : '未连接实时更新' }}
-              </n-tag>
-              <n-tag v-if="retryingHint" type="warning" size="small">
-                {{ retryingHint }}
-              </n-tag>
-              <n-tag v-if="fallbackHint" type="warning" size="small">
-                {{ fallbackHint }}
-              </n-tag>
-            </n-space>
-          </n-space>
-        </n-card>
+    <template v-else>
+      <header class="task-detail-header">
+        <div>
+          <p class="eyebrow">任务 #{{ task.id }}</p>
+          <h2 id="task-detail-heading">{{ task.name }}</h2>
+          <p>实时查看处理进度，并从产出记录继续复核关键帧与分段。</p>
+        </div>
+        <div class="task-detail-actions" aria-label="任务操作">
+          <n-button
+            v-if="effectiveTask.status === 'pending'"
+            data-testid="start-task"
+            type="primary"
+            :loading="submittingAction === 'start'"
+            :disabled="submittingAction !== null"
+            @click="handleStart"
+          >{{ submittingAction === 'start' ? '正在启动任务…' : '开始任务' }}</n-button>
+          <n-button
+            v-if="effectiveTask.status === 'processing'"
+            data-testid="cancel-task"
+            secondary
+            :loading="submittingAction === 'cancel'"
+            :disabled="submittingAction !== null || cancelRequested"
+            @click="handleCancel"
+          >{{ cancelRequested ? '等待任务停止…' : submittingAction === 'cancel' ? '正在发送取消请求…' : '取消任务' }}</n-button>
+          <n-button
+            v-if="effectiveTask.status === 'failed' || effectiveTask.status === 'partial'"
+            data-testid="retry-task"
+            type="primary"
+            :loading="submittingAction === 'retry'"
+            :disabled="submittingAction !== null"
+            @click="handleRetry"
+          >{{ submittingAction === 'retry' ? '正在重试失败视频…' : '重试失败视频' }}</n-button>
+          <n-button
+            v-if="effectiveTask.status === 'completed' || effectiveTask.status === 'partial'"
+            data-testid="download-annotations"
+            secondary
+            :loading="downloading"
+            :disabled="downloading"
+            @click="handleDownload"
+          >{{ downloading ? '正在准备下载…' : '下载任务标注数据' }}</n-button>
+          <n-button secondary :loading="refreshing" :disabled="refreshing" @click="manualRefresh">刷新详情</n-button>
+        </div>
+      </header>
 
-        <n-card title="任务信息" style="margin-top: 16px">
-          <n-descriptions :column="2" bordered label-placement="left">
-            <n-descriptions-item label="任务ID">{{ task.id }}</n-descriptions-item>
-            <n-descriptions-item label="任务名称">{{ task.name }}</n-descriptions-item>
-            <n-descriptions-item label="并发数">{{ task.max_workers }}</n-descriptions-item>
-            <n-descriptions-item label="创建时间">{{ formatTime(task.created_at) }}</n-descriptions-item>
-            <n-descriptions-item label="开始时间">{{ formatTime(task.started_at) }}</n-descriptions-item>
-            <n-descriptions-item label="完成时间">{{ formatTime(task.completed_at) }}</n-descriptions-item>
-          </n-descriptions>
-        </n-card>
+      <p
+        v-if="actionFeedback"
+        data-testid="task-action-feedback"
+        class="task-detail-feedback"
+        :class="`is-${actionFeedback.kind}`"
+        :role="actionFeedback.kind === 'error' ? 'alert' : 'status'"
+      >{{ actionFeedback.message }}</p>
 
-        <n-card title="视频标注列表" style="margin-top: 16px">
-          <template #header-extra>
-            <n-space>
-              <n-radio-group v-model:value="videoFilter" size="small">
-                <n-radio-button value="all">全部</n-radio-button>
-                <n-radio-button value="completed">已完成</n-radio-button>
-                <n-radio-button value="failed">失败</n-radio-button>
-                <n-radio-button value="pending">待处理</n-radio-button>
-              </n-radio-group>
-            </n-space>
-          </template>
+      <p
+        v-if="downloadFeedback"
+        data-testid="download-feedback"
+        class="task-detail-feedback"
+        :class="`is-${downloadFeedback.kind}`"
+        :role="downloadFeedback.kind === 'error' ? 'alert' : 'status'"
+      >{{ downloadFeedback.message }}</p>
 
-          <n-empty v-if="filteredAnnotations.length === 0" description="暂无标注数据" />
-          <n-list v-else bordered>
-            <n-list-item v-for="item in filteredAnnotations" :key="item.id">
-              <n-thing>
-                <template #header>
-                  <n-space align="center">
-                    <n-text>{{ item.file_name }}</n-text>
-                    <n-tag :type="videoStatusMap[item.status]?.type ?? 'default'" size="small" round>
-                      {{ videoStatusMap[item.status]?.label ?? item.status }}
-                    </n-tag>
-                    <n-tag v-if="item.is_abnormal" type="error" size="small">异常</n-tag>
-                  </n-space>
-                </template>
-                <template #header-extra>
-                  <n-button text type="primary" @click="showAnnotationDetail(item)">查看详情</n-button>
-                </template>
-                <template #description>
-                  <n-space vertical size="small">
-                    <n-text v-if="item.description" depth="3">{{ item.description }}</n-text>
-                    <n-space v-if="item.tags && item.tags.length > 0" size="small">
-                      <n-tag v-for="tag in item.tags" :key="tag" size="small" type="info">{{ tag }}</n-tag>
-                    </n-space>
-                    <n-text v-if="item.error_message" type="error">错误: {{ item.error_message }}</n-text>
-                    <n-text v-if="item.duration_seconds" depth="3">时长: {{ item.duration_seconds.toFixed(1) }}s</n-text>
-                  </n-space>
-                </template>
-              </n-thing>
-            </n-list-item>
-          </n-list>
-        </n-card>
-      </template>
+      <section class="task-progress-panel" aria-labelledby="task-progress-heading">
+        <div class="task-progress-panel__heading">
+          <div>
+            <p class="eyebrow">实时执行</p>
+            <h3 id="task-progress-heading">处理进度</h3>
+          </div>
+          <span data-testid="task-lifecycle" class="task-detail-status" :class="`is-${effectiveTask.status}`">
+            {{ statusLabel(effectiveTask.status) }}
+          </span>
+        </div>
 
-      <n-result v-else-if="!taskStore.loading" status="404" title="任务不存在" description="该任务可能已被删除">
-        <template #footer>
-          <n-button @click="router.push('/tasks')">返回任务列表</n-button>
-        </template>
-      </n-result>
-    </n-spin>
+        <dl data-testid="task-statistics" class="task-detail-statistics">
+          <div><dt>总量</dt><dd>{{ effectiveTask.total_videos }}</dd></div>
+          <div><dt>已处理</dt><dd>{{ effectiveTask.processed_videos }}</dd></div>
+          <div><dt>成功</dt><dd>{{ effectiveTask.successful_videos }}</dd></div>
+          <div><dt>失败</dt><dd>{{ effectiveTask.failed_videos }}</dd></div>
+        </dl>
 
-    <n-modal
-      v-model:show="showDetailModal"
-      preset="card"
-      title="标注详情"
-      style="width: 700px"
-    >
-      <template v-if="selectedAnnotation">
-        <n-descriptions :column="1" bordered label-placement="left">
-          <n-descriptions-item label="文件名">{{ selectedAnnotation.file_name }}</n-descriptions-item>
-          <n-descriptions-item label="文件路径">{{ selectedAnnotation.file_path }}</n-descriptions-item>
-          <n-descriptions-item label="状态">
-            <n-tag :type="videoStatusMap[selectedAnnotation.status]?.type ?? 'default'" size="small">
-              {{ videoStatusMap[selectedAnnotation.status]?.label ?? selectedAnnotation.status }}
-            </n-tag>
-          </n-descriptions-item>
-          <n-descriptions-item label="描述">{{ selectedAnnotation.description ?? '-' }}</n-descriptions-item>
-          <n-descriptions-item label="标签">
-            <n-space v-if="selectedAnnotation.tags && selectedAnnotation.tags.length > 0" size="small">
-              <n-tag v-for="tag in selectedAnnotation.tags" :key="tag" size="small" type="info">{{ tag }}</n-tag>
-            </n-space>
-            <n-text v-else depth="3">无</n-text>
-          </n-descriptions-item>
-          <n-descriptions-item label="是否异常">
-            <n-tag :type="selectedAnnotation.is_abnormal ? 'error' : 'success'" size="small">
-              {{ selectedAnnotation.is_abnormal ? '异常' : '正常' }}
-            </n-tag>
-          </n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.abnormality_reason" label="异常原因">
-            {{ selectedAnnotation.abnormality_reason }}
-          </n-descriptions-item>
-          <n-descriptions-item label="时长">
-            {{ selectedAnnotation.duration_seconds ? selectedAnnotation.duration_seconds.toFixed(1) + 's' : '-' }}
-          </n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.confidence_scores" label="置信度">
-            <n-space vertical size="small">
-              <n-space v-for="(score, key) in selectedAnnotation.confidence_scores" :key="key" size="small" align="center">
-                <n-text style="min-width: 80px">{{ key }}</n-text>
-                <n-progress type="line" :percentage="Math.round(score * 100)" :show-indicator="true" style="width: 200px" />
-              </n-space>
-            </n-space>
-          </n-descriptions-item>
-          <n-descriptions-item label="处理时间">{{ formatTime(selectedAnnotation.processing_timestamp) }}</n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.provider_name" label="产出 Provider">
-            {{ selectedAnnotation.provider_name }}
-          </n-descriptions-item>
-          <n-descriptions-item v-if="selectedAnnotation.error_message" label="错误信息">
-            <n-text type="error">{{ selectedAnnotation.error_message }}</n-text>
-          </n-descriptions-item>
-        </n-descriptions>
-      </template>
-    </n-modal>
-  </div>
+        <div data-testid="task-progress" class="task-detail-progress">
+          <div><span>总体进度</span><strong>{{ progressPercentage }}%</strong></div>
+          <progress :value="progressPercentage" max="100">{{ progressPercentage }}%</progress>
+        </div>
+
+        <div class="task-runtime-context">
+          <div data-testid="current-video">
+            <span>当前视频</span>
+            <strong>{{ effectiveTask.current_video || currentVideoFallback }}</strong>
+          </div>
+          <div data-testid="realtime-status" class="task-realtime-status" :class="`is-${connectionState}`" role="status">
+            <span>实时通道</span>
+            <strong>{{ realtimeStatusText }}</strong>
+          </div>
+        </div>
+
+        <p v-if="fallbackNotice" data-testid="provider-fallback" class="task-detail-feedback is-warning" role="status">
+          <strong>Provider 降级：</strong>{{ fallbackNotice }}
+        </p>
+        <p v-if="retryNotice" class="task-detail-feedback is-warning" role="status">{{ retryNotice }}</p>
+      </section>
+
+      <section class="task-detail-panel" aria-labelledby="task-information-heading">
+        <div class="task-progress-panel__heading">
+          <div><p class="eyebrow">执行配置</p><h3 id="task-information-heading">任务信息</h3></div>
+        </div>
+        <dl class="task-information-grid">
+          <div><dt>任务 ID</dt><dd>{{ task.id }}</dd></div>
+          <div><dt>并发数</dt><dd>{{ task.max_workers }}</dd></div>
+          <div><dt>创建时间</dt><dd>{{ formatDateTime(task.created_at) }}</dd></div>
+          <div><dt>开始时间</dt><dd>{{ formatDateTime(task.started_at) }}</dd></div>
+          <div><dt>完成时间</dt><dd>{{ formatDateTime(task.completed_at) }}</dd></div>
+        </dl>
+      </section>
+
+      <section class="task-detail-panel" aria-labelledby="task-annotations-heading">
+        <div class="task-annotation-toolbar">
+          <div>
+            <p class="eyebrow">任务产出</p>
+            <h3 id="task-annotations-heading">标注记录</h3>
+            <p>筛选任务内的视频状态，展开摘要或继续进入关键帧与分段复核。</p>
+          </div>
+          <label class="task-annotation-filter">
+            <span>记录状态</span>
+            <select :value="videoFilter" @change="handleFilterChange">
+              <option value="all">全部</option>
+              <option value="completed">已完成</option>
+              <option value="failed">失败</option>
+              <option value="pending">待处理与处理中</option>
+            </select>
+          </label>
+        </div>
+
+        <div v-if="filteredAnnotations.length" class="task-annotation-list">
+          <article v-for="item in filteredAnnotations" :key="item.id" class="task-annotation-row">
+            <div class="task-annotation-row__heading">
+              <div>
+                <strong>{{ item.file_name }}</strong>
+                <span class="task-detail-status" :class="`is-${item.status}`">{{ statusLabel(item.status) }}</span>
+                <span v-if="item.is_abnormal" class="task-detail-status is-failed">异常</span>
+              </div>
+              <div class="task-annotation-row__actions">
+                <button type="button" class="task-detail-text-button" @click="toggleAnnotation(item.id)">
+                  {{ expandedAnnotationId === item.id ? '收起摘要' : '展开摘要' }}
+                </button>
+                <router-link
+                  class="task-detail-link"
+                  :data-testid="`review-annotation-${item.id}`"
+                  :to="annotationDetailTarget(item.id)"
+                >复核关键帧与分段</router-link>
+              </div>
+            </div>
+            <dl class="task-annotation-facts">
+              <div><dt>时长</dt><dd>{{ formatDuration(item.duration_seconds) }}</dd></div>
+              <div><dt>Provider</dt><dd>{{ item.provider_name || '尚未产出' }}</dd></div>
+              <div><dt>入库状态</dt><dd>{{ item.indexed ? '已入库' : '未入库' }}</dd></div>
+            </dl>
+            <div
+              v-if="expandedAnnotationId === item.id"
+              :data-testid="`annotation-summary-${item.id}`"
+              class="task-annotation-summary"
+            >
+              <p>{{ item.description || '暂无整段描述。' }}</p>
+              <p v-if="item.error_message" class="is-error">{{ item.error_message }}</p>
+              <div v-if="item.tags.length" class="task-annotation-tags">
+                <span v-for="tag in item.tags" :key="tag">{{ tag }}</span>
+              </div>
+            </div>
+          </article>
+        </div>
+        <div v-else class="task-detail-empty">当前筛选条件下没有标注记录。</div>
+      </section>
+    </template>
+  </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
-import { useMessage } from 'naive-ui'
-import { useTaskStore } from '@/stores/task'
-import { useWebSocket } from '@/composables/useWebSocket'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+
 import { annotationsApi } from '@/api'
-import type { VideoAnnotation, WsProgressData } from '@/types'
+import { useTaskProgressSocket } from '@/composables/useTaskProgressSocket'
+import { useTaskStore } from '@/stores/task'
+import type { Task, TaskStatus, WsProgressData } from '@/types'
+import { apiErrorMessage } from '@/utils/apiErrors'
+import { formatDateTime, formatSeconds, statusLabel } from '@/utils/presentation'
 
-const router = useRouter()
+type VideoFilter = 'all' | 'completed' | 'failed' | 'pending'
+type TaskAction = 'start' | 'cancel' | 'retry'
+type Feedback = { kind: 'success' | 'warning' | 'error' | 'progress'; message: string }
+type LiveTaskPatch = Partial<Pick<Task,
+  'status' | 'total_videos' | 'processed_videos' | 'successful_videos' | 'failed_videos' | 'current_video' | 'progress'>>
+
+const AUTHORITY_REFRESH_THROTTLE_MS = 2_000
+const terminalStatuses: TaskStatus[] = ['completed', 'failed', 'cancelled', 'partial']
 const route = useRoute()
-const message = useMessage()
+const router = useRouter()
 const taskStore = useTaskStore()
+const taskId = Number(route.params.id)
+const initialLoading = ref(true)
+const refreshing = ref(false)
+const loadError = ref('')
+const submittingAction = ref<TaskAction | null>(null)
+const cancelRequested = ref(false)
+const actionFeedback = ref<Feedback | null>(null)
+const downloading = ref(false)
+const downloadFeedback = ref<Feedback | null>(null)
+const fallbackNotice = ref('')
+const retryNotice = ref('')
+const livePatch = ref<LiveTaskPatch>({})
+let liveRevision = 0
+let lastAuthorityRefreshAt = 0
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
-const taskId = computed(() => Number(route.params.id))
-const task = computed(() => taskStore.currentTask)
-
-const videoFilter = ref<'all' | 'completed' | 'failed' | 'pending'>('all')
-const showDetailModal = ref(false)
-const selectedAnnotation = ref<VideoAnnotation | null>(null)
-const actionLoading = ref(false)
-const retryingHint = ref('')
-const fallbackHint = ref('')
-let lastRefreshTime = 0
-const REFRESH_THROTTLE_MS = 2000
-
-const { connected: wsConnected, lastData: wsProgress, connect, disconnect } = useWebSocket(taskId.value)
-
-const statusMap: Record<string, { type: 'default' | 'info' | 'success' | 'warning' | 'error'; label: string }> = {
-  pending: { type: 'default', label: '待处理' },
-  processing: { type: 'info', label: '处理中' },
-  completed: { type: 'success', label: '已完成' },
-  failed: { type: 'error', label: '失败' },
-  cancelled: { type: 'warning', label: '已取消' },
-  partial: { type: 'warning', label: '部分完成' },
-}
-
-const videoStatusMap: Record<string, { type: 'default' | 'info' | 'success' | 'warning' | 'error'; label: string }> = {
-  pending: { type: 'default', label: '待处理' },
-  processing: { type: 'info', label: '处理中' },
-  completed: { type: 'success', label: '已完成' },
-  failed: { type: 'error', label: '失败' },
-  skipped: { type: 'warning', label: '已跳过' },
-}
-
-const displayTotalVideos = computed(() => {
-  if (wsProgress.value?.total_videos !== undefined && wsProgress.value.total_videos > 0) {
-    return wsProgress.value.total_videos
-  }
-  return task.value?.total_videos ?? 0
+const task = computed(() => taskStore.currentTask?.id === taskId ? taskStore.currentTask : null)
+const effectiveTask = computed(() => ({ ...task.value!, ...livePatch.value }))
+const videoFilter = computed<VideoFilter>(() => {
+  const value = Array.isArray(route.query.video) ? route.query.video[0] : route.query.video
+  return value === 'completed' || value === 'failed' || value === 'pending' ? value : 'all'
 })
-
-const displayProcessedVideos = computed(() => {
-  if (wsProgress.value?.processed_videos !== undefined) {
-    return wsProgress.value.processed_videos
-  }
-  return task.value?.processed_videos ?? 0
+const expandedAnnotationId = computed(() => {
+  const value = Array.isArray(route.query.annotation) ? route.query.annotation[0] : route.query.annotation
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
 })
-
-const displaySuccessfulVideos = computed(() => {
-  if (wsProgress.value?.successful_videos !== undefined) {
-    return wsProgress.value.successful_videos
-  }
-  return task.value?.successful_videos ?? 0
-})
-
-const displayFailedVideos = computed(() => {
-  if (wsProgress.value?.failed_videos !== undefined) {
-    return wsProgress.value.failed_videos
-  }
-  return task.value?.failed_videos ?? 0
-})
-
-const displayCurrentVideo = computed(() => {
-  if (wsProgress.value?.current_video !== undefined) {
-    return wsProgress.value.current_video
-  }
-  return task.value?.current_video ?? null
-})
-
-const progressPercent = computed(() => {
-  const total = displayTotalVideos.value
-  const processed = displayProcessedVideos.value
-  if (total <= 0) return 0
-  return Math.min(Math.round((processed / total) * 100), 100)
-})
-
-const progressStatus = computed(() => {
-  if (!task.value) return 'default' as const
-  if (task.value.status === 'completed') return 'success' as const
-  if (task.value.status === 'failed') return 'error' as const
-  if (task.value.status === 'processing') return 'info' as const
-  return 'default' as const
-})
-
 const filteredAnnotations = computed(() => {
-  if (!task.value?.video_annotations) return []
-  const list = task.value.video_annotations
-  switch (videoFilter.value) {
-    case 'completed': return list.filter((a) => a.status === 'completed')
-    case 'failed': return list.filter((a) => a.status === 'failed')
-    case 'pending': return list.filter((a) => a.status === 'pending' || a.status === 'processing')
-    default: return list
+  const annotations = task.value?.video_annotations ?? []
+  if (videoFilter.value === 'completed') return annotations.filter((item) => item.status === 'completed')
+  if (videoFilter.value === 'failed') return annotations.filter((item) => item.status === 'failed')
+  if (videoFilter.value === 'pending') return annotations.filter((item) => item.status === 'pending' || item.status === 'processing')
+  return annotations
+})
+const progressPercentage = computed(() => {
+  if (Object.prototype.hasOwnProperty.call(livePatch.value, 'progress')) {
+    return clampProgress(livePatch.value.progress ?? 0)
   }
+  if (Object.prototype.hasOwnProperty.call(livePatch.value, 'processed_videos')
+    || Object.prototype.hasOwnProperty.call(livePatch.value, 'total_videos')) {
+    if (effectiveTask.value.total_videos <= 0) return 0
+    return clampProgress((effectiveTask.value.processed_videos / effectiveTask.value.total_videos) * 100)
+  }
+  return clampProgress(task.value?.progress ?? 0)
+})
+const currentVideoFallback = computed(() => terminalStatuses.includes(effectiveTask.value.status) ? '当前运行已结束' : '等待下一个视频')
+
+const {
+  connectionState,
+  reconnectAttempt,
+  hasReconnected,
+  lastData: wsProgress,
+  connect,
+  stop,
+} = useTaskProgressSocket(taskId)
+
+const realtimeStatusText = computed(() => {
+  if (connectionState.value === 'connecting') return '正在连接实时进度'
+  if (connectionState.value === 'connected') return hasReconnected.value ? '实时连接已恢复' : '实时连接中'
+  if (connectionState.value === 'reconnecting') return `实时连接已断开，正在重连（第 ${reconnectAttempt.value} 次）`
+  if (connectionState.value === 'disconnected') return '实时连接已断开，请刷新详情后重试'
+  return effectiveTask.value.status === 'processing' ? '实时连接未启动' : '实时更新已结束'
 })
 
-function formatTime(iso: string | null) {
-  if (!iso) return '-'
-  const str = iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z'
-  const d = new Date(str)
-  return d.toLocaleString('zh-CN')
+function formatDuration(value: number | null) {
+  return typeof value === 'number' ? formatSeconds(value) : '未知'
 }
 
-function showAnnotationDetail(item: VideoAnnotation) {
-  selectedAnnotation.value = item
-  showDetailModal.value = true
+function clampProgress(value: number) {
+  return Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(value))) : 0
 }
 
-async function refreshDetail() {
-  const now = Date.now()
-  if (now - lastRefreshTime < REFRESH_THROTTLE_MS) return
-  lastRefreshTime = now
-  await taskStore.fetchTask(taskId.value)
+async function refreshAuthority(mode: 'initial' | 'manual' | 'scheduled') {
+  if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  const revisionAtStart = liveRevision
+  if (mode === 'initial') initialLoading.value = true
+  if (mode === 'manual') refreshing.value = true
+  try {
+    await taskStore.fetchTask(taskId)
+    if (revisionAtStart === liveRevision) livePatch.value = {}
+    lastAuthorityRefreshAt = Date.now()
+    loadError.value = ''
+  } catch (cause: unknown) {
+    if (mode === 'initial') loadError.value = apiErrorMessage(cause, '无法读取该任务。')
+    else actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '刷新任务详情失败，请稍后重试。') }
+  } finally {
+    if (mode === 'initial') initialLoading.value = false
+    if (mode === 'manual') refreshing.value = false
+  }
+}
+
+function scheduleAuthorityRefresh() {
+  if (refreshTimer !== undefined) return
+  const wait = Math.max(0, AUTHORITY_REFRESH_THROTTLE_MS - (Date.now() - lastAuthorityRefreshAt))
+  refreshTimer = setTimeout(() => void refreshAuthority('scheduled'), wait)
+}
+
+async function loadTask() {
+  await refreshAuthority('initial')
+  if (task.value?.status === 'processing') connect()
+}
+
+async function manualRefresh() {
+  await refreshAuthority('manual')
+  if (effectiveTask.value.status === 'processing') connect()
+}
+
+function applyLivePatch(data: WsProgressData) {
+  const next: LiveTaskPatch = { ...livePatch.value }
+  const keys: (keyof LiveTaskPatch)[] = [
+    'status', 'total_videos', 'processed_videos', 'successful_videos', 'failed_videos', 'current_video', 'progress',
+  ]
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(data, key)) {
+      Object.assign(next, { [key]: data[key as keyof WsProgressData] })
+    }
+  }
+  liveRevision += 1
+  livePatch.value = next
+  taskStore.updateTaskInList({ id: taskId, ...next })
+}
+
+watch(wsProgress, (data) => {
+  if (!data || data.task_id !== taskId || !task.value) return
+  applyLivePatch(data)
+  if (data.event === 'provider_fallback') {
+    fallbackNotice.value = data.message || `${data.from_provider || '当前 Provider'} 已切换至 ${data.to_provider || '下一 Provider'}`
+  } else if (data.message?.includes('重试') || data.message?.toLowerCase().includes('retry')) {
+    retryNotice.value = data.message
+  }
+  if (data.status && terminalStatuses.includes(data.status)) {
+    cancelRequested.value = false
+    retryNotice.value = ''
+    stop()
+  }
+  if (data.event !== 'provider_fallback') scheduleAuthorityRefresh()
+})
+
+function setLiveStatus(status: TaskStatus) {
+  liveRevision += 1
+  livePatch.value = { ...livePatch.value, status }
+  taskStore.updateTaskInList({ id: taskId, status })
 }
 
 async function handleStart() {
-  actionLoading.value = true
+  if (submittingAction.value || effectiveTask.value.status !== 'pending') return
+  submittingAction.value = 'start'
+  actionFeedback.value = null
   try {
-    await taskStore.startTask(taskId.value)
-    message.success('任务已开始')
-    await refreshDetail()
+    await taskStore.startTask(taskId)
+    setLiveStatus('processing')
+    cancelRequested.value = false
+    fallbackNotice.value = ''
+    actionFeedback.value = { kind: 'success', message: '任务已开始，实时进度连接正在建立。' }
     connect()
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '启动任务失败')
+    scheduleAuthorityRefresh()
+  } catch (cause: unknown) {
+    actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '启动任务失败。') }
   } finally {
-    actionLoading.value = false
+    submittingAction.value = null
   }
 }
 
 async function handleCancel() {
-  actionLoading.value = true
+  if (submittingAction.value || cancelRequested.value || effectiveTask.value.status !== 'processing') return
+  submittingAction.value = 'cancel'
+  actionFeedback.value = null
   try {
-    await taskStore.cancelTask(taskId.value)
-    message.warning('任务取消请求已发送')
-    disconnect()
-    await refreshDetail()
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '取消任务失败')
+    await taskStore.cancelTask(taskId)
+    cancelRequested.value = true
+    actionFeedback.value = { kind: 'warning', message: '任务取消请求已发送，等待当前处理安全停止。' }
+  } catch (cause: unknown) {
+    actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '取消任务失败。') }
   } finally {
-    actionLoading.value = false
+    submittingAction.value = null
   }
 }
 
 async function handleRetry() {
-  actionLoading.value = true
+  if (submittingAction.value || !['failed', 'partial'].includes(effectiveTask.value.status)) return
+  submittingAction.value = 'retry'
+  actionFeedback.value = null
   try {
-    await taskStore.retryTask(taskId.value)
-    message.success('重试已开始')
-    await refreshDetail()
+    await taskStore.retryTask(taskId)
+    setLiveStatus('processing')
+    cancelRequested.value = false
+    fallbackNotice.value = ''
+    retryNotice.value = '失败视频已重新排队。'
+    actionFeedback.value = { kind: 'success', message: '重试已开始，实时进度连接正在建立。' }
     connect()
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '重试失败')
+    scheduleAuthorityRefresh()
+  } catch (cause: unknown) {
+    actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '重试任务失败。') }
   } finally {
-    actionLoading.value = false
+    submittingAction.value = null
   }
 }
 
 async function handleDownload() {
+  if (downloading.value) return
+  downloading.value = true
+  downloadFeedback.value = { kind: 'progress', message: '正在生成任务标注数据，请稍候。' }
   try {
-    const res = await annotationsApi.download(taskId.value)
-    const blob = new Blob([res.data], { type: 'application/json' })
+    const response = await annotationsApi.download(taskId)
+    const blob = new Blob([response.data], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `annotations_task_${taskId.value}.json`
-    a.click()
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `annotations_task_${taskId}.json`
+    anchor.click()
     URL.revokeObjectURL(url)
-    message.success('下载成功')
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '下载失败')
+    downloadFeedback.value = { kind: 'success', message: '下载已开始，请在浏览器下载列表中查看。' }
+  } catch (cause: unknown) {
+    downloadFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '下载任务标注数据失败。') }
+  } finally {
+    downloading.value = false
   }
 }
 
-watch(wsProgress, (data: WsProgressData | null) => {
-  if (!data || !task.value) return
+function nextTaskQuery(video: VideoFilter, annotation: number | null) {
+  const query = { ...route.query }
+  if (video === 'all') delete query.video
+  else query.video = video
+  if (annotation === null) delete query.annotation
+  else query.annotation = String(annotation)
+  return query
+}
 
-  if (data.message) {
-    if (data.event === 'provider_fallback') {
-      // 降级链切换通知（工单 05）：保留提示并弹出一次性警告
-      fallbackHint.value = data.message
-      message.warning(data.message)
-    } else if (data.message.includes('retry') || data.message.includes('重试')) {
-      retryingHint.value = data.message
-    } else {
-      retryingHint.value = ''
-    }
-  }
+function handleFilterChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value as VideoFilter
+  void router.replace({ query: nextTaskQuery(value, null) })
+}
 
-  if (data.status === 'completed' || data.status === 'failed' || data.status === 'cancelled' || data.status === 'partial') {
-    retryingHint.value = ''
-    fallbackHint.value = ''
-    refreshDetail()
-    return
-  }
+function toggleAnnotation(annotationId: number) {
+  const next = expandedAnnotationId.value === annotationId ? null : annotationId
+  void router.replace({ query: nextTaskQuery(videoFilter.value, next) })
+}
 
-  if (data.total_videos !== undefined && data.total_videos > 0) {
-    task.value.total_videos = data.total_videos
+function annotationDetailTarget(annotationId: number): RouteLocationRaw {
+  return {
+    name: 'AnnotationDetail',
+    params: { id: annotationId },
+    query: {
+      fromTask: String(taskId),
+      taskFilter: videoFilter.value,
+      taskAnnotation: String(expandedAnnotationId.value ?? annotationId),
+    },
   }
-  if (data.processed_videos !== undefined) {
-    task.value.processed_videos = data.processed_videos
-  }
-  if (data.successful_videos !== undefined) {
-    task.value.successful_videos = data.successful_videos
-  }
-  if (data.failed_videos !== undefined) {
-    task.value.failed_videos = data.failed_videos
-  }
-  if (data.current_video !== undefined) {
-    task.value.current_video = data.current_video
-  }
-  if (data.status !== undefined) {
-    task.value.status = data.status
-  }
+}
 
-  if (data.processed_videos !== undefined) {
-    refreshDetail()
-  }
-})
-
-onMounted(async () => {
-  await taskStore.fetchTask(taskId.value)
-  if (task.value?.status === 'processing') {
-    connect()
-  }
-})
-
-onUnmounted(() => {
-  disconnect()
+onMounted(loadTask)
+onBeforeUnmount(() => {
+  if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+  stop()
 })
 </script>
+
+<style src="@/styles/taskDetail.css"></style>

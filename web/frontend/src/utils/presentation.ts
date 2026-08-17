@@ -19,6 +19,12 @@ export function formatSeconds(seconds: number | null) {
   return typeof seconds === 'number' && Number.isFinite(seconds) ? `${seconds.toFixed(1)} 秒` : '未知'
 }
 
+export function formatDateTime(value: string | null) {
+  if (!value) return '时间未知'
+  const normalized = value.endsWith('Z') || value.includes('+') ? value : `${value}Z`
+  return new Date(normalized).toLocaleString('zh-CN')
+}
+
 const timePointFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 
 export function formatTimeRange(start: number | null, end: number | null) {

@@ -52,6 +52,7 @@ async function mountAt(path: string) {
     routes: [
       { path: '/annotations', name: 'Annotations', component: AnnotationsView },
       { path: '/annotations/:id', name: 'AnnotationDetail', component: AnnotationDetailView, props: true },
+      { path: '/tasks/:id', name: 'TaskDetail', component: { template: '<p>任务详情</p>' } },
     ],
   })
   await router.push(path)
@@ -100,6 +101,17 @@ describe('标注记录路由流程', () => {
     await flushPromises()
 
     expect(router.currentRoute.value.fullPath).toBe('/annotations/42?task=7')
+  })
+
+  it('从任务进入标注复核时，详情返回入口重建原筛选和展开上下文', async () => {
+    const { wrapper, router } = await mountAt('/annotations/42?fromTask=7&taskFilter=failed&taskAnnotation=42')
+
+    const backLink = wrapper.get('a.back-link')
+    expect(backLink.text()).toBe('返回任务详情')
+    await backLink.trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.fullPath).toBe('/tasks/7?video=failed&annotation=42')
   })
 
   it('深链详情使用后端公开地址展示持久关键帧及秒级时间戳', async () => {

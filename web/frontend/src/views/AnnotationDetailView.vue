@@ -1,6 +1,6 @@
 <template>
   <section class="annotation-page" aria-labelledby="annotation-detail-heading">
-    <router-link class="back-link" :to="{ name: 'Annotations', query: taskId ? { task: taskId } : {} }">返回标注记录</router-link>
+    <router-link class="back-link" :to="returnTarget">{{ returnLabel }}</router-link>
     <div v-if="loading" class="annotation-skeleton annotation-skeleton--detail" aria-label="正在加载标注记录详情" />
     <div v-else-if="error" class="state-panel state-panel--error" role="alert">
       <strong>标注记录详情加载失败</strong><span>{{ error }}</span>
@@ -160,7 +160,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { isAxiosError } from 'axios'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationRaw } from 'vue-router'
 import { annotationsApi } from '@/api'
 import SegmentTimeline from '@/components/SegmentTimeline.vue'
 import type { AnnotationSegment, VideoAnnotation } from '@/types'
@@ -180,6 +180,21 @@ import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presen
 const props = defineProps<{ id: string }>()
 const route = useRoute()
 const taskId = parsePositiveInteger(route.query.task)
+const fromTaskId = parsePositiveInteger(route.query.fromTask)
+const returnLabel = computed(() => fromTaskId ? '返回任务详情' : '返回标注记录')
+const returnTarget = computed<RouteLocationRaw>(() => {
+  if (!fromTaskId) return { name: 'Annotations', query: taskId ? { task: taskId } : {} }
+  const taskFilter = Array.isArray(route.query.taskFilter) ? route.query.taskFilter[0] : route.query.taskFilter
+  const taskAnnotation = parsePositiveInteger(route.query.taskAnnotation)
+  return {
+    name: 'TaskDetail',
+    params: { id: fromTaskId },
+    query: {
+      ...(taskFilter && taskFilter !== 'all' ? { video: taskFilter } : {}),
+      ...(taskAnnotation ? { annotation: taskAnnotation } : {}),
+    },
+  }
+})
 const annotation = ref<VideoAnnotation | null>(null)
 const loading = ref(true)
 const error = ref('')

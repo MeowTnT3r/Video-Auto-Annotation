@@ -207,12 +207,12 @@ export interface GroupedKnowledgeSearchResult {
 }
 
 export interface WsProgressData {
-  type: string
+  type?: string
   task_id: number
   event?: string
   from_provider?: string
   to_provider?: string
-  current_video?: string
+  current_video?: string | null
   processed_videos?: number
   total_videos?: number
   successful_videos?: number
