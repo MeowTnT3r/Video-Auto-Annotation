@@ -63,7 +63,12 @@ export function annotationUpdateErrors(cause: unknown): {
   let saveError = ''
   if (typeof detail === 'string') {
     const segmentMatch = detail.match(/第\s*(\d+)\s*个分段/)
-    if (segmentMatch) segmentErrors[Number(segmentMatch[1]) - 1] = { description: detail }
+    if (segmentMatch) {
+      const field = detail.includes('开始时间')
+        ? 'start_seconds'
+        : detail.includes('结束时间') ? 'end_seconds' : 'description'
+      segmentErrors[Number(segmentMatch[1]) - 1] = { [field]: detail }
+    }
     else if (detail.includes('标签')) fieldErrors.tags = detail
     else if (detail.includes('描述')) fieldErrors.description = detail
     else saveError = detail

@@ -52,18 +52,18 @@
                 <div class="editor-field">
                   <label :for="`segment-${index}-start`">开始时间（秒）</label>
                   <n-input-number v-model:value="segment.start_seconds" :input-props="{ id: `segment-${index}-start`, name: `segments.${index}.start_seconds` }" :min="0" />
-                  <p v-if="segmentErrors[index]?.start_seconds" class="field-error">{{ segmentErrors[index]?.start_seconds }}</p>
+                  <p v-if="segmentErrors[index]?.start_seconds" :id="`segment-${index}-start-error`" class="field-error">{{ segmentErrors[index]?.start_seconds }}</p>
                 </div>
                 <div class="editor-field">
                   <label :for="`segment-${index}-end`">结束时间（秒）</label>
                   <n-input-number v-model:value="segment.end_seconds" :input-props="{ id: `segment-${index}-end`, name: `segments.${index}.end_seconds` }" :min="0" />
-                  <p v-if="segmentErrors[index]?.end_seconds" class="field-error">{{ segmentErrors[index]?.end_seconds }}</p>
+                  <p v-if="segmentErrors[index]?.end_seconds" :id="`segment-${index}-end-error`" class="field-error">{{ segmentErrors[index]?.end_seconds }}</p>
                 </div>
               </div>
               <div class="editor-field">
                 <label :for="`segment-${index}-description`">分段描述</label>
                 <n-input v-model:value="segment.description" :input-props="{ id: `segment-${index}-description`, name: `segments.${index}.description` }" />
-                <p v-if="segmentErrors[index]?.description" class="field-error">{{ segmentErrors[index]?.description }}</p>
+                <p v-if="segmentErrors[index]?.description" :id="`segment-${index}-description-error`" class="field-error">{{ segmentErrors[index]?.description }}</p>
               </div>
               <n-button tertiary attr-type="button" size="small" :aria-label="`删除分段 ${index + 1}`" @click="removeSegment(index)">删除分段</n-button>
             </fieldset>

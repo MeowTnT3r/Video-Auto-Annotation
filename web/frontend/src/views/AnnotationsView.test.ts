@@ -410,6 +410,25 @@ describe('标注记录路由流程', () => {
     expect((wrapper.get('input[name="segments.0.description"]').element as HTMLInputElement).value).toBe('需要保留的分段描述')
   })
 
+  it('服务端字符串分段时间错误映射到对应时间字段', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, segments: [{ start_seconds: 0, end_seconds: 6, description: '服务器分段' }] },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+    vi.spyOn(annotationsApi, 'update').mockRejectedValue({
+      isAxiosError: true,
+      response: { data: { detail: '第 1 个分段的结束时间不能超过视频时长。' } },
+    })
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').trigger('click')
+    await wrapper.get('textarea[name="description"]').setValue('触发服务端最终边界校验')
+    await wrapper.get('button[data-testid="save-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('#segment-0-end-error').text()).toBe('第 1 个分段的结束时间不能超过视频时长。')
+    expect(wrapper.find('#segment-0-description-error').exists()).toBe(false)
+  })
+
   it('保存中禁止重复提交且未知失败后可保留修改重试', async () => {
     let rejectUpdate!: (reason?: unknown) => void
     const pending = new Promise<Awaited<ReturnType<typeof annotationsApi.update>>>((_, reject) => {
