@@ -1,5 +1,5 @@
 <template>
-  <section class="settings-page" aria-labelledby="vision-provider-heading">
+  <section class="vision-provider-settings" aria-labelledby="vision-provider-heading">
     <header class="settings-intro">
       <div>
         <p class="settings-eyebrow">模型服务</p>
@@ -7,16 +7,6 @@
         <p>管理视频分析使用的服务预置、当前 Provider 与失败后的降级顺序。</p>
       </div>
       <div class="settings-primary-actions">
-        <button
-          type="button"
-          class="secondary-action"
-          data-testid="reload-provider-settings"
-          :disabled="loading"
-          @click="loadConfiguration"
-        >
-          <n-icon :component="RefreshOutline" aria-hidden="true" />
-          {{ loading ? '正在加载' : '重新加载' }}
-        </button>
         <button
           type="button"
           class="primary-action"
@@ -37,19 +27,19 @@
         aria-label="正在加载 Provider 设置"
         role="status"
       >
-        <div class="skeleton-routing">
+        <div class="skeleton-routing" role="group" aria-label="正在加载运行路由">
           <span class="skeleton-line is-title" />
           <span class="skeleton-line is-control" />
           <span class="skeleton-line is-row" />
           <span class="skeleton-line is-row" />
         </div>
         <div class="skeleton-preset-grid">
-          <div class="skeleton-preset">
+          <div class="skeleton-preset" role="group" aria-label="正在加载 Provider 预置">
             <span class="skeleton-line is-title" />
             <span class="skeleton-line is-field" />
             <span class="skeleton-line is-field" />
           </div>
-          <div class="skeleton-preset">
+          <div class="skeleton-preset" role="group" aria-label="正在加载 Provider 预置">
             <span class="skeleton-line is-title" />
             <span class="skeleton-line is-field" />
             <span class="skeleton-line is-field" />
@@ -87,10 +77,22 @@
         </div>
 
         <section class="provider-routing" aria-labelledby="provider-routing-heading">
-          <div>
-            <p class="settings-eyebrow">运行路由</p>
-            <h3 id="provider-routing-heading">当前 Provider 与降级链</h3>
-            <p>任务首先使用当前 Provider；失败后按列表顺序尝试其余预置。</p>
+          <div class="provider-routing-heading">
+            <div>
+              <p class="settings-eyebrow">运行路由</p>
+              <h3 id="provider-routing-heading">当前 Provider 与降级链</h3>
+              <p>任务首先使用当前 Provider；失败后按列表顺序尝试其余预置。</p>
+            </div>
+            <button
+              type="button"
+              class="secondary-action"
+              data-testid="reload-provider-settings"
+              :disabled="loading"
+              @click="loadConfiguration"
+            >
+              <n-icon :component="RefreshOutline" aria-hidden="true" />
+              {{ loading ? '正在加载' : '重新加载' }}
+            </button>
           </div>
 
           <label class="field-control routing-current">
@@ -275,34 +277,6 @@
         </section>
       </form>
 
-      <section v-if="hasLoadedConfiguration" class="processing-settings" aria-labelledby="processing-settings-heading">
-        <div>
-          <p class="settings-eyebrow">任务执行</p>
-          <h3 id="processing-settings-heading">处理配置</h3>
-          <p>限制单个任务同时处理的视频数量。</p>
-        </div>
-        <label class="field-control">
-          <span>最大并发数</span>
-          <input v-model.number="maxWorkers" name="max_workers" type="number" min="1" max="10" />
-        </label>
-        <button
-          type="button"
-          class="secondary-action"
-          data-testid="save-max-workers"
-          :disabled="savingWorkers"
-          @click="saveMaxWorkers"
-        >
-          {{ savingWorkers ? '正在保存' : '保存并发设置' }}
-        </button>
-        <div
-          v-if="workerFeedback"
-          class="settings-feedback"
-          :class="workerFeedback.state === 'success' ? 'is-success' : 'is-error'"
-          :role="workerFeedback.state === 'success' ? 'status' : 'alert'"
-        >
-          {{ workerFeedback.message }}
-        </div>
-      </section>
     </n-spin>
   </section>
 </template>
@@ -325,7 +299,6 @@ const {
   presets,
   currentProvider,
   fallbackChain,
-  maxWorkers,
   hasLoadedConfiguration,
   loading,
   loadError,
@@ -335,13 +308,10 @@ const {
   showValidation,
   validationErrors,
   isDirty,
-  savingWorkers,
-  workerFeedback,
   testingProviders,
   diagnostics,
   loadConfiguration,
   saveConfiguration,
-  saveMaxWorkers,
   moveFallback,
   removeFallback,
   addPreset,

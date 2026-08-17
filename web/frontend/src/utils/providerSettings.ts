@@ -1,4 +1,5 @@
 import type { ProviderCapabilities, ProviderPreset, Setting } from '@/types'
+import { apiErrorMessage } from '@/utils/apiErrors'
 
 export interface VisionProviderConfiguration {
   presets: ProviderPreset[]
@@ -65,11 +66,6 @@ export function readVisionProviderConfiguration(
     currentProvider: settingValue(settings, 'provider_current'),
     fallbackChain: parseFallbackChain(settingValue(settings, 'provider_fallback_chain')),
   }
-}
-
-export function readMaxWorkers(settings: readonly Setting[]): number {
-  const parsed = Number.parseInt(settingValue(settings, 'max_workers'), 10)
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 10 ? parsed : 5
 }
 
 export function createProviderPreset(): ProviderPreset {
@@ -165,13 +161,7 @@ export function readableProviderError(
   fallback: string,
   presets: readonly ProviderPreset[],
 ): string {
-  let detail = fallback
-  if (error && typeof error === 'object' && 'response' in error) {
-    const response = (error as { response?: { data?: { detail?: unknown } } }).response
-    if (typeof response?.data?.detail === 'string') detail = response.data.detail
-  } else if (error instanceof Error && error.message) {
-    detail = error.message
-  }
+  const detail = apiErrorMessage(error, fallback)
   return redactProviderFeedback(detail, presets)
 }
 
@@ -186,13 +176,7 @@ export function redactProviderFeedback(
     }
   }
   return redacted
-    .replace(/(api[_ -]?key\s*[:=]\s*)[^\s,;]+/giu, '$1***')
+    .replace(/(api[_ -]?key(?:\s+(?:provided|is))?\s*[:=]\s*)[^\s,;]+/giu, '$1***')
     .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s,;]+/giu, '$1***')
     .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/giu, '$1***')
-}
-
-export function isCancelledRequest(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError'
-    || Boolean(error && typeof error === 'object' && 'code' in error
-      && (error as { code?: unknown }).code === 'ERR_CANCELED')
 }

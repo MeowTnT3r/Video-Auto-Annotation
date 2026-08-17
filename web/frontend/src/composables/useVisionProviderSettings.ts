@@ -2,12 +2,11 @@ import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 
 import { useSettingStore } from '@/stores/setting'
 import type { ProviderPreset } from '@/types'
+import { isCancelledRequest } from '@/utils/apiErrors'
 import {
   createProviderPreset,
-  isCancelledRequest,
   maskPlaintextSecrets,
   readableProviderError,
-  readMaxWorkers,
   readVisionProviderConfiguration,
   redactProviderFeedback,
   serializeVisionProviderConfiguration,
@@ -16,29 +15,23 @@ import {
 } from '@/utils/providerSettings'
 
 type Diagnostic = { state: 'success' | 'error'; message: string }
-type Feedback = { state: 'success' | 'error'; message: string }
-
 export function useVisionProviderSettings() {
   const settingStore = useSettingStore()
   const presets = ref<ProviderPreset[]>([])
   const currentProvider = ref('')
   const fallbackChain = ref<string[]>([])
-  const maxWorkers = ref(5)
   const hasLoadedConfiguration = ref(false)
   const loadError = ref('')
   const saveError = ref('')
   const saveSuccess = ref('')
   const saving = ref(false)
   const showValidation = ref(false)
-  const savingWorkers = ref(false)
-  const workerFeedback = ref<Feedback | null>(null)
   const testingProviders = reactive(new Set<ProviderPreset>())
   const diagnostics = reactive(new Map<ProviderPreset, Diagnostic>())
   const savedSnapshot = ref('')
 
   let loadController: AbortController | undefined
   let saveController: AbortController | undefined
-  let workersController: AbortController | undefined
   const diagnosticControllers = new Map<ProviderPreset, AbortController>()
 
   const configuration = (): VisionProviderConfiguration => ({
@@ -68,13 +61,11 @@ export function useVisionProviderSettings() {
       presets.value = loaded.presets
       currentProvider.value = loaded.currentProvider
       fallbackChain.value = loaded.fallbackChain
-      maxWorkers.value = readMaxWorkers(settingStore.settings)
       savedSnapshot.value = serializeVisionProviderConfiguration(loaded)
       hasLoadedConfiguration.value = true
       saveError.value = ''
       saveSuccess.value = ''
       showValidation.value = false
-      workerFeedback.value = null
       abortDiagnostics()
       diagnostics.clear()
     } catch (error) {
@@ -94,6 +85,8 @@ export function useVisionProviderSettings() {
     if (saving.value || settingStore.loading) return
     showValidation.value = true
     if (validationErrors.value.length) return
+    abortDiagnostics()
+    diagnostics.clear()
     saving.value = true
     saveError.value = ''
     saveSuccess.value = ''
@@ -114,7 +107,6 @@ export function useVisionProviderSettings() {
       maskPlaintextSecrets(presets.value)
       savedSnapshot.value = serializeVisionProviderConfiguration(configuration())
       saveSuccess.value = 'Provider 设置已保存。'
-      diagnostics.clear()
     } catch (error) {
       if (!isCancelledRequest(error)) {
         saveError.value = readableProviderError(
@@ -126,32 +118,6 @@ export function useVisionProviderSettings() {
     } finally {
       if (saveController === controller) saveController = undefined
       saving.value = false
-    }
-  }
-
-  async function saveMaxWorkers() {
-    if (savingWorkers.value) return
-    if (!Number.isInteger(maxWorkers.value) || maxWorkers.value < 1 || maxWorkers.value > 10) {
-      workerFeedback.value = { state: 'error', message: '最大并发数必须是 1 至 10 的整数。' }
-      return
-    }
-    savingWorkers.value = true
-    workerFeedback.value = null
-    const controller = new AbortController()
-    workersController = controller
-    try {
-      await settingStore.updateSetting('max_workers', String(maxWorkers.value), controller.signal)
-      workerFeedback.value = { state: 'success', message: '最大并发数已保存。' }
-    } catch (error) {
-      if (!isCancelledRequest(error)) {
-        workerFeedback.value = {
-          state: 'error',
-          message: readableProviderError(error, '最大并发数保存失败，请稍后重试。', presets.value),
-        }
-      }
-    } finally {
-      if (workersController === controller) workersController = undefined
-      savingWorkers.value = false
     }
   }
 
@@ -239,7 +205,6 @@ export function useVisionProviderSettings() {
   onBeforeUnmount(() => {
     loadController?.abort()
     saveController?.abort()
-    workersController?.abort()
     abortDiagnostics()
   })
 
@@ -247,7 +212,6 @@ export function useVisionProviderSettings() {
     presets,
     currentProvider,
     fallbackChain,
-    maxWorkers,
     hasLoadedConfiguration,
     loading: computed(() => settingStore.loading),
     loadError,
@@ -257,13 +221,10 @@ export function useVisionProviderSettings() {
     showValidation,
     validationErrors,
     isDirty,
-    savingWorkers,
-    workerFeedback,
     testingProviders,
     diagnostics,
     loadConfiguration,
     saveConfiguration,
-    saveMaxWorkers,
     moveFallback,
     removeFallback,
     addPreset,

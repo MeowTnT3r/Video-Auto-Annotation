@@ -329,8 +329,8 @@ describe('视觉分析 Provider 设置路由流程', () => {
     const wrapper = await mountSettings()
 
     const skeleton = wrapper.get('[data-testid="provider-loading-skeleton"]')
-    expect(skeleton.find('.skeleton-routing').exists()).toBe(true)
-    expect(skeleton.findAll('.skeleton-preset')).toHaveLength(2)
+    expect(skeleton.find('[role="group"][aria-label="正在加载运行路由"]').exists()).toBe(true)
+    expect(skeleton.findAll('[role="group"][aria-label="正在加载 Provider 预置"]')).toHaveLength(2)
 
     resolveList({
       data: { settings: settings.map((item) => ({ ...item })), total: settings.length },
@@ -391,5 +391,46 @@ describe('视觉分析 Provider 设置路由流程', () => {
     expect(message).toContain('Authorization: Bearer ***')
     expect(message).not.toContain('leaked-secret')
     expect(message).not.toContain('another-secret')
+  })
+
+  it('Provider 以自然语言返回 API Key 时仍不会泄露凭据', async () => {
+    vi.spyOn(settingsApi, 'testProvider').mockResolvedValue({
+      data: { success: false, message: 'Incorrect API key provided: sk-secret-value' },
+    } as Awaited<ReturnType<typeof settingsApi.testProvider>>)
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="test-provider-0"]').trigger('click')
+    await flushPromises()
+
+    const message = wrapper.get('[data-testid="provider-diagnostic-0"]').text()
+    expect(message).toContain('Incorrect API key provided: ***')
+    expect(message).not.toContain('sk-secret-value')
+  })
+
+  it('保存编辑后的同名预置会取消旧配置的在途诊断', async () => {
+    let diagnosticSignal: AbortSignal | undefined
+    let resolveDiagnostic!: (value: Awaited<ReturnType<typeof settingsApi.testProvider>>) => void
+    vi.spyOn(settingsApi, 'testProvider').mockImplementation((_provider, signal) => {
+      diagnosticSignal = signal
+      return new Promise((resolve) => { resolveDiagnostic = resolve })
+    })
+    vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
+      data: setting(10, key, data.value, key === 'provider_presets'),
+    } as unknown as Awaited<ReturnType<typeof settingsApi.update>>))
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="test-provider-0"]').trigger('click')
+    await wrapper.get('input[name="presets.0.model"]').setValue('vision-primary-v2')
+    await wrapper.get('button[data-testid="save-provider-settings"]').trigger('click')
+    await flushPromises()
+
+    expect(diagnosticSignal?.aborted).toBe(true)
+    resolveDiagnostic({
+      data: { success: true, message: '旧配置诊断不应显示' },
+    } as Awaited<ReturnType<typeof settingsApi.testProvider>>)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="provider-diagnostic-0"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('旧配置诊断不应显示')
   })
 })
