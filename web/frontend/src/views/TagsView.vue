@@ -309,6 +309,7 @@ const mutatingTagIds = ref<Set<number>>(new Set())
 const tagFeedback = reactive<Record<number, string>>({})
 const tagMutationFailed = reactive<Record<number, boolean>>({})
 const editingTagId = ref<number | null>(null)
+const editingOriginalDescription = ref<string | null>(null)
 const formRef = ref<FormInst | null>(null)
 const createButtonRef = ref<ComponentPublicInstance | null>(null)
 let dialogTrigger: HTMLElement | null = null
@@ -411,6 +412,7 @@ function openCreateModal() {
   clearFormErrors()
   isEditing.value = false
   editingTagId.value = null
+  editingOriginalDescription.value = null
   formModel.name = ''
   formModel.value = ''
   formModel.description = ''
@@ -445,6 +447,7 @@ function openEditModal(tag: Tag) {
   clearFormErrors()
   isEditing.value = true
   editingTagId.value = tag.id
+  editingOriginalDescription.value = tag.description
   formModel.name = tag.name
   formModel.value = tag.value
   formModel.description = tag.description ?? ''
@@ -464,7 +467,9 @@ async function handleSubmit() {
   try {
     if (isEditing.value && editingTagId.value) {
       const updateData: TagUpdate = { name: formModel.name }
-      if (formModel.description) updateData.description = formModel.description
+      if (formModel.description !== (editingOriginalDescription.value ?? '')) {
+        updateData.description = formModel.description.trim() ? formModel.description : null
+      }
       await tagStore.updateTag(editingTagId.value, updateData)
       message.success('标签已更新')
     } else {

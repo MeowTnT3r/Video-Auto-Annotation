@@ -205,6 +205,52 @@ describe('标签维护路由流程', () => {
     expect(wrapper.get('[aria-label="夜间道路标签信息"]').text()).toContain('夜间道路场景')
   })
 
+  it('用户清空已有描述时显式提交清空值并以服务端响应替换当前行', async () => {
+    const update = vi.spyOn(tagsApi, 'update').mockResolvedValue({
+      data: {
+        ...activeTag,
+        description: null,
+      },
+    } as Awaited<ReturnType<typeof tagsApi.update>>)
+    const { wrapper, body } = await mountTags()
+
+    await wrapper.get('button[aria-label="编辑标签 夜间车流"]').trigger('click')
+    const dialog = body.get('[role="dialog"]')
+    const description = dialog.get('textarea[name="tag-description"]')
+    expect((description.element as HTMLTextAreaElement).value).toBe('夜间道路上的车辆活动')
+
+    await description.setValue('')
+    await dialog.get('button[data-testid="submit-tag"]').trigger('click')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(2, {
+      name: '夜间车流',
+      description: null,
+    })
+    const row = wrapper.get('[aria-label="夜间车流标签信息"]')
+    expect(row.text()).toContain('未填写描述')
+    expect(row.text()).not.toContain('夜间道路上的车辆活动')
+  })
+
+  it('用户没有修改描述时更新请求不会覆盖已有描述', async () => {
+    const update = vi.spyOn(tagsApi, 'update').mockResolvedValue({
+      data: {
+        ...activeTag,
+        name: '夜间道路',
+      },
+    } as Awaited<ReturnType<typeof tagsApi.update>>)
+    const { wrapper, body } = await mountTags()
+
+    await wrapper.get('button[aria-label="编辑标签 夜间车流"]').trigger('click')
+    const dialog = body.get('[role="dialog"]')
+    await dialog.get('input[name="tag-name"]').setValue('夜间道路')
+    await dialog.get('button[data-testid="submit-tag"]').trigger('click')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(2, { name: '夜间道路' })
+    expect(wrapper.get('[aria-label="夜间道路标签信息"]').text()).toContain('夜间道路上的车辆活动')
+  })
+
   it('服务端拒绝创建时在表单内解释原因、保留输入且阻止重复提交', async () => {
     let rejectCreate!: (reason?: unknown) => void
     const pending = new Promise<Awaited<ReturnType<typeof tagsApi.create>>>((_, reject) => {

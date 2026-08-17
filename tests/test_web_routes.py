@@ -53,6 +53,31 @@ def test_tag_crud_lifecycle_is_available_through_http(route_client) -> None:
     assert missing.status_code == 404
 
 
+def test_tag_description_omission_preserves_and_null_clears_through_http(
+    route_client,
+) -> None:
+    client, session_factory = route_client
+    created = client.post(
+        "/api/tags",
+        json={"name": "雨天", "value": "rain", "description": "雨天场景"},
+    )
+    tag_id = created.json()["id"]
+
+    preserved = client.put(f"/api/tags/{tag_id}", json={"name": "雨夜"})
+
+    assert preserved.status_code == 200
+    assert preserved.json()["description"] == "雨天场景"
+    with session_factory() as db:
+        assert db.get(Tag, tag_id).description == "雨天场景"
+
+    cleared = client.put(f"/api/tags/{tag_id}", json={"description": None})
+
+    assert cleared.status_code == 200
+    assert cleared.json()["description"] is None
+    with session_factory() as db:
+        assert db.get(Tag, tag_id).description is None
+
+
 def test_tag_route_translates_duplicate_and_missing_mutations(route_client) -> None:
     client, _session_factory = route_client
     payload = {"name": "重复标签", "value": "duplicate"}
