@@ -92,6 +92,12 @@ export interface AnnotationKeyframe {
   thumbnail_url: string
 }
 
+export interface AnnotationUpdate {
+  description?: string
+  tags?: string[]
+  segments?: AnnotationSegment[]
+}
+
 export interface AnnotationExportResponse {
   task_id: number
   task_name: string

@@ -11,6 +11,7 @@ import type {
   TaskDetail,
   VideoAnnotation,
   AnnotationExportResponse,
+  AnnotationUpdate,
   SettingListResponse,
   Setting,
   SettingCreate,
@@ -59,6 +60,8 @@ export const annotationsApi = {
     http.get<Blob>(`/annotations/task/${taskId}/download`, { responseType: 'blob' }),
   get: (id: number, signal?: AbortSignal) =>
     http.get<VideoAnnotation>(`/annotations/video/${id}`, { signal }),
+  update: (id: number, data: AnnotationUpdate) =>
+    http.patch<VideoAnnotation>(`/annotations/video/${id}`, data),
   delete: (id: number) => http.delete<MessageResponse>(`/annotations/video/${id}`),
 }
 
