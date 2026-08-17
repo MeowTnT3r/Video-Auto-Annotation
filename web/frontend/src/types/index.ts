@@ -166,6 +166,46 @@ export interface MessageResponse {
   data?: Record<string, unknown>
 }
 
+export type SearchGranularity = 'video' | 'segment'
+export type SearchSource = 'vector' | 'fts'
+
+export interface KnowledgeSearchCriteria {
+  query: string
+  limit: number
+  tags: string[]
+  minDuration?: number
+  maxDuration?: number
+  granularity?: SearchGranularity
+}
+
+export interface KnowledgeSearchResult {
+  annotation_id: number
+  file_name: string
+  granularity: SearchGranularity
+  relevance: number
+  segment_index: number | null
+  start_seconds: number | null
+  end_seconds: number | null
+  segment_description: string | null
+  sources: SearchSource[]
+}
+
+export interface KnowledgeSearchResponse {
+  query: string
+  total: number
+  results: KnowledgeSearchResult[]
+  library_empty: boolean
+  degraded: boolean
+}
+
+export interface GroupedKnowledgeSearchResult {
+  annotationId: number
+  fileName: string
+  relevance: number
+  sources: SearchSource[]
+  hits: KnowledgeSearchResult[]
+}
+
 export interface WsProgressData {
   type: string
   task_id: number

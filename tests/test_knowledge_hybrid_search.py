@@ -470,6 +470,8 @@ class TestSearchEndpointContract:
         payload = response.json()
         assert payload["total"] == 1
         assert payload["results"][0]["sources"] == ["fts"]
+        assert payload["library_empty"] is False
+        assert payload["degraded"] is True
 
     def test_fts_route_failure_returns_503(self, file_db, web_client):
         client, service = web_client

@@ -597,6 +597,8 @@ class TestSearchEndpoint:
         payload = response.json()
         assert payload["total"] == 0
         assert payload["results"] == []
+        assert payload["library_empty"] is True
+        assert payload["degraded"] is False
 
     def test_search_missing_query_rejected(self, file_db, web_client):
         client, _ = web_client

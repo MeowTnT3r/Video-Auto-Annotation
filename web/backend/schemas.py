@@ -430,3 +430,11 @@ class SearchResponse(BaseModel):
     query: str
     total: int
     results: List[SearchResultItem]
+    library_empty: bool = Field(
+        default=False,
+        description="知识库中没有任何已入库标注记录",
+    )
+    degraded: bool = Field(
+        default=False,
+        description="语义召回不可用，本次仅执行关键词召回",
+    )

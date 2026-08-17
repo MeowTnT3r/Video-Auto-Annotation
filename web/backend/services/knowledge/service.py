@@ -112,6 +112,14 @@ class SearchResult:
     sources: Tuple[str, ...] = field(default_factory=tuple)
 
 
+@dataclass(frozen=True)
+class SearchOutcome:
+    """一次混合检索的结果与可向界面公开的降级状态。"""
+
+    results: List[SearchResult]
+    degraded: bool = False
+
+
 def build_video_summary_text(record: VideoAnnotationRecord) -> str:
     """视频级入库文本 = 整段描述 + 标签名拼接（决策 17）。"""
     parts = [(record.description or "").strip()]
@@ -358,6 +366,27 @@ class KnowledgeService:
         max_duration: Optional[float] = None,
         granularity: Optional[str] = None,
     ) -> List[SearchResult]:
+        """返回检索命中；需要展示降级状态的调用方使用 search_with_diagnostics。"""
+        return self.search_with_diagnostics(
+            db,
+            query,
+            limit,
+            tags=tags,
+            min_duration=min_duration,
+            max_duration=max_duration,
+            granularity=granularity,
+        ).results
+
+    def search_with_diagnostics(
+        self,
+        db: Session,
+        query: str,
+        limit: int = 10,
+        tags: Optional[List[str]] = None,
+        min_duration: Optional[float] = None,
+        max_duration: Optional[float] = None,
+        granularity: Optional[str] = None,
+    ) -> SearchOutcome:
         """混合检索：向量语义召回 + FTS5 关键词召回，RRF（k=60）融合排序。
 
         标签、时长区间与排除异常作为结构化过滤收敛两路召回（非独立
@@ -366,20 +395,21 @@ class KnowledgeService:
         空库/空查询返回空列表而非报错。
         """
         if limit <= 0:
-            return []
+            return SearchOutcome(results=[])
         text = validate_search_query(query)
         recall_k = limit * _RECALL_MULTIPLIER
 
+        vector_hits, vector_degraded = self._vector_recall(text, recall_k)
         vector_keys = [
             _hit_key(hit.annotation_id, hit.granularity, hit.segment_index)
-            for hit in self._vector_recall(text, recall_k)
+            for hit in vector_hits
         ]
         fts_keys = [
             _hit_key(hit.annotation_id, hit.granularity, hit.segment_index)
             for hit in self._fts_store.query(text, recall_k)
         ]
         if not vector_keys and not fts_keys:
-            return []
+            return SearchOutcome(results=[], degraded=vector_degraded)
 
         records = self._records_by_id(
             db, {key.annotation_id for key in vector_keys} | {key.annotation_id for key in fts_keys}
@@ -437,16 +467,16 @@ class KnowledgeService:
                     sources=tuple(sources[key]),
                 )
             )
-        return results
+        return SearchOutcome(results=results, degraded=vector_degraded)
 
-    def _vector_recall(self, text: str, k: int) -> List[VectorHit]:
+    def _vector_recall(self, text: str, k: int) -> Tuple[List[VectorHit], bool]:
         """向量路召回：嵌入器未就绪时降级为空召回（关键词路不受影响）。"""
         try:
             vectors = self._embedder.embed([text])
-            return self._vector_store.query(vectors[0], k)
+            return self._vector_store.query(vectors[0], k), False
         except EmbedderError as e:
             logger.warning(f"嵌入器未就绪，向量召回降级为空召回: {e}")
-            return []
+            return [], True
 
     @staticmethod
     def _passes_metadata_filter(

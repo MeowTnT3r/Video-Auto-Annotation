@@ -17,6 +17,8 @@ import type {
   Setting,
   SettingCreate,
   SettingUpdate,
+  KnowledgeSearchCriteria,
+  KnowledgeSearchResponse,
 } from '@/types'
 
 const http = axios.create({
@@ -66,6 +68,20 @@ export const annotationsApi = {
   reingest: (id: number, signal?: AbortSignal) =>
     http.post<AnnotationIngestResponse>(`/knowledge/ingest/${id}`, undefined, { signal }),
   delete: (id: number) => http.delete<MessageResponse>(`/annotations/video/${id}`),
+}
+
+// Knowledge base
+export const knowledgeApi = {
+  search: (criteria: KnowledgeSearchCriteria, signal?: AbortSignal) => {
+    const params = new URLSearchParams()
+    params.set('q', criteria.query)
+    params.set('limit', String(criteria.limit))
+    criteria.tags.forEach((tag) => params.append('tags', tag))
+    if (criteria.minDuration !== undefined) params.set('min_duration', String(criteria.minDuration))
+    if (criteria.maxDuration !== undefined) params.set('max_duration', String(criteria.maxDuration))
+    if (criteria.granularity) params.set('granularity', criteria.granularity)
+    return http.get<KnowledgeSearchResponse>('/search', { params, signal })
+  },
 }
 
 // Settings

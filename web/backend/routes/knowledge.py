@@ -130,8 +130,13 @@ def search_knowledge(
     service: KnowledgeService = Depends(get_knowledge_service),
 ):
     """混合检索：向量 + FTS5 双路召回经 RRF 融合；空库返回明确空结果而非报错。"""
+    library_empty = db.execute(
+        select(VideoAnnotationRecord.id)
+        .where(VideoAnnotationRecord.indexed.is_(True))
+        .limit(1)
+    ).scalar_one_or_none() is None
     try:
-        results = service.search(
+        outcome = service.search_with_diagnostics(
             db,
             q,
             limit,
@@ -144,9 +149,12 @@ def search_knowledge(
         raise HTTPException(status_code=422, detail=str(e)) from e
     except (EmbedderError, VectorStoreError, FTSError) as e:
         raise _knowledge_unavailable(e) from e
+    results = outcome.results
     return SearchResponse(
         query=q,
         total=len(results),
+        library_empty=library_empty,
+        degraded=outcome.degraded,
         results=[
             SearchResultItem(
                 annotation_id=result.annotation_id,

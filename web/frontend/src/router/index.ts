@@ -36,8 +36,8 @@ const router = createRouter({
     {
       path: '/search',
       name: 'Search',
-      component: () => import('@/views/FoundationPlaceholderView.vue'),
-      meta: { title: '知识库', section: '素材发现', capability: 'search' },
+      component: () => import('@/views/SearchView.vue'),
+      meta: { title: '知识库', section: '素材发现' },
     },
     {
       path: '/chat',
