@@ -1,11 +1,9 @@
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import { knowledgeApi } from '@/api'
 import { useSettingStore } from '@/stores/setting'
 import type { KnowledgeReingestResponse } from '@/types'
 import { apiErrorMessage, isCancelledRequest } from '@/utils/apiErrors'
-
-const DEFAULT_EMBEDDING_MODEL = 'BAAI/bge-small-zh-v1.5'
 
 type ModelFeedback = {
   state: 'success' | 'error'
@@ -14,8 +12,8 @@ type ModelFeedback = {
 
 export function useEmbeddingKnowledgeSettings() {
   const settingStore = useSettingStore()
-  const model = ref(DEFAULT_EMBEDDING_MODEL)
-  const savedModel = ref(DEFAULT_EMBEDDING_MODEL)
+  const model = ref('')
+  const savedModel = ref('')
   const savingModel = ref(false)
   const reingestRequired = ref(false)
   const confirmingReingest = ref(false)
@@ -27,11 +25,20 @@ export function useEmbeddingKnowledgeSettings() {
   let saveController: AbortController | undefined
   let reingestController: AbortController | undefined
 
+  const authoritativeModel = computed(() => (
+    settingStore.settings.find((setting) => setting.key === 'embedding_model')?.value
+  ))
+  const hasLoadedModel = computed(() => authoritativeModel.value !== undefined)
+  const settingsLoading = computed(() => settingStore.loading)
+  const modelChanged = computed(() => (
+    hasLoadedModel.value && model.value.trim() !== savedModel.value
+  ))
+
   watch(
-    () => settingStore.getValue('embedding_model'),
+    authoritativeModel,
     (value) => {
-      if (savingModel.value) return
-      const loaded = value.trim() || DEFAULT_EMBEDDING_MODEL
+      if (savingModel.value || value === undefined) return
+      const loaded = value?.trim() ?? ''
       model.value = loaded
       savedModel.value = loaded
       feedback.value = null
@@ -41,7 +48,7 @@ export function useEmbeddingKnowledgeSettings() {
   )
 
   async function saveModel() {
-    if (savingModel.value || reingesting.value) return
+    if (!hasLoadedModel.value || savingModel.value || reingesting.value) return
     const submittedModel = model.value.trim()
     if (submittedModel === savedModel.value) {
       feedback.value = {
@@ -82,7 +89,7 @@ export function useEmbeddingKnowledgeSettings() {
   }
 
   async function runBulkReingest() {
-    if (reingesting.value) return
+    if (!hasLoadedModel.value || reingesting.value) return
     const controller = new AbortController()
     reingestController = controller
     reingesting.value = true
@@ -114,6 +121,9 @@ export function useEmbeddingKnowledgeSettings() {
 
   return {
     model,
+    hasLoadedModel,
+    settingsLoading,
+    modelChanged,
     savingModel,
     feedback,
     reingestRequired,

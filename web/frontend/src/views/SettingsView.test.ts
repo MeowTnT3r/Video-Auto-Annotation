@@ -515,6 +515,12 @@ describe('嵌入模型与批量重新入库设置流程', () => {
     const wrapper = await mountSettings()
 
     await wrapper.get('input[name="embedding_model"]').setValue('  BAAI/bge-m3  ')
+
+    const changeWarning = wrapper.get('[data-testid="embedding-model-change-warning"]')
+    expect(changeWarning.text()).toContain('保存此变更后')
+    expect(changeWarning.text()).toContain('批量重新入库')
+    expect(update).not.toHaveBeenCalled()
+
     await wrapper.get('button[data-testid="save-embedding-model"]').trigger('click')
     await flushPromises()
 
@@ -527,6 +533,43 @@ describe('嵌入模型与批量重新入库设置流程', () => {
     const notice = wrapper.get('[data-testid="embedding-reingest-required"]')
     expect(notice.text()).toContain('知识库仍使用旧模型生成的嵌入')
     expect(notice.text()).toContain('批量重新入库')
+  })
+
+  it('权威设置加载完成前不展示默认模型且禁用保存与重新入库', async () => {
+    let resolveList!: (value: Awaited<ReturnType<typeof settingsApi.list>>) => void
+    vi.mocked(settingsApi.list).mockReturnValue(new Promise((resolve) => {
+      resolveList = resolve
+    }))
+
+    const wrapper = await mountSettings()
+
+    const modelInput = wrapper.get('input[name="embedding_model"]')
+    expect((modelInput.element as HTMLInputElement).value).toBe('')
+    expect(modelInput.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="save-embedding-model"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="embedding-settings-unavailable"]').text()).toContain('正在加载')
+
+    resolveList({
+      data: { settings: settings.map((item) => ({ ...item })), total: settings.length },
+    } as Awaited<ReturnType<typeof settingsApi.list>>)
+    await flushPromises()
+
+    expect((modelInput.element as HTMLInputElement).value).toBe('BAAI/bge-small-zh-v1.5')
+    expect(modelInput.attributes('disabled')).toBeUndefined()
+  })
+
+  it('权威设置首次加载失败时不冒充默认配置且保持危险操作禁用', async () => {
+    vi.mocked(settingsApi.list).mockRejectedValueOnce(new Error('后端暂时不可用'))
+
+    const wrapper = await mountSettings()
+
+    const modelInput = wrapper.get('input[name="embedding_model"]')
+    expect((modelInput.element as HTMLInputElement).value).toBe('')
+    expect(modelInput.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="save-embedding-model"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="embedding-settings-unavailable"]').text()).toContain('尚未加载')
   })
 
   it('批量重新入库必须单独确认且取消确认不会发送请求', async () => {

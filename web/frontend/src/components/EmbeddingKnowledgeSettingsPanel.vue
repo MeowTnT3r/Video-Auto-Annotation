@@ -5,24 +5,43 @@
       <h3 id="embedding-settings-heading">嵌入模型</h3>
       <p>配置标注记录入库时使用的文本嵌入模型。</p>
     </div>
+    <div
+      v-if="!hasLoadedModel"
+      class="settings-feedback"
+      :class="settingsLoading ? 'is-warning' : 'is-error'"
+      data-testid="embedding-settings-unavailable"
+      :role="settingsLoading ? 'status' : 'alert'"
+    >
+      <strong>{{ settingsLoading ? '正在加载嵌入模型配置' : '嵌入模型配置尚未加载' }}</strong>
+      <span>{{ settingsLoading ? '权威配置返回后即可编辑。' : '请使用上方的重新加载入口获取权威配置后再操作。' }}</span>
+    </div>
     <label class="field-control">
       <span>当前嵌入模型</span>
       <input
         v-model="model"
         name="embedding_model"
         autocomplete="off"
-        :disabled="savingModel || reingesting"
+        :disabled="!hasLoadedModel || savingModel || reingesting"
       />
     </label>
     <button
       type="button"
       class="secondary-action"
       data-testid="save-embedding-model"
-      :disabled="savingModel || reingesting"
+      :disabled="!hasLoadedModel || savingModel || reingesting"
       @click="saveModel"
     >
       {{ savingModel ? '正在保存' : '保存嵌入模型' }}
     </button>
+    <div
+      v-if="modelChanged"
+      class="settings-feedback is-warning"
+      data-testid="embedding-model-change-warning"
+      role="status"
+    >
+      <strong>保存前请确认重新入库影响</strong>
+      <span>保存此变更后，知识库仍使用旧模型生成的嵌入，需要另行执行批量重新入库。</span>
+    </div>
     <div
       v-if="feedback"
       class="settings-feedback"
@@ -45,7 +64,7 @@
         type="button"
         class="secondary-action"
         data-testid="request-bulk-reingest"
-        :disabled="savingModel || reingesting"
+        :disabled="!hasLoadedModel || savingModel || reingesting"
         @click="confirmingReingest = true"
       >
         {{ reingesting ? '正在批量重新入库' : '批量重新入库' }}
@@ -83,7 +102,7 @@
     </div>
     <div v-if="reingesting" class="settings-feedback is-warning" role="status" aria-live="polite">
       <strong>正在批量重新入库</strong>
-      <span>服务端正在重建知识库索引，请勿重复启动。完成后将在此显示处理汇总。</span>
+      <span>服务端正在对知识库执行批量重新入库，请勿重复启动。完成后将在此显示处理汇总。</span>
     </div>
     <div
       v-if="reingestError"
@@ -132,6 +151,9 @@ import { useEmbeddingKnowledgeSettings } from '@/composables/useEmbeddingKnowled
 
 const {
   model,
+  hasLoadedModel,
+  settingsLoading,
+  modelChanged,
   savingModel,
   feedback,
   reingestRequired,
