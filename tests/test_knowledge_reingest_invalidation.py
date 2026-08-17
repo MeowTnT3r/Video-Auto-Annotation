@@ -590,12 +590,28 @@ class TestReingestAllEndpoint:
     def test_reingest_all_after_failed_run_recovers(self, file_db, web_client):
         """入库失败后再调批量重新入库可恢复全量索引。"""
         client, service = web_client
-        _seed_record(file_db, description="车辆经过", tags=[])
-        _seed_record(file_db, description="人员走动", tags=[])
+        vehicle_id = _seed_record(
+            file_db, file_name="vehicle.mp4", description="车辆经过", tags=[]
+        )
+        person_id = _seed_record(
+            file_db, file_name="person.mp4", description="人员走动", tags=[]
+        )
         service._embedder.fail = True
         failed = client.post("/api/knowledge/reingest")
         assert failed.status_code == 200
         assert failed.json()["failed"] == 2 and failed.json()["indexed"] == 0
+        assert failed.json()["failures"] == [
+            {
+                "annotation_id": vehicle_id,
+                "file_name": "vehicle.mp4",
+                "reason": "入库失败: 嵌入器不可用",
+            },
+            {
+                "annotation_id": person_id,
+                "file_name": "person.mp4",
+                "reason": "入库失败: 嵌入器不可用",
+            },
+        ]
         assert service._vector_store.records == []
 
         service._embedder.fail = False

@@ -5,7 +5,7 @@ import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { settingsApi } from '@/api'
+import { knowledgeApi, settingsApi } from '@/api'
 import type { Setting } from '@/types'
 import SettingsView from '@/views/SettingsView.vue'
 
@@ -55,6 +55,7 @@ const settings = [
   setting(2, 'provider_current', 'primary'),
   setting(3, 'provider_fallback_chain', JSON.stringify(['primary', 'backup'])),
   setting(4, 'max_workers', '5'),
+  setting(5, 'embedding_model', 'BAAI/bge-small-zh-v1.5'),
 ]
 
 async function mountSettings() {
@@ -478,5 +479,201 @@ describe('视觉分析 Provider 设置路由流程', () => {
     expect(submittedPresets[0].model).toBe('snapshot-model')
     expect(update.mock.calls[1]?.[1].value).toBe('backup')
     expect(update.mock.calls[2]?.[1].value).toBe(JSON.stringify(['backup', 'primary']))
+  })
+})
+
+describe('嵌入模型与批量重新入库设置流程', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    vi.spyOn(settingsApi, 'list').mockResolvedValue({
+      data: { settings: settings.map((item) => ({ ...item })), total: settings.length },
+    } as Awaited<ReturnType<typeof settingsApi.list>>)
+  })
+
+  it('展示当前嵌入模型且未实际变更时不写设置或提示重新入库', async () => {
+    const update = vi.spyOn(settingsApi, 'update')
+    const wrapper = await mountSettings()
+
+    const modelInput = wrapper.get('input[name="embedding_model"]')
+    expect((modelInput.element as HTMLInputElement).value).toBe('BAAI/bge-small-zh-v1.5')
+
+    await wrapper.get('button[data-testid="save-embedding-model"]').trigger('click')
+    await flushPromises()
+
+    expect(update).not.toHaveBeenCalledWith(
+      'embedding_model',
+      expect.anything(),
+      expect.anything(),
+    )
+    expect(wrapper.text()).toContain('嵌入模型没有变化，无需保存或重新入库。')
+    expect(wrapper.find('[data-testid="embedding-reingest-required"]').exists()).toBe(false)
+  })
+
+  it('实际变更保存成功后提示知识库需要批量重新入库', async () => {
+    const update = vi.spyOn(settingsApi, 'update').mockResolvedValue({
+      data: setting(5, 'embedding_model', 'BAAI/bge-m3'),
+    } as Awaited<ReturnType<typeof settingsApi.update>>)
+    const wrapper = await mountSettings()
+
+    await wrapper.get('input[name="embedding_model"]').setValue('  BAAI/bge-m3  ')
+
+    const changeWarning = wrapper.get('[data-testid="embedding-model-change-warning"]')
+    expect(changeWarning.text()).toContain('保存此变更后')
+    expect(changeWarning.text()).toContain('批量重新入库')
+    expect(update).not.toHaveBeenCalled()
+
+    await wrapper.get('button[data-testid="save-embedding-model"]').trigger('click')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(
+      'embedding_model',
+      { value: 'BAAI/bge-m3' },
+      expect.any(AbortSignal),
+    )
+    expect(wrapper.text()).toContain('嵌入模型已保存。')
+    const notice = wrapper.get('[data-testid="embedding-reingest-required"]')
+    expect(notice.text()).toContain('知识库仍使用旧模型生成的嵌入')
+    expect(notice.text()).toContain('批量重新入库')
+  })
+
+  it('权威设置加载完成前不展示默认模型且禁用保存与重新入库', async () => {
+    let resolveList!: (value: Awaited<ReturnType<typeof settingsApi.list>>) => void
+    vi.mocked(settingsApi.list).mockReturnValue(new Promise((resolve) => {
+      resolveList = resolve
+    }))
+
+    const wrapper = await mountSettings()
+
+    const modelInput = wrapper.get('input[name="embedding_model"]')
+    expect((modelInput.element as HTMLInputElement).value).toBe('')
+    expect(modelInput.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="save-embedding-model"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="embedding-settings-unavailable"]').text()).toContain('正在加载')
+
+    resolveList({
+      data: { settings: settings.map((item) => ({ ...item })), total: settings.length },
+    } as Awaited<ReturnType<typeof settingsApi.list>>)
+    await flushPromises()
+
+    expect((modelInput.element as HTMLInputElement).value).toBe('BAAI/bge-small-zh-v1.5')
+    expect(modelInput.attributes('disabled')).toBeUndefined()
+  })
+
+  it('权威设置首次加载失败时不冒充默认配置且保持危险操作禁用', async () => {
+    vi.mocked(settingsApi.list).mockRejectedValueOnce(new Error('后端暂时不可用'))
+
+    const wrapper = await mountSettings()
+
+    const modelInput = wrapper.get('input[name="embedding_model"]')
+    expect((modelInput.element as HTMLInputElement).value).toBe('')
+    expect(modelInput.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="save-embedding-model"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="embedding-settings-unavailable"]').text()).toContain('尚未加载')
+  })
+
+  it('批量重新入库必须单独确认且取消确认不会发送请求', async () => {
+    const reingestAll = vi.spyOn(knowledgeApi, 'reingestAll')
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="request-bulk-reingest"]').trigger('click')
+
+    const confirmation = wrapper.get('[data-testid="bulk-reingest-confirmation"]')
+    expect(confirmation.text()).toContain('全部标注记录')
+    expect(confirmation.text()).toContain('可能耗时较长')
+
+    await confirmation.get('button[data-testid="cancel-bulk-reingest"]').trigger('click')
+
+    expect(reingestAll).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="bulk-reingest-confirmation"]').exists()).toBe(false)
+  })
+
+  it('执行期间显示真实状态并防止重复启动，完成后展示服务端汇总', async () => {
+    let resolveReingest!: (value: Awaited<ReturnType<typeof knowledgeApi.reingestAll>>) => void
+    const reingestAll = vi.spyOn(knowledgeApi, 'reingestAll').mockReturnValue(
+      new Promise((resolve) => { resolveReingest = resolve }),
+    )
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="request-bulk-reingest"]').trigger('click')
+    const confirm = wrapper.get('button[data-testid="confirm-bulk-reingest"]')
+    await confirm.trigger('click')
+    await confirm.trigger('click')
+
+    expect(reingestAll).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('正在批量重新入库')
+    expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeDefined()
+
+    resolveReingest({
+      data: { total: 5, indexed: 3, skipped: 2, failed: 0 },
+    } as Awaited<ReturnType<typeof knowledgeApi.reingestAll>>)
+    await flushPromises()
+
+    const summary = wrapper.get('[data-testid="bulk-reingest-summary"]')
+    expect(summary.text()).toContain('总计5')
+    expect(summary.text()).toContain('已入库3')
+    expect(summary.text()).toContain('已跳过2')
+    expect(summary.text()).toContain('失败0')
+  })
+
+  it('部分失败时展示服务端失败明细且不伪装为全量成功', async () => {
+    vi.spyOn(knowledgeApi, 'reingestAll').mockResolvedValue({
+      data: {
+        total: 3,
+        indexed: 1,
+        skipped: 1,
+        failed: 1,
+        failures: [{
+          annotation_id: 42,
+          file_name: 'broken.mp4',
+          reason: '入库失败: 嵌入 Provider 响应超时',
+        }],
+      },
+    } as Awaited<ReturnType<typeof knowledgeApi.reingestAll>>)
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="request-bulk-reingest"]').trigger('click')
+    await wrapper.get('button[data-testid="confirm-bulk-reingest"]').trigger('click')
+    await flushPromises()
+
+    const summary = wrapper.get('[data-testid="bulk-reingest-summary"]')
+    expect(summary.text()).toContain('批量重新入库完成，但有 1 条失败')
+    const failure = wrapper.get('[data-testid="bulk-reingest-failure-42"]')
+    expect(failure.text()).toContain('broken.mp4')
+    expect(failure.text()).toContain('嵌入 Provider 响应超时')
+    expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('嵌入模型保存失败时保留用户输入且不提示知识库已失效', async () => {
+    vi.spyOn(settingsApi, 'update').mockRejectedValue({
+      response: { data: { detail: '嵌入模型配置无法保存' } },
+    })
+    const wrapper = await mountSettings()
+
+    await wrapper.get('input[name="embedding_model"]').setValue('BAAI/bge-m3')
+    await wrapper.get('button[data-testid="save-embedding-model"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('嵌入模型配置无法保存')
+    expect((wrapper.get('input[name="embedding_model"]').element as HTMLInputElement).value).toBe('BAAI/bge-m3')
+    expect(wrapper.text()).not.toContain('嵌入模型已保存。')
+    expect(wrapper.find('[data-testid="embedding-reingest-required"]').exists()).toBe(false)
+  })
+
+  it('批量重新入库请求失败时保留设置上下文、失败原因和重试入口', async () => {
+    vi.spyOn(knowledgeApi, 'reingestAll').mockRejectedValue({
+      response: { data: { detail: '知识库不可用: 嵌入模型加载失败' } },
+    })
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="request-bulk-reingest"]').trigger('click')
+    await wrapper.get('button[data-testid="confirm-bulk-reingest"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="bulk-reingest-error"]').text()).toContain('嵌入模型加载失败')
+    expect((wrapper.get('input[name="embedding_model"]').element as HTMLInputElement).value).toBe('BAAI/bge-small-zh-v1.5')
+    expect(wrapper.find('[data-testid="bulk-reingest-summary"]').exists()).toBe(false)
+    expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeUndefined()
   })
 })

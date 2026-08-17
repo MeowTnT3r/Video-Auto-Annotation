@@ -395,6 +395,14 @@ class AnnotationUpdateRequest(BaseModel):
         return self
 
 
+class ReingestFailureItem(BaseModel):
+    """批量重新入库失败明细，供设置页定位和后续处理。"""
+
+    annotation_id: int
+    file_name: str
+    reason: str
+
+
 class ReingestAllResponse(BaseModel):
     """批量重新入库结果（P1 工单 05）：先清索引、全部记录置未入库后逐条重建。"""
 
@@ -402,6 +410,10 @@ class ReingestAllResponse(BaseModel):
     indexed: int = Field(description="重新入库成功条数")
     skipped: int = Field(description="按规则跳过条数（异常/无描述）")
     failed: int = Field(description="重新入库失败条数")
+    failures: List[ReingestFailureItem] = Field(
+        default_factory=list,
+        description="失败记录明细；无失败时为默认空列表并从响应中省略",
+    )
 
 
 class SearchResultItem(BaseModel):

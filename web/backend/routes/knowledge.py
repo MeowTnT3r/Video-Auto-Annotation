@@ -89,7 +89,11 @@ def ingest_single_annotation(
     )
 
 
-@router.post("/api/knowledge/reingest", response_model=ReingestAllResponse)
+@router.post(
+    "/api/knowledge/reingest",
+    response_model=ReingestAllResponse,
+    response_model_exclude_defaults=True,
+)
 def reingest_all(
     db: Session = Depends(get_db),
     service: KnowledgeService = Depends(get_reingest_service),
@@ -108,6 +112,14 @@ def reingest_all(
         indexed=summary.indexed,
         skipped=summary.skipped,
         failed=summary.failed,
+        failures=[
+            {
+                "annotation_id": failure.annotation_id,
+                "file_name": failure.file_name,
+                "reason": failure.reason,
+            }
+            for failure in getattr(summary, "failures", ())
+        ],
     )
 
 

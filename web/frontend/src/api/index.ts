@@ -19,6 +19,7 @@ import type {
   SettingUpdate,
   KnowledgeSearchCriteria,
   KnowledgeSearchResponse,
+  KnowledgeReingestResponse,
 } from '@/types'
 
 const http = axios.create({
@@ -82,6 +83,11 @@ export const knowledgeApi = {
     if (criteria.granularity) params.set('granularity', criteria.granularity)
     return http.get<KnowledgeSearchResponse>('/search', { params, signal })
   },
+  reingestAll: (signal?: AbortSignal) =>
+    http.post<KnowledgeReingestResponse>('/knowledge/reingest', undefined, {
+      signal,
+      timeout: 0,
+    }),
 }
 
 // Settings
