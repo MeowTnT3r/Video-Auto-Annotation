@@ -12,6 +12,7 @@ import type {
   VideoAnnotation,
   AnnotationExportResponse,
   AnnotationUpdate,
+  AnnotationIngestResponse,
   SettingListResponse,
   Setting,
   SettingCreate,
@@ -62,6 +63,8 @@ export const annotationsApi = {
     http.get<VideoAnnotation>(`/annotations/video/${id}`, { signal }),
   update: (id: number, data: AnnotationUpdate) =>
     http.patch<VideoAnnotation>(`/annotations/video/${id}`, data),
+  reingest: (id: number) =>
+    http.post<AnnotationIngestResponse>(`/knowledge/ingest/${id}`),
   delete: (id: number) => http.delete<MessageResponse>(`/annotations/video/${id}`),
 }
 

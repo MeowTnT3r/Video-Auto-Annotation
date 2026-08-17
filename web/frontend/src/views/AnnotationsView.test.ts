@@ -308,6 +308,130 @@ describe('标注记录路由流程', () => {
     expect(wrapper.text()).toContain('未入库')
   })
 
+  it('未入库标注记录可重新入库并以服务端响应更新状态', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    const reingest = vi.spyOn(annotationsApi, 'reingest').mockResolvedValue({
+      data: { annotation_id: 42, status: 'indexed', indexed: true, reason: null },
+    } as Awaited<ReturnType<typeof annotationsApi.reingest>>)
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(reingest).toHaveBeenCalledWith(42)
+    expect(wrapper.text()).toContain('重新入库成功，当前记录已可在知识库中检索。')
+    expect(wrapper.text()).toContain('已入库')
+    expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('雨后的城市街道，行人穿过斑马线。')
+  })
+
+  it('重新入库被跳过时显示服务端原因且不伪装为成功', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, indexed: false, is_abnormal: true },
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    vi.spyOn(annotationsApi, 'reingest').mockResolvedValue({
+      data: { annotation_id: 42, status: 'skipped', indexed: false, reason: '异常记录不参与入库' },
+    } as Awaited<ReturnType<typeof annotationsApi.reingest>>)
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="reingest-feedback"]').text()).toContain('已跳过：异常记录不参与入库')
+    expect(wrapper.get('[data-testid="reingest-feedback"]').classes()).toContain('is-warning')
+    expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('未入库')
+  })
+
+  it('重新入库业务失败时保留记录内容、失败原因和重试入口', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, description: '已经保存的人工修正', indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    vi.spyOn(annotationsApi, 'reingest').mockResolvedValue({
+      data: { annotation_id: 42, status: 'failed', indexed: false, reason: '嵌入 Provider 响应超时' },
+    } as Awaited<ReturnType<typeof annotationsApi.reingest>>)
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
+    await flushPromises()
+
+    const feedback = wrapper.get('[data-testid="reingest-feedback"]')
+    expect(feedback.text()).toContain('重新入库失败：嵌入 Provider 响应超时')
+    expect(feedback.attributes('role')).toBe('alert')
+    expect(wrapper.text()).toContain('已经保存的人工修正')
+    expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(true)
+  })
+
+  it('重新入库期间禁止同一记录重复提交但保留页面其他操作', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    let resolveReingest!: (value: Awaited<ReturnType<typeof annotationsApi.reingest>>) => void
+    const pending = new Promise<Awaited<ReturnType<typeof annotationsApi.reingest>>>((resolve) => {
+      resolveReingest = resolve
+    })
+    const reingest = vi.spyOn(annotationsApi, 'reingest').mockReturnValue(pending)
+    const { wrapper } = await mountAt('/annotations/42')
+    const button = wrapper.get('button[data-testid="reingest-annotation"]')
+
+    await button.trigger('click')
+    await button.trigger('click')
+
+    expect(reingest).toHaveBeenCalledTimes(1)
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').attributes('disabled')).toBeUndefined()
+
+    resolveReingest({
+      data: { annotation_id: 42, status: 'indexed', indexed: true, reason: null },
+    } as Awaited<ReturnType<typeof annotationsApi.reingest>>)
+    await flushPromises()
+  })
+
+  it('知识库不可用时保留记录上下文并提供重试动作', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    vi.spyOn(annotationsApi, 'reingest').mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 503, data: { detail: '知识库不可用: 嵌入 Provider 未配置' } },
+    })
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="reingest-feedback"]').text()).toContain('知识库当前不可用：嵌入 Provider 未配置')
+    expect(wrapper.text()).toContain('雨后的城市街道，行人穿过斑马线。')
+    expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(true)
+  })
+
+  it('人工保存使索引失效后可在同一记录上下文完成重新入库', async () => {
+    vi.spyOn(annotationsApi, 'update').mockResolvedValue({
+      data: { ...annotation, description: '人工确认后的街道描述', indexed: false },
+    } as Awaited<ReturnType<typeof annotationsApi.update>>)
+    const reingest = vi.spyOn(annotationsApi, 'reingest').mockResolvedValue({
+      data: { annotation_id: 42, status: 'indexed', indexed: true, reason: null },
+    } as Awaited<ReturnType<typeof annotationsApi.reingest>>)
+    const { wrapper } = await mountAt('/annotations/42')
+
+    expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(false)
+    await wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').trigger('click')
+    await wrapper.get('textarea[name="description"]').setValue('人工确认后的街道描述')
+    await wrapper.get('button[data-testid="save-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('知识库内容已失效')
+    await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(reingest).toHaveBeenCalledWith(42)
+    expect(wrapper.text()).toContain('人工确认后的街道描述')
+    expect(wrapper.text()).toContain('重新入库成功')
+    expect(wrapper.text()).toContain('已入库')
+  })
+
   it('用户可整体替换标签并调整分段而不重复提交未修改描述', async () => {
     vi.spyOn(annotationsApi, 'get').mockResolvedValue({
       data: { ...annotation, segments: [{ start_seconds: 0, end_seconds: 6, description: '车辆驶入画面' }] },

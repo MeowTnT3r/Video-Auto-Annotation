@@ -98,6 +98,15 @@ export interface AnnotationUpdate {
   segments?: AnnotationSegment[]
 }
 
+export type AnnotationIngestStatus = 'indexed' | 'skipped' | 'failed'
+
+export interface AnnotationIngestResponse {
+  annotation_id: number
+  status: AnnotationIngestStatus
+  indexed: boolean
+  reason: string | null
+}
+
 export interface AnnotationExportResponse {
   task_id: number
   task_name: string
