@@ -155,12 +155,48 @@
       <n-form ref="formRef" class="tag-form" :model="formModel" :rules="formRules" label-placement="top" @submit.prevent="handleSubmit">
         <n-alert v-if="formError" type="error" role="alert">{{ formError }}</n-alert>
         <n-form-item label="标签名称" path="name">
-          <n-input v-model:value="formModel.name" :input-props="{ name: 'tag-name' }" placeholder="如：非法入侵" maxlength="100" show-count />
+          <div class="form-control-stack">
+            <n-input
+              v-model:value="formModel.name"
+              :input-props="{
+                name: 'tag-name',
+                'aria-describedby': fieldErrors.name ? 'tag-name-server-error' : undefined,
+              }"
+              placeholder="如：非法入侵"
+              maxlength="100"
+              show-count
+              @update:value="clearFieldError('name')"
+            />
+            <p
+              v-if="fieldErrors.name"
+              id="tag-name-server-error"
+              class="field-error"
+              role="alert"
+              data-testid="tag-name-server-error"
+            >{{ fieldErrors.name }}</p>
+          </div>
         </n-form-item>
         <n-form-item v-if="!isEditing" label="标签取值" path="value">
           <div class="form-control-stack">
-            <n-input v-model:value="formModel.value" :input-props="{ name: 'tag-value' }" placeholder="如：illegal_intrusion" maxlength="100" show-count />
-            <p class="field-help">标签取值创建后不可修改，用于 API 与标注记录。</p>
+            <n-input
+              v-model:value="formModel.value"
+              :input-props="{
+                name: 'tag-value',
+                'aria-describedby': fieldErrors.value ? 'tag-value-help tag-value-server-error' : 'tag-value-help',
+              }"
+              placeholder="如：illegal_intrusion"
+              maxlength="100"
+              show-count
+              @update:value="clearFieldError('value')"
+            />
+            <p id="tag-value-help" class="field-help">标签取值创建后不可修改，用于 API 与标注记录。</p>
+            <p
+              v-if="fieldErrors.value"
+              id="tag-value-server-error"
+              class="field-error"
+              role="alert"
+              data-testid="tag-value-server-error"
+            >{{ fieldErrors.value }}</p>
           </div>
         </n-form-item>
         <div v-else class="immutable-field">
@@ -172,14 +208,25 @@
           <div class="form-control-stack">
             <n-input
               v-model:value="formModel.description"
-              :input-props="{ name: 'tag-description' }"
+              :input-props="{
+                name: 'tag-description',
+                'aria-describedby': fieldErrors.description ? 'tag-description-server-error' : undefined,
+              }"
               type="textarea"
               placeholder="说明这个标签适用的画面或判定范围"
               :rows="4"
               maxlength="500"
               show-count
+              @update:value="clearFieldError('description')"
             />
             <p class="field-help">可选。清楚说明使用边界，减少相近标签混用。</p>
+            <p
+              v-if="fieldErrors.description"
+              id="tag-description-server-error"
+              class="field-error"
+              role="alert"
+              data-testid="tag-description-server-error"
+            >{{ fieldErrors.description }}</p>
           </div>
         </n-form-item>
       </n-form>
@@ -227,7 +274,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, reactive } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, reactive } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import { useMessage } from 'naive-ui'
 import type { FormInst, FormRules } from 'naive-ui'
@@ -251,6 +298,8 @@ const isEditing = ref(false)
 const submitting = ref(false)
 const loadError = ref('')
 const formError = ref('')
+type TagField = 'name' | 'value' | 'description'
+const fieldErrors = reactive<Partial<Record<TagField, string>>>({})
 const showDeleteModal = ref(false)
 const deleteTarget = ref<Tag | null>(null)
 const deleteSubmitting = ref(false)
@@ -302,6 +351,50 @@ function apiErrorDetail(error: unknown, fallback: string) {
   return detail
 }
 
+function clearFieldError(field: TagField) {
+  delete fieldErrors[field]
+}
+
+function clearFormErrors() {
+  formError.value = ''
+  clearFieldError('name')
+  clearFieldError('value')
+  clearFieldError('description')
+}
+
+function applyFormFailure(error: unknown) {
+  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+
+  if (Array.isArray(detail)) {
+    const labels: Record<TagField, string> = {
+      name: '标签名称',
+      value: '标签取值',
+      description: '描述',
+    }
+    for (const issue of detail) {
+      const location = (issue as { loc?: unknown }).loc
+      const candidate: unknown = Array.isArray(location) ? location.at(-1) : undefined
+      if (candidate !== 'name' && candidate !== 'value' && candidate !== 'description') continue
+      const field: TagField = candidate
+      const type = (issue as { type?: unknown }).type
+      if (type === 'missing') fieldErrors[field] = `${labels[field]}不能为空。`
+      else if (type === 'string_too_long') fieldErrors[field] = `${labels[field]}超过允许长度，请缩短后重试。`
+      else if (type === 'string_too_short') fieldErrors[field] = `${labels[field]}长度不足，请补充后重试。`
+      else fieldErrors[field] = `${labels[field]}输入不符合要求，请检查后重试。`
+    }
+    if (Object.keys(fieldErrors).length > 0) return
+  }
+
+  if (typeof detail === 'string' && detail.includes('already exists')) {
+    const duplicateMessage = '标签名称或取值已存在，请修改后重试。'
+    fieldErrors.name = duplicateMessage
+    if (!isEditing.value) fieldErrors.value = duplicateMessage
+    return
+  }
+
+  formError.value = apiErrorDetail(error, '保存标签失败，请稍后重试。')
+}
+
 function isTagMutating(id: number) {
   return mutatingTagIds.value.has(id)
 }
@@ -315,7 +408,7 @@ function setTagMutating(id: number, mutating: boolean) {
 
 function openCreateModal() {
   dialogTrigger = document.activeElement as HTMLElement | null
-  formError.value = ''
+  clearFormErrors()
   isEditing.value = false
   editingTagId.value = null
   formModel.name = ''
@@ -349,7 +442,7 @@ function closeDeleteModal() {
 
 function openEditModal(tag: Tag) {
   dialogTrigger = document.activeElement as HTMLElement | null
-  formError.value = ''
+  clearFormErrors()
   isEditing.value = true
   editingTagId.value = tag.id
   formModel.name = tag.name
@@ -360,7 +453,7 @@ function openEditModal(tag: Tag) {
 
 async function handleSubmit() {
   if (submitting.value) return
-  formError.value = ''
+  clearFormErrors()
   try {
     await formRef.value?.validate()
   } catch {
@@ -385,7 +478,7 @@ async function handleSubmit() {
     }
     closeFormModal()
   } catch (error: unknown) {
-    formError.value = apiErrorDetail(error, '保存标签失败，请稍后重试。')
+    applyFormFailure(error)
   } finally {
     submitting.value = false
   }
@@ -427,6 +520,10 @@ async function handleDelete() {
 
 onMounted(() => {
   void loadTags()
+})
+
+onUnmounted(() => {
+  tagStore.cancelPendingFetch()
 })
 </script>
 

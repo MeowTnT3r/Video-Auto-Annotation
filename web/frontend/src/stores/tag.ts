@@ -6,15 +6,27 @@ import type { Tag, TagCreate, TagUpdate } from '@/types'
 export const useTagStore = defineStore('tag', () => {
   const tags = ref<Tag[]>([])
   const loading = ref(false)
+  let listRequestVersion = 0
 
   async function fetchTags(activeOnly = false) {
+    const requestVersion = ++listRequestVersion
     loading.value = true
     try {
       const { data } = await tagsApi.list(activeOnly)
+      if (requestVersion !== listRequestVersion) return false
       tags.value = data.tags
+      return true
+    } catch (error: unknown) {
+      if (requestVersion !== listRequestVersion) return false
+      throw error
     } finally {
-      loading.value = false
+      if (requestVersion === listRequestVersion) loading.value = false
     }
+  }
+
+  function cancelPendingFetch() {
+    listRequestVersion += 1
+    loading.value = false
   }
 
   async function createTag(tagData: TagCreate) {
@@ -35,5 +47,5 @@ export const useTagStore = defineStore('tag', () => {
     tags.value = tags.value.filter((t) => t.id !== id)
   }
 
-  return { tags, loading, fetchTags, createTag, updateTag, deleteTag }
+  return { tags, loading, fetchTags, cancelPendingFetch, createTag, updateTag, deleteTag }
 })

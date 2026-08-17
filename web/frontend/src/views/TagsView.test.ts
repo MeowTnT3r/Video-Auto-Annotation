@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { tagsApi } from '@/api'
+import { useTagStore } from '@/stores/tag'
 import type { Tag } from '@/types'
 import TagsView from '@/views/TagsView.vue'
 
@@ -43,9 +44,13 @@ const inactiveTag: Tag = {
 }
 
 async function mountTags(waitForLoad = true) {
+  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/tags', name: 'Tags', component: TagsView }],
+    routes: [
+      { path: '/tags', name: 'Tags', component: TagsView },
+      { path: '/tasks', name: 'Tasks', component: { template: '<main>任务页</main>' } },
+    ],
   })
   await router.push('/tags')
   await router.isReady()
@@ -56,10 +61,10 @@ async function mountTags(waitForLoad = true) {
   })
   const wrapper = mount(host, {
     attachTo: document.body,
-    global: { plugins: [createPinia(), router, naive] },
+    global: { plugins: [pinia, router, naive] },
   })
   if (waitForLoad) await flushPromises()
-  return { wrapper, body: new DOMWrapper(document.body) }
+  return { wrapper, body: new DOMWrapper(document.body), pinia, router }
 }
 
 describe('标签维护路由流程', () => {
@@ -225,6 +230,52 @@ describe('标签维护路由流程', () => {
     expect(dialog.get('[role="alert"]').text()).toContain('标签名称或取值已存在，请修改后重试。')
     expect((dialog.get('input[name="tag-name"]').element as HTMLInputElement).value).toBe('夜间车流')
     expect(dialog.get('button[data-testid="submit-tag"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('服务端字段校验失败时把原因放在对应输入附近', async () => {
+    vi.spyOn(tagsApi, 'create').mockRejectedValue({
+      response: {
+        data: {
+          detail: [
+            {
+              loc: ['body', 'name'],
+              msg: 'String should have at most 100 characters',
+              type: 'string_too_long',
+            },
+          ],
+        },
+      },
+    })
+    const { wrapper, body } = await mountTags()
+
+    await wrapper.get('button[aria-label="创建标签"]').trigger('click')
+    const dialog = body.get('[role="dialog"]')
+    await dialog.get('input[name="tag-name"]').setValue('夜间车流')
+    await dialog.get('input[name="tag-value"]').setValue('night_traffic')
+    await dialog.get('button[data-testid="submit-tag"]').trigger('click')
+    await flushPromises()
+
+    const fieldError = dialog.get('[data-testid="tag-name-server-error"]')
+    expect(fieldError.text()).toContain('标签名称')
+    expect(dialog.get('input[name="tag-name"]').attributes('aria-describedby')).toContain(fieldError.attributes('id'))
+  })
+
+  it('离开路由后迟到的列表响应不会覆盖标签状态', async () => {
+    let resolveList!: (value: Awaited<ReturnType<typeof tagsApi.list>>) => void
+    vi.mocked(tagsApi.list).mockReturnValue(new Promise((resolve) => {
+      resolveList = resolve
+    }))
+    const { pinia, router } = await mountTags(false)
+    const tagStore = useTagStore(pinia)
+
+    await router.push('/tasks')
+    resolveList({
+      data: { tags: [activeTag], total: 1 },
+    } as Awaited<ReturnType<typeof tagsApi.list>>)
+    await flushPromises()
+
+    expect(tagStore.tags).toEqual([])
+    expect(tagStore.loading).toBe(false)
   })
 
   it('启停操作完成后以服务端返回的权威状态更新所属标签', async () => {
