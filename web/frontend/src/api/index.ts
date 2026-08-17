@@ -49,7 +49,7 @@ export const tasksApi = {
     }),
   start: (id: number) => http.post<MessageResponse>(`/tasks/${id}/start`),
   cancel: (id: number) => http.post<MessageResponse>(`/tasks/${id}/cancel`),
-  retry: (id: number) => http.post<Task>(`/tasks/${id}/retry`),
+  retry: (id: number) => http.post<MessageResponse>(`/tasks/${id}/retry`),
   delete: (id: number) => http.delete<MessageResponse>(`/tasks/${id}`),
 }
 
