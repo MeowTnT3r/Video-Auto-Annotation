@@ -136,10 +136,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { isAxiosError } from 'axios'
-import { onBeforeRouteLeave, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { annotationsApi } from '@/api'
 import SegmentTimeline from '@/components/SegmentTimeline.vue'
-import type { AnnotationSegment, AnnotationUpdate, VideoAnnotation } from '@/types'
+import type { AnnotationSegment, VideoAnnotation } from '@/types'
+import {
+  annotationUpdateErrors,
+  buildAnnotationUpdate,
+  validateAnnotationDraft,
+  type AnnotationDraft,
+} from '@/utils/annotationEditing'
 import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presentation'
 
 const props = defineProps<{ id: string }>()
@@ -155,8 +161,7 @@ const saveError = ref('')
 const saveFeedback = ref('')
 const fieldErrors = reactive<{ description?: string; tags?: string }>({})
 const segmentErrors = ref<Record<number, Partial<Record<keyof AnnotationSegment, string>>>>({})
-type DraftSegment = AnnotationSegment & { key: number }
-const draft = reactive<{ description: string; tags: string; segments: DraftSegment[] }>({ description: '', tags: '', segments: [] })
+const draft = reactive<AnnotationDraft>({ description: '', tags: '', segments: [] })
 let segmentKey = 0
 let detailRequest: AbortController | undefined
 const keyframes = computed(() => annotation.value?.keyframes ?? [])
@@ -165,13 +170,9 @@ const timelineDuration = computed(() => {
   const duration = annotation.value?.duration_seconds
   return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null
 })
-const parsedTags = computed(() => draft.tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean))
-const draftSegments = computed<AnnotationSegment[]>(() => draft.segments.map(({ start_seconds, end_seconds, description }) => ({ start_seconds, end_seconds, description: description.trim() })))
 const isDirty = computed(() => {
   if (!annotation.value || !isEditing.value) return false
-  return draft.description.trim() !== (annotation.value.description ?? '')
-    || JSON.stringify(parsedTags.value) !== JSON.stringify(annotation.value.tags)
-    || JSON.stringify(draftSegments.value) !== JSON.stringify(annotation.value.segments)
+  return Object.keys(buildAnnotationUpdate(annotation.value, draft)).length > 0
 })
 
 function resetDraft() {
@@ -205,72 +206,27 @@ function removeSegment(index: number) {
 }
 function validateDraft() {
   clearFormErrors()
-  if (!draft.description.trim()) fieldErrors.description = '整段描述不能为空。'
-  const errors: typeof segmentErrors.value = {}
-  draft.segments.forEach((segment, index) => {
-    const row: Partial<Record<keyof AnnotationSegment, string>> = {}
-    if (!Number.isFinite(segment.start_seconds) || segment.start_seconds < 0) row.start_seconds = '开始时间必须是非负数。'
-    if (!Number.isFinite(segment.end_seconds) || segment.end_seconds < 0) row.end_seconds = '结束时间必须是非负数。'
-    else if (Number.isFinite(segment.start_seconds) && segment.end_seconds < segment.start_seconds) row.end_seconds = '结束时间不能早于开始时间。'
-    else if (timelineDuration.value !== null && segment.end_seconds > timelineDuration.value) row.end_seconds = `结束时间不能超过视频时长 ${timelineDuration.value} 秒。`
-    if (!segment.description.trim()) row.description = '分段描述不能为空。'
-    if (Object.keys(row).length) errors[index] = row
-  })
-  segmentErrors.value = errors
-  return !fieldErrors.description && Object.keys(errors).length === 0
-}
-function changedPayload(): AnnotationUpdate {
-  if (!annotation.value) return {}
-  const payload: AnnotationUpdate = {}
-  const description = draft.description.trim()
-  if (description !== (annotation.value.description ?? '')) payload.description = description
-  if (JSON.stringify(parsedTags.value) !== JSON.stringify(annotation.value.tags)) payload.tags = parsedTags.value
-  if (JSON.stringify(draftSegments.value) !== JSON.stringify(annotation.value.segments)) payload.segments = draftSegments.value
-  return payload
-}
-function applyServerErrors(cause: unknown) {
-  if (!isAxiosError<{ detail?: unknown }>(cause)) return false
-  const detail = cause.response?.data?.detail
-  if (typeof detail === 'string') {
-    const segmentMatch = detail.match(/第\s*(\d+)\s*个分段/)
-    if (segmentMatch) {
-      const index = Number(segmentMatch[1]) - 1
-      segmentErrors.value[index] = { description: detail }
-    } else if (detail.includes('标签')) fieldErrors.tags = detail
-    else if (detail.includes('描述')) fieldErrors.description = detail
-    else saveError.value = detail
-    return true
-  }
-  if (!Array.isArray(detail)) return false
-  for (const issue of detail) {
-    if (!issue || typeof issue !== 'object') continue
-    const record = issue as { loc?: unknown; msg?: unknown }
-    const loc = Array.isArray(record.loc) ? record.loc : []
-    const message = typeof record.msg === 'string' ? record.msg : '输入不符合服务端要求。'
-    if (loc.includes('description')) fieldErrors.description = message
-    else if (loc.includes('tags')) fieldErrors.tags = message
-    else {
-      const segmentPosition = loc.indexOf('segments')
-      const index = segmentPosition >= 0 && typeof loc[segmentPosition + 1] === 'number' ? loc[segmentPosition + 1] as number : -1
-      const field = loc.at(-1)
-      if (index >= 0 && (field === 'start_seconds' || field === 'end_seconds' || field === 'description')) {
-        segmentErrors.value[index] = { ...segmentErrors.value[index], [field]: message }
-      } else saveError.value = message
-    }
-  }
-  return true
+  const errors = validateAnnotationDraft(draft, timelineDuration.value)
+  Object.assign(fieldErrors, errors.fieldErrors)
+  segmentErrors.value = errors.segmentErrors
+  return Object.keys(errors.fieldErrors).length === 0 && Object.keys(errors.segmentErrors).length === 0
 }
 async function saveAnnotation() {
   if (!annotation.value || saving.value || !isDirty.value || !validateDraft()) return
   saving.value = true
-  const payload = changedPayload()
+  const payload = buildAnnotationUpdate(annotation.value, draft)
   try {
     const { data } = await annotationsApi.update(annotation.value.id, payload)
     annotation.value = data
     isEditing.value = false
     saveFeedback.value = data.indexed ? '修改已保存。' : '修改已保存，知识库内容已失效；当前记录未入库。'
   } catch (cause: unknown) {
-    if (!applyServerErrors(cause)) saveError.value = '保存失败，修改内容已保留，请稍后重试。'
+    const errors = annotationUpdateErrors(cause)
+    if (errors) {
+      Object.assign(fieldErrors, errors.fieldErrors)
+      segmentErrors.value = errors.segmentErrors
+      saveError.value = errors.saveError
+    } else saveError.value = '保存失败，修改内容已保留，请稍后重试。'
   } finally {
     saving.value = false
   }
@@ -310,6 +266,7 @@ async function loadAnnotation() {
 }
 watch(() => props.id, loadAnnotation, { immediate: true })
 onBeforeRouteLeave(() => !isDirty.value || window.confirm('这条标注记录有未保存修改，确定离开并放弃修改吗？'))
+onBeforeRouteUpdate(() => !isDirty.value || window.confirm('这条标注记录有未保存修改，确定离开并放弃修改吗？'))
 window.addEventListener('beforeunload', handleBeforeUnload)
 onBeforeUnmount(() => {
   detailRequest?.abort()

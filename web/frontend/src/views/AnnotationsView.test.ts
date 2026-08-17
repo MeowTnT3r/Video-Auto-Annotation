@@ -308,6 +308,34 @@ describe('标注记录路由流程', () => {
     expect(wrapper.text()).toContain('未入库')
   })
 
+  it('用户可整体替换标签并调整分段而不重复提交未修改描述', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, segments: [{ start_seconds: 0, end_seconds: 6, description: '车辆驶入画面' }] },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+    const update = vi.spyOn(annotationsApi, 'update').mockResolvedValue({
+      data: {
+        ...annotation,
+        tags: ['城市', '夜景'],
+        segments: [{ start_seconds: 1, end_seconds: 7, description: '车辆驶入夜间街道' }],
+        indexed: false,
+      },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.update>>)
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').trigger('click')
+    await wrapper.get('input[name="tags"]').setValue('城市， 夜景')
+    await wrapper.get('input[name="segments.0.start_seconds"]').setValue('1')
+    await wrapper.get('input[name="segments.0.end_seconds"]').setValue('7')
+    await wrapper.get('input[name="segments.0.description"]').setValue('车辆驶入夜间街道')
+    await wrapper.get('button[data-testid="save-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(42, {
+      tags: ['城市', '夜景'],
+      segments: [{ start_seconds: 1, end_seconds: 7, description: '车辆驶入夜间街道' }],
+    })
+  })
+
   it('提交前在对应分段行提示时间边界和必填描述错误', async () => {
     vi.spyOn(annotationsApi, 'get').mockResolvedValue({
       data: {
@@ -326,13 +354,15 @@ describe('标注记录路由流程', () => {
     await wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').trigger('click')
     await wrapper.get('input[name="segments.0.start_seconds"]').setValue('8')
     await wrapper.get('input[name="segments.0.end_seconds"]').setValue('7')
+    await wrapper.get('input[name="segments.1.start_seconds"]').setValue('13')
     await wrapper.get('input[name="segments.1.end_seconds"]').setValue('13')
     await wrapper.get('input[name="segments.1.description"]').setValue('')
     await wrapper.get('input[name="segments.2.start_seconds"]').setValue('')
     await wrapper.get('button[data-testid="save-annotation"]').trigger('click')
 
-    const rows = wrapper.findAll('.segment-editor__row')
+    const rows = wrapper.findAll('fieldset')
     expect(rows[0].text()).toContain('结束时间不能早于开始时间')
+    expect(rows[1].text()).toContain('开始时间不能超过视频时长 12.4 秒')
     expect(rows[1].text()).toContain('结束时间不能超过视频时长 12.4 秒')
     expect(rows[1].text()).toContain('分段描述不能为空')
     expect(rows[2].text()).toContain('开始时间必须是非负数')
@@ -357,6 +387,27 @@ describe('标注记录路由流程', () => {
     expect(wrapper.text()).toContain('描述超过服务端允许长度')
     expect((wrapper.get('textarea[name="description"]').element as HTMLTextAreaElement).value).toBe('需要继续修正的人工描述')
     expect(wrapper.find('button[data-testid="save-annotation"]').exists()).toBe(true)
+  })
+
+  it('服务端分段描述错误映射到对应分段行', async () => {
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: { ...annotation, segments: [{ start_seconds: 0, end_seconds: 6, description: '服务器分段' }] },
+    } as unknown as Awaited<ReturnType<typeof annotationsApi.get>>)
+    vi.spyOn(annotationsApi, 'update').mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        data: { detail: [{ loc: ['body', 'segments', 0, 'description'], msg: '分段描述超过服务端允许长度' }] },
+      },
+    })
+    const { wrapper } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').trigger('click')
+    await wrapper.get('input[name="segments.0.description"]').setValue('需要保留的分段描述')
+    await wrapper.get('button[data-testid="save-annotation"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('fieldset').text()).toContain('分段描述超过服务端允许长度')
+    expect((wrapper.get('input[name="segments.0.description"]').element as HTMLInputElement).value).toBe('需要保留的分段描述')
   })
 
   it('保存中禁止重复提交且未知失败后可保留修改重试', async () => {
@@ -422,6 +473,20 @@ describe('标注记录路由流程', () => {
     confirm.mockReturnValue(true)
     await router.push('/annotations')
     expect(router.currentRoute.value.fullPath).toBe('/annotations')
+  })
+
+  it('详情路由复用切换标注记录时也保护未保存修改', async () => {
+    const confirm = vi.fn(() => false)
+    Object.defineProperty(window, 'confirm', { configurable: true, value: confirm })
+    const { wrapper, router } = await mountAt('/annotations/42')
+
+    await wrapper.get('button[aria-label="编辑 street.mp4 的标注记录"]').trigger('click')
+    await wrapper.get('textarea[name="description"]').setValue('同一路由下未保存的修改')
+    await router.push('/annotations/43')
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.fullPath).toBe('/annotations/42')
+    expect((wrapper.get('textarea[name="description"]').element as HTMLTextAreaElement).value).toBe('同一路由下未保存的修改')
   })
 
   it('下载失败时保留任务上下文且进行中不会重复启动请求', async () => {
