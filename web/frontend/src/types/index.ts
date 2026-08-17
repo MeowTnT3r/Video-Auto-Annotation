@@ -107,6 +107,20 @@ export interface AnnotationIngestResponse {
   reason: string | null
 }
 
+export interface KnowledgeReingestFailure {
+  annotation_id: number
+  file_name: string
+  reason: string
+}
+
+export interface KnowledgeReingestResponse {
+  total: number
+  indexed: number
+  skipped: number
+  failed: number
+  failures?: KnowledgeReingestFailure[]
+}
+
 export interface AnnotationExportResponse {
   task_id: number
   task_name: string

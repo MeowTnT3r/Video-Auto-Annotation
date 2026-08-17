@@ -78,6 +78,15 @@ class IngestOutcome:
 
 
 @dataclass(frozen=True)
+class ReingestFailureDetail:
+    """批量重新入库中一条失败记录的可处理上下文。"""
+
+    annotation_id: int
+    file_name: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class ReingestSummary:
     """批量重新入库结果（重建过程与结果可观察）。
 
@@ -89,6 +98,7 @@ class ReingestSummary:
     indexed: int
     skipped: int
     failed: int
+    failures: Tuple[ReingestFailureDetail, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -346,6 +356,15 @@ class KnowledgeService:
             indexed=sum(1 for o in outcomes if o.status == INGEST_INDEXED),
             skipped=sum(1 for o in outcomes if o.status == INGEST_SKIPPED),
             failed=sum(1 for o in outcomes if o.status == INGEST_FAILED),
+            failures=tuple(
+                ReingestFailureDetail(
+                    annotation_id=outcome.annotation_id,
+                    file_name=record.file_name,
+                    reason=outcome.reason or "未知入库失败",
+                )
+                for record, outcome in zip(records, outcomes)
+                if outcome.status == INGEST_FAILED
+            ),
         )
         logger.info(
             f"批量重新入库完成：{summary.indexed} 入库，"

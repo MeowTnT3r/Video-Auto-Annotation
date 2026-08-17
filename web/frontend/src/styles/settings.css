@@ -225,6 +225,67 @@
 .processing-settings h3 { margin: 0; font-size: 20px; }
 .processing-settings p:last-child { margin: 8px 0 0; color: var(--color-text-secondary); }
 .processing-settings .settings-feedback { grid-column: 1 / -1; }
+.embedding-settings {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(260px, 360px) auto;
+  align-items: end;
+  gap: 24px 32px;
+  padding: 32px 0 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.embedding-settings h3 { margin: 0; font-size: 20px; }
+.embedding-settings > div:first-child > p:last-child {
+  margin: 8px 0 0;
+  color: var(--color-text-secondary);
+  line-height: 1.7;
+}
+.embedding-settings > .settings-feedback,
+.bulk-reingest-actions {
+  grid-column: 1 / -1;
+}
+.bulk-reingest-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+}
+.bulk-reingest-confirmation { gap: 12px; }
+.confirmation-actions { display: flex; justify-content: flex-end; gap: 12px; }
+.bulk-reingest-summary dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 4px 0 0;
+}
+.bulk-reingest-summary dl > div {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+}
+.bulk-reingest-summary dt { color: var(--color-text-muted); font-size: 12px; }
+.bulk-reingest-summary dd {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 700;
+}
+.bulk-reingest-failures {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.bulk-reingest-failures li {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+}
+.bulk-reingest-failures span { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .settings-page { gap: 24px; }
   .settings-intro { align-items: stretch; flex-direction: column; }
@@ -245,4 +306,8 @@
   .capability-number { grid-template-columns: minmax(0, 1fr) 112px; }
   .processing-settings { grid-template-columns: 1fr; align-items: stretch; }
   .processing-settings .settings-feedback { grid-column: auto; }
+  .embedding-settings { grid-template-columns: 1fr; align-items: stretch; }
+  .embedding-settings > .settings-feedback, .bulk-reingest-actions { grid-column: auto; }
+  .bulk-reingest-actions, .confirmation-actions { align-items: stretch; flex-direction: column; }
+  .bulk-reingest-summary dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
