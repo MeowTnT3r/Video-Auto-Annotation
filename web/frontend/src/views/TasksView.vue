@@ -199,7 +199,14 @@ import type { Task } from '@/types'
 import { statusLabel } from '@/utils/presentation'
 
 type LifecycleAction = 'start' | 'cancel' | 'retry' | 'delete'
+type UserLifecycleAction = Exclude<LifecycleAction, 'delete'>
 type Feedback = { kind: 'success' | 'error'; text: string }
+type LifecycleDefinition = {
+  run: (taskId: number) => Promise<void>
+  success: string
+  failure: string
+  nextStatus: Task['status']
+}
 
 const router = useRouter()
 const taskStore = useTaskStore()
@@ -226,11 +233,32 @@ let deleteTrigger: HTMLElement | null = null
 let createTrigger: HTMLElement | null = null
 
 const hasActiveAction = computed(() => Object.values(activeActions.value).some(Boolean))
+const lifecycleDefinitions: Record<UserLifecycleAction, LifecycleDefinition> = {
+  start: {
+    run: (taskId) => taskStore.startTask(taskId),
+    success: '任务已开始。',
+    failure: '启动任务失败，请重试。',
+    nextStatus: 'processing',
+  },
+  cancel: {
+    run: (taskId) => taskStore.cancelTask(taskId),
+    success: '取消请求已发送。',
+    failure: '取消任务失败，请重试。',
+    nextStatus: 'cancelled',
+  },
+  retry: {
+    run: (taskId) => taskStore.retryTask(taskId),
+    success: '失败视频已开始重试。',
+    failure: '重试任务失败，请重试。',
+    nextStatus: 'processing',
+  },
+}
 
 function apiErrorMessage(error: unknown, fallback: string) {
-  if (isAxiosError<{ detail?: string }>(error) && typeof error.response?.data?.detail === 'string') {
-    return error.response.data.detail
-  }
+  if (!isAxiosError<{ detail?: unknown }>(error)) return fallback
+  const detail = error.response?.data?.detail
+  if (typeof detail === 'string') return detail
+  if (detail && typeof detail === 'object' && 'message' in detail && typeof detail.message === 'string') return detail.message
   return fallback
 }
 
@@ -270,14 +298,19 @@ function closeCreatePanel() {
   void nextTick(() => createTrigger?.focus())
 }
 
-function handleCreateKeydown(event: KeyboardEvent) {
+function focusableDialogControls(container: HTMLElement | undefined) {
+  return container
+    ? Array.from(container.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled)'))
+    : []
+}
+
+function handleDialogKeydown(event: KeyboardEvent, close: () => void, controls: HTMLElement[]) {
   if (event.key === 'Escape') {
     event.preventDefault()
-    closeCreatePanel()
+    close()
     return
   }
-  if (event.key !== 'Tab' || !createDialog.value) return
-  const controls = Array.from(createDialog.value.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled)'))
+  if (event.key !== 'Tab') return
   const first = controls[0]
   const last = controls.at(-1)
   if (event.shiftKey && document.activeElement === first) {
@@ -287,6 +320,10 @@ function handleCreateKeydown(event: KeyboardEvent) {
     event.preventDefault()
     first?.focus()
   }
+}
+
+function handleCreateKeydown(event: KeyboardEvent) {
+  handleDialogKeydown(event, closeCreatePanel, focusableDialogControls(createDialog.value))
 }
 
 function handleCreateModeChange() {
@@ -395,19 +432,9 @@ function cancelDelete() {
 }
 
 function handleDeleteKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    cancelDelete()
-    return
-  }
-  if (event.key !== 'Tab') return
-  if (event.shiftKey && document.activeElement === cancelDeleteButton.value) {
-    event.preventDefault()
-    confirmDeleteButton.value?.focus()
-  } else if (!event.shiftKey && document.activeElement === confirmDeleteButton.value) {
-    event.preventDefault()
-    cancelDeleteButton.value?.focus()
-  }
+  const controls = [cancelDeleteButton.value, confirmDeleteButton.value]
+    .filter((control): control is HTMLButtonElement => Boolean(control))
+  handleDialogKeydown(event, cancelDelete, controls)
 }
 
 async function confirmDelete() {
@@ -442,22 +469,22 @@ async function loadTasks() {
   }
 }
 
-async function runLifecycleAction(task: Task, action: Exclude<LifecycleAction, 'delete'>) {
+async function runLifecycleAction(task: Task, action: UserLifecycleAction) {
   if (isTaskBusy(task.id)) return
+  const definition = lifecycleDefinitions[action]
   activeActions.value[task.id] = action
   delete taskFeedback.value[task.id]
   try {
-    if (action === 'start') await taskStore.startTask(task.id)
-    if (action === 'cancel') await taskStore.cancelTask(task.id)
-    if (action === 'retry') await taskStore.retryTask(task.id)
+    await definition.run(task.id)
+    taskStore.updateTaskInList({ id: task.id, status: definition.nextStatus })
     taskFeedback.value[task.id] = {
       kind: 'success',
-      text: action === 'start' ? '任务已开始。' : action === 'cancel' ? '取消请求已发送。' : '失败视频已开始重试。',
+      text: definition.success,
     }
   } catch (error: unknown) {
     taskFeedback.value[task.id] = {
       kind: 'error',
-      text: apiErrorMessage(error, action === 'start' ? '启动任务失败，请重试。' : action === 'cancel' ? '取消任务失败，请重试。' : '重试任务失败，请重试。'),
+      text: apiErrorMessage(error, definition.failure),
     }
   } finally {
     delete activeActions.value[task.id]

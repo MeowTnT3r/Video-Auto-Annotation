@@ -160,7 +160,14 @@ describe('任务列表与创建流程', () => {
   it('服务端路径校验失败映射回路径字段并保留用户输入', async () => {
     vi.spyOn(tasksApi, 'create').mockRejectedValue({
       isAxiosError: true,
-      response: { data: { detail: '视频文件不在允许的输入目录内：D:\\private\\clip.mp4' } },
+      response: {
+        data: {
+          detail: {
+            code: 'path_outside_allowed_roots',
+            message: '视频文件不在允许的输入目录内：D:\\private\\clip.mp4',
+          },
+        },
+      },
     })
     const { wrapper } = await mountTasks([])
 
@@ -218,6 +225,24 @@ describe('任务列表与创建流程', () => {
     expect(wrapper.findAll('[data-testid="task-row"]')).toHaveLength(1)
   })
 
+  it('重试成功后立即把当前行更新为处理中并移除重复重试入口', async () => {
+    const failedTask = task(25, 'failed')
+    vi.mocked(tasksApi.list).mockResolvedValue({
+      data: { tasks: [failedTask], total: 1 },
+    } as unknown as Awaited<ReturnType<typeof tasksApi.list>>)
+    vi.spyOn(tasksApi, 'retry').mockResolvedValue({
+      data: { message: 'retry started', success: true },
+    } as unknown as Awaited<ReturnType<typeof tasksApi.retry>>)
+    const { wrapper } = await mountTasks([failedTask])
+
+    await wrapper.findAll('button').find((button) => button.text().includes('重试失败视频'))!.trigger('click')
+    await flushPromises()
+
+    const row = wrapper.get('[data-testid="task-row"]')
+    expect(row.text()).toContain('处理中')
+    expect(row.text()).not.toContain('重试失败视频')
+  })
+
   it('删除确认说明任务对象与关联数据后果并在成功后移除任务', async () => {
     const completed = { ...task(23, 'completed'), name: '已归档素材' }
     vi.mocked(tasksApi.list).mockResolvedValue({
@@ -242,6 +267,9 @@ describe('任务列表与创建流程', () => {
   })
 
   it('任务使用语义行而非横向表格且主要操作始终与所属任务相邻', async () => {
+    const originalWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    window.dispatchEvent(new Event('resize'))
     const compactTask = task(24, 'processing')
     vi.mocked(tasksApi.list).mockResolvedValue({
       data: { tasks: [compactTask], total: 1 },
@@ -253,5 +281,7 @@ describe('任务列表与创建流程', () => {
     expect(row.get('[aria-label="processing-任务 的任务操作"]').text()).toContain('取消任务')
     expect(row.text()).toContain('正在处理 camera-02.mp4')
     expect(row.text()).toContain('2 / 2')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
+    window.dispatchEvent(new Event('resize'))
   })
 })
