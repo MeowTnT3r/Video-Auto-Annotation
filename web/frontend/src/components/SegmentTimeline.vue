@@ -129,3 +129,5 @@ async function selectAdjacent(index: number, direction: -1 | 1, event: KeyboardE
   buttons?.[nextIndex]?.focus()
 }
 </script>
+
+<style src="@/styles/segment-timeline.css"></style>

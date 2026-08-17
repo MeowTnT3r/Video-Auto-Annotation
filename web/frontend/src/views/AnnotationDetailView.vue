@@ -1,6 +1,6 @@
 <template>
   <section class="annotation-page" aria-labelledby="annotation-detail-heading">
-    <router-link class="back-link" :to="{ name: 'Annotations', query: taskId ? { task: taskId } : {} }">返回标注记录</router-link>
+    <router-link class="back-link" :to="backTarget">{{ returnToSearch ? '返回检索结果' : '返回标注记录' }}</router-link>
     <div v-if="loading" class="annotation-skeleton annotation-skeleton--detail" aria-label="正在加载标注记录详情" />
     <div v-else-if="error" class="state-panel state-panel--error" role="alert">
       <strong>标注记录详情加载失败</strong><span>{{ error }}</span>
@@ -180,6 +180,11 @@ import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presen
 const props = defineProps<{ id: string }>()
 const route = useRoute()
 const taskId = parsePositiveInteger(route.query.task)
+const returnToSearch = computed(() => {
+  const returnTo = route.query.return_to
+  return typeof returnTo === 'string' && returnTo.startsWith('/search') ? returnTo : null
+})
+const backTarget = computed(() => returnToSearch.value || { name: 'Annotations', query: taskId ? { task: taskId } : {} })
 const annotation = ref<VideoAnnotation | null>(null)
 const loading = ref(true)
 const error = ref('')
