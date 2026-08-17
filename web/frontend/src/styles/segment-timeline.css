@@ -1,0 +1,19 @@
+.segment-timeline { display: grid; gap: 16px; }
+.segment-timeline__track { position: relative; margin: 0 8px; border-block: 1px solid var(--color-border-subtle); background: var(--color-surface-secondary); }
+.segment-timeline__segment { position: absolute; min-width: 40px; height: 40px; overflow: visible; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface-subtle); color: var(--color-text-secondary); cursor: pointer; }
+.segment-timeline__segment.is-selected { z-index: var(--layer-ambient); border-color: var(--color-accent); background: var(--color-accent); color: var(--color-canvas); font-weight: 700; }
+.segment-timeline__segment:focus-visible { z-index: var(--layer-content); outline: 3px solid var(--color-accent); outline-offset: 3px; }
+.segment-timeline__keyframe { position: absolute; bottom: 7px; width: 2px; height: 12px; background: var(--color-text-primary); transform: translateX(-1px); }
+.segment-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 260px); align-items: center; gap: 24px; padding: 16px; border-left: 3px solid var(--color-accent); border-radius: var(--radius-control); background: var(--color-surface-secondary); }
+.segment-review strong, .segment-review span { display: block; }
+.segment-review strong { color: var(--color-text-primary); }
+.segment-review span { margin-top: 4px; color: var(--color-accent-strong); font-size: 12px; }
+.segment-review p { margin: 12px 0 0; color: var(--color-text-secondary); line-height: 1.55; }
+.segment-review figure { margin: 0; overflow: hidden; border-radius: var(--radius-control); background: var(--color-surface-subtle); }
+.segment-review img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+.segment-review figcaption { padding: 8px 12px; color: var(--color-text-secondary); font-size: 12px; }
+
+@media (max-width: 720px) {
+  .segment-review { grid-template-columns: 1fr; gap: 8px; }
+  .segment-review figure { width: min(100%, 260px); }
+}

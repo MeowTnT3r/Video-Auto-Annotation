@@ -1,5 +1,5 @@
 <template>
-  <section class="search-page" aria-labelledby="search-workspace-heading">
+  <section ref="searchPage" class="search-page" aria-labelledby="search-workspace-heading">
     <header class="search-intro">
       <div>
         <p class="eyebrow">知识库</p>
@@ -123,28 +123,17 @@
         </div>
 
         <div class="result-list">
-          <article v-for="result in store.results" :key="result.annotationId" class="search-result">
-            <header>
-              <div>
-                <h4>{{ result.fileName }}</h4>
-                <span>标注记录 {{ result.annotationId }}</span>
-              </div>
-              <span class="relevance-value">相关度 {{ result.relevance.toFixed(4) }}</span>
-            </header>
-            <ul>
-              <li v-for="(hit, index) in result.hits" :key="`${hit.granularity}-${hit.segment_index ?? index}`">
-                <div class="hit-heading">
-                  <span class="granularity-label">{{ hit.granularity === 'video' ? '视频级命中' : '分段级命中' }}</span>
-                  <span v-if="hit.granularity === 'segment'" class="time-range">{{ formatTimeRange(hit.start_seconds, hit.end_seconds) }}</span>
-                  <span v-else class="time-range">整段摘要匹配</span>
-                </div>
-                <p v-if="hit.granularity === 'segment'">{{ hit.segment_description || '该分段暂缺描述' }}</p>
-                <div class="source-list" aria-label="召回来源">
-                  <span v-for="source in hit.sources" :key="source">{{ source === 'vector' ? '语义召回' : '关键词召回' }}</span>
-                </div>
-              </li>
-            </ul>
-          </article>
+          <VideoResultCard
+            v-for="result in store.results"
+            :key="result.annotationId"
+            :result="result"
+            :detail="store.annotationDetails[result.annotationId]"
+            :detail-loading="store.detailLoading[result.annotationId]"
+            :detail-error="store.detailErrors[result.annotationId]"
+            :return-to="route.fullPath"
+            @open-detail="rememberSearchPosition"
+            @retry-detail="store.retryAnnotationDetail(result.annotationId)"
+          />
         </div>
       </section>
 
@@ -157,18 +146,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
 
+import VideoResultCard from '@/components/VideoResultCard.vue'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import type { KnowledgeSearchCriteria, SearchGranularity } from '@/types'
-import { formatTimeRange } from '@/utils/presentation'
 
 type SearchMode = 'search' | 'match'
 
 const route = useRoute()
 const router = useRouter()
 const store = useKnowledgeStore()
+const searchPage = ref<HTMLElement>()
 const form = reactive({ q: '', tags: '', minDuration: '', maxDuration: '', limit: '10', granularity: '' })
 const errors = reactive({ q: '', duration: '' })
 const mode = computed<SearchMode>(() => route.query.mode === 'match' ? 'match' : 'search')
@@ -254,7 +244,16 @@ async function runRouteSearch() {
     return
   }
   const criteria = criteriaFromForm()
-  if (criteria) await store.search(criteria)
+  if (criteria) {
+    await store.search(criteria)
+    const scrollPosition = store.consumeScrollPosition(route.fullPath)
+    if (scrollPosition !== undefined) {
+      await nextTick()
+      const container = searchPage.value?.closest<HTMLElement>('.workspace-content')
+      if (container) container.scrollTo({ top: scrollPosition, behavior: 'auto' })
+      else window.scrollTo({ top: scrollPosition, behavior: 'auto' })
+    }
+  }
   else store.reset()
 }
 
@@ -262,13 +261,13 @@ async function submitSearch() {
   const criteria = criteriaFromForm()
   if (!criteria) return
   const target = router.resolve({ name: 'Search', query: queryFromCriteria(criteria) })
-  if (target.fullPath === route.fullPath) await store.search(criteria)
+  if (target.fullPath === route.fullPath) await store.search(criteria, true)
   else await router.push(target)
 }
 
 function retrySearch() {
   const criteria = criteriaFromForm()
-  if (criteria) void store.search(criteria)
+  if (criteria) void store.search(criteria, true)
 }
 
 function clearFilters() {
@@ -280,6 +279,11 @@ function switchMode(nextMode: SearchMode) {
   if (nextMode === 'match') query.mode = 'match'
   else delete query.mode
   void router.push({ name: 'Search', query })
+}
+
+function rememberSearchPosition() {
+  const container = searchPage.value?.closest<HTMLElement>('.workspace-content')
+  store.rememberScrollPosition(route.fullPath, container?.scrollTop ?? window.scrollY)
 }
 
 watch(

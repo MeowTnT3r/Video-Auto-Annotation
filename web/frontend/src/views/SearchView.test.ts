@@ -1,13 +1,14 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import naive from 'naive-ui'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { defineComponent } from 'vue'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import axe from 'axe-core'
 
-import { knowledgeApi } from '@/api'
+import { annotationsApi, knowledgeApi } from '@/api'
 import SearchView from '@/views/SearchView.vue'
-import type { KnowledgeSearchResponse, KnowledgeSearchResult } from '@/types'
+import type { KnowledgeSearchResponse, KnowledgeSearchResult, VideoAnnotation } from '@/types'
 
 const videoHit = (overrides: Partial<KnowledgeSearchResult> = {}): KnowledgeSearchResult => ({
   annotation_id: 42,
@@ -31,15 +32,51 @@ const searchResponse = (overrides: Partial<KnowledgeSearchResponse> = {}): Knowl
   ...overrides,
 })
 
+const annotationDetail = (overrides: Partial<VideoAnnotation> = {}): VideoAnnotation => ({
+  id: 42,
+  task_id: 7,
+  file_name: 'street.mp4',
+  file_path: 'D:/videos/street.mp4',
+  status: 'completed',
+  description: '雨后的城市街道，行人穿过斑马线。',
+  tags: ['城市', '雨天'],
+  duration_seconds: 24,
+  is_abnormal: false,
+  abnormality_reason: null,
+  confidence_scores: null,
+  segments: [{ start_seconds: 8, end_seconds: 14.5, description: '行人撑伞穿过街道' }],
+  keyframes: [{
+    frame_idx: 120,
+    timestamp_sec: 12,
+    thumbnail_url: '/api/annotations/video/42/keyframes/frame-000120.jpg',
+  }],
+  provider_name: 'MiMo-V2.5',
+  indexed: true,
+  processing_timestamp: '2026-08-17T08:00:00Z',
+  error_message: null,
+  ...overrides,
+})
+
 async function mountSearch(path = '/search') {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/search', name: 'Search', component: SearchView }],
+    routes: [
+      { path: '/search', name: 'Search', component: SearchView },
+      {
+        path: '/annotations/:id',
+        name: 'AnnotationDetail',
+        component: defineComponent({ template: '<main><h2>标注记录详情</h2></main>' }),
+      },
+    ],
   })
   await router.push(path)
   await router.isReady()
 
-  const wrapper = mount(SearchView, {
+  const host = defineComponent({
+    components: { RouterView },
+    template: '<main class="workspace-content"><router-view /></main>',
+  })
+  const wrapper = mount(host, {
     attachTo: document.body,
     global: { plugins: [createPinia(), router, naive] },
   })
@@ -50,6 +87,255 @@ async function mountSearch(path = '/search') {
 describe('知识库检索路由流程', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: annotationDetail(),
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+  })
+
+  it('同一标注记录只补取一次详情并展示真实关键帧、标签与时长', async () => {
+    vi.spyOn(knowledgeApi, 'search').mockResolvedValue({
+      data: searchResponse({
+        total: 2,
+        results: [
+          videoHit(),
+          videoHit({
+            granularity: 'segment',
+            relevance: 0.026,
+            segment_index: 0,
+            start_seconds: 8,
+            end_seconds: 14.5,
+            segment_description: '行人撑伞穿过街道',
+            sources: ['fts'],
+          }),
+        ],
+      }),
+    } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+
+    const { wrapper } = await mountSearch('/search?q=雨天街道')
+
+    expect(annotationsApi.get).toHaveBeenCalledTimes(1)
+    expect(annotationsApi.get).toHaveBeenCalledWith(42)
+    expect(wrapper.get('img[alt="street.mp4 的关键帧，12.0 秒"]').attributes('src'))
+      .toBe('/api/annotations/video/42/keyframes/frame-000120.jpg')
+    expect(wrapper.text()).toContain('城市')
+    expect(wrapper.text()).toContain('雨天')
+    expect(wrapper.text()).toContain('24.0 秒')
+    expect(wrapper.text()).toContain('雨后的城市街道，行人穿过斑马线。')
+  })
+
+  it('详情补取限制并发并在重复搜索时复用会话缓存', async () => {
+    const ids = [1, 2, 3, 4, 5, 6]
+    vi.spyOn(knowledgeApi, 'search').mockResolvedValue({
+      data: searchResponse({
+        total: ids.length,
+        results: ids.map((id) => videoHit({ annotation_id: id, file_name: `video-${id}.mp4` })),
+      }),
+    } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+
+    let active = 0
+    let maximumActive = 0
+    const resolvers = new Map<number, () => void>()
+    vi.spyOn(annotationsApi, 'get').mockImplementation((id) => new Promise((resolve) => {
+      active += 1
+      maximumActive = Math.max(maximumActive, active)
+      resolvers.set(id, () => {
+        active -= 1
+        const response = { data: annotationDetail({ id, file_name: `video-${id}.mp4` }) } as Awaited<ReturnType<typeof annotationsApi.get>>
+        resolve(response)
+      })
+    }))
+
+    const { router } = await mountSearch('/search?q=街道')
+
+    expect(annotationsApi.get).toHaveBeenCalledTimes(4)
+    expect(maximumActive).toBe(4)
+
+    resolvers.get(1)?.()
+    await flushPromises()
+    expect(annotationsApi.get).toHaveBeenCalledTimes(5)
+
+    resolvers.get(2)?.()
+    await flushPromises()
+    expect(annotationsApi.get).toHaveBeenCalledTimes(6)
+
+    for (const id of [3, 4, 5, 6]) resolvers.get(id)?.()
+    await flushPromises()
+
+    await router.push('/search?q=雨后街道')
+    await flushPromises()
+
+    expect(annotationsApi.get).toHaveBeenCalledTimes(6)
+  })
+
+  it('缺失缩略图使用稳定空媒体且单个富化失败不抹掉其他结果', async () => {
+    vi.spyOn(knowledgeApi, 'search').mockResolvedValue({
+      data: searchResponse({
+        total: 2,
+        results: [
+          videoHit(),
+          videoHit({ annotation_id: 77, file_name: 'riverside.mp4', relevance: 0.02 }),
+        ],
+      }),
+    } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+    const getDetail = vi.spyOn(annotationsApi, 'get').mockImplementation((id) => {
+      if (id === 77) return Promise.reject(new Error('detail unavailable'))
+      return Promise.resolve({
+        data: annotationDetail({ keyframes: [] }),
+      } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    })
+
+    const { wrapper } = await mountSearch('/search?q=空镜头')
+
+    expect(wrapper.get('[role="img"][aria-label="street.mp4 没有可用关键帧"]').text())
+      .toContain('暂无关键帧')
+    expect(wrapper.text()).toContain('street.mp4')
+    expect(wrapper.text()).toContain('riverside.mp4')
+    expect(wrapper.get('[role="alert"]').text()).toContain('详情补充失败')
+    expect(wrapper.text()).toContain('相关度 0.0200')
+
+    getDetail.mockResolvedValue({
+      data: annotationDetail({ id: 77, file_name: 'riverside.mp4' }),
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    await wrapper.get('button[aria-label="重新补充 riverside.mp4 的详情"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('img[alt="riverside.mp4 的关键帧，12.0 秒"]').attributes('src'))
+      .toBe('/api/annotations/video/42/keyframes/frame-000120.jpg')
+    expect(getDetail).toHaveBeenCalledTimes(3)
+  })
+
+  it('多个分段命中共享时间轴且选择后同步描述与最近关键帧', async () => {
+    vi.spyOn(knowledgeApi, 'search').mockResolvedValue({
+      data: searchResponse({
+        total: 3,
+        results: [
+          videoHit(),
+          videoHit({
+            granularity: 'segment',
+            relevance: 0.029,
+            segment_index: 0,
+            start_seconds: 2,
+            end_seconds: 6,
+            segment_description: '车辆驶入雨中街道',
+          }),
+          videoHit({
+            granularity: 'segment',
+            relevance: 0.027,
+            segment_index: 1,
+            start_seconds: 18,
+            end_seconds: 24,
+            segment_description: '行人撑伞穿过斑马线',
+          }),
+        ],
+      }),
+    } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+    vi.spyOn(annotationsApi, 'get').mockResolvedValue({
+      data: annotationDetail({
+        duration_seconds: 30,
+        keyframes: [
+          { frame_idx: 30, timestamp_sec: 3, thumbnail_url: '/api/keyframes/30.jpg' },
+          { frame_idx: 210, timestamp_sec: 21, thumbnail_url: '/api/keyframes/210.jpg' },
+        ],
+      }),
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+
+    const { wrapper } = await mountSearch('/search?q=雨中街道')
+
+    expect(wrapper.text()).toContain('视频级命中')
+    expect(wrapper.text()).toContain('整段摘要匹配')
+    expect(wrapper.findAll('button[aria-label^="选择分段 "]')).toHaveLength(2)
+
+    await wrapper.get('button[aria-label="选择分段 2，18 秒至 24 秒，行人撑伞穿过斑马线"]').trigger('click')
+
+    const review = wrapper.get('[aria-live="polite"]')
+    expect(review.text()).toContain('行人撑伞穿过斑马线')
+    expect(review.text()).toContain('最近关键帧 21 秒')
+    expect(review.get('img').attributes('src')).toBe('/api/keyframes/210.jpg')
+  })
+
+  it('重复搜索改变命中分段集合时重置时间轴选择', async () => {
+    const segmentHit = (index: number, start: number, end: number, description: string) => videoHit({
+      granularity: 'segment',
+      segment_index: index,
+      start_seconds: start,
+      end_seconds: end,
+      segment_description: description,
+    })
+    vi.spyOn(knowledgeApi, 'search')
+      .mockResolvedValueOnce({
+        data: searchResponse({
+          total: 2,
+          results: [
+            segmentHit(0, 2, 6, '车辆驶入雨中街道'),
+            segmentHit(1, 18, 24, '行人撑伞穿过斑马线'),
+          ],
+        }),
+      } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+      .mockResolvedValueOnce({
+        data: searchResponse({
+          results: [segmentHit(2, 26, 29, '雨后街道恢复安静')],
+        }),
+      } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+
+    const { wrapper, router } = await mountSearch('/search?q=雨中街道')
+    await wrapper.get('button[aria-label="选择分段 2，18 秒至 24 秒，行人撑伞穿过斑马线"]').trigger('click')
+
+    await router.push('/search?q=雨后街道')
+    await flushPromises()
+
+    const remainingSegment = wrapper.get('button[aria-label="选择分段 1，26 秒至 29 秒，雨后街道恢复安静"]')
+    expect(remainingSegment.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[aria-live="polite"]').text()).toContain('雨后街道恢复安静')
+  })
+
+  it('从结果进入详情后浏览器返回会恢复查询、结果与原滚动位置', async () => {
+    const search = vi.spyOn(knowledgeApi, 'search').mockResolvedValue({
+      data: searchResponse(),
+    } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+    const scrollTo = vi.spyOn(HTMLElement.prototype, 'scrollTo').mockImplementation(() => undefined)
+    const originalPath = '/search?q=雨天街道&tags=城市&tags=雨天'
+    const { wrapper, router } = await mountSearch(originalPath)
+    const scrollContainer = wrapper.get('.workspace-content').element as HTMLElement
+    scrollContainer.scrollTop = 640
+
+    await wrapper.get('a[aria-label="查看 street.mp4 的完整标注记录"]').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.name).toBe('AnnotationDetail')
+    expect(router.currentRoute.value.params.id).toBe('42')
+    expect(router.currentRoute.value.query.return_to).toBe(originalPath)
+    expect(wrapper.text()).toContain('标注记录详情')
+
+    router.back()
+    await flushPromises()
+
+    expect(router.currentRoute.value.query).toEqual({ q: '雨天街道', tags: ['城市', '雨天'] })
+    expect(wrapper.text()).toContain('street.mp4')
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(annotationsApi.get).toHaveBeenCalledTimes(1)
+    expect(scrollTo).toHaveBeenCalledWith({ top: 640, behavior: 'auto' })
+  })
+
+  it('富媒体结果与可交互时间轴没有明显的自动可访问性违规', async () => {
+    vi.spyOn(knowledgeApi, 'search').mockResolvedValue({
+      data: searchResponse({
+        results: [videoHit({
+          granularity: 'segment',
+          segment_index: 0,
+          start_seconds: 8,
+          end_seconds: 14.5,
+          segment_description: '行人撑伞穿过街道',
+        })],
+      }),
+    } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+
+    const { wrapper } = await mountSearch('/search?q=雨天街道')
+    const report = await axe.run(wrapper.element, {
+      rules: { 'color-contrast': { enabled: false } },
+    })
+
+    expect(report.violations.map((violation) => violation.id)).toEqual([])
   })
 
   it('提交筛选后写入路由并合并同一标注记录的双粒度命中', async () => {
@@ -124,15 +410,16 @@ describe('知识库检索路由流程', () => {
       granularity: 'segment',
     }, expect.any(AbortSignal))
 
-    const resultCards = wrapper.findAll('article')
-    expect(resultCards).toHaveLength(2)
-    expect(resultCards[0].text()).toContain('street.mp4')
-    expect(resultCards[0].text()).toContain('视频级命中')
-    expect(resultCards[0].text()).toContain('分段级命中')
-    expect(resultCards[0].text()).toContain('8 秒至 14.5 秒')
-    expect(resultCards[0].text()).toContain('行人撑伞穿过街道')
-    expect(resultCards[0].text()).toContain('语义召回')
-    expect(resultCards[0].text()).toContain('关键词召回')
+    const detailLinks = wrapper.findAll('a[aria-label$="的完整标注记录"]')
+    expect(detailLinks).toHaveLength(2)
+    const firstCardText = detailLinks[0].element.closest('article')?.textContent ?? ''
+    expect(firstCardText).toContain('street.mp4')
+    expect(firstCardText).toContain('视频级命中')
+    expect(firstCardText).toContain('分段级命中')
+    expect(firstCardText).toContain('8 秒至 14.5 秒')
+    expect(firstCardText).toContain('行人撑伞穿过街道')
+    expect(firstCardText).toContain('语义召回')
+    expect(firstCardText).toContain('关键词召回')
   })
 
   it('非法时长范围在客户端阻止请求并把错误放在筛选字段旁', async () => {

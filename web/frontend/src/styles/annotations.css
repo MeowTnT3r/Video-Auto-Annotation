@@ -79,21 +79,7 @@
 .segment-list li { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 16px; padding: 14px 16px; border-radius: var(--radius-control); background: var(--color-surface-secondary); }
 .segment-list span { color: var(--color-accent-strong); font-size: 12px; font-weight: 700; }
 .segment-list p { margin: 0; color: var(--color-text-secondary); line-height: 1.55; }
-.segment-timeline { display: grid; gap: 16px; }
-.segment-timeline__track { position: relative; margin: 0 8px; border-block: 1px solid var(--color-border-subtle); background: var(--color-surface-secondary); }
-.segment-timeline__segment { position: absolute; min-width: 40px; height: 40px; overflow: visible; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface-subtle); color: var(--color-text-secondary); cursor: pointer; }
-.segment-timeline__segment.is-selected { z-index: var(--layer-ambient); border-color: var(--color-accent); background: var(--color-accent); color: var(--color-canvas); font-weight: 700; }
-.segment-timeline__segment:focus-visible { z-index: var(--layer-content); outline: 3px solid var(--color-accent); outline-offset: 3px; }
-.segment-timeline__keyframe { position: absolute; bottom: 7px; width: 2px; height: 12px; background: var(--color-text-primary); transform: translateX(-1px); }
-.segment-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 260px); align-items: center; gap: 24px; padding: 16px; border-left: 3px solid var(--color-accent); border-radius: var(--radius-control); background: var(--color-surface-secondary); }
-.segment-review strong, .segment-review span { display: block; }
-.segment-review strong { color: var(--color-text-primary); }
-.segment-review span { margin-top: 4px; color: var(--color-accent-strong); font-size: 12px; }
-.segment-review p { margin: 12px 0 0; color: var(--color-text-secondary); line-height: 1.55; }
-.segment-review figure { margin: 0; overflow: hidden; border-radius: var(--radius-control); background: var(--color-surface-subtle); }
-.segment-review img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
-.segment-review figcaption { padding: 8px 12px; color: var(--color-text-secondary); font-size: 12px; }
 @keyframes annotation-pulse { to { opacity: .5; } }
 @media (max-width: 1100px) { .annotation-row { grid-template-columns: minmax(0, 1fr) auto; } .annotation-facts { grid-row: 2; } .annotation-row__status { grid-column: 2; grid-row: 1 / span 2; } }
-@media (max-width: 720px) { .annotation-toolbar, .annotation-detail__header { align-items: stretch; flex-direction: column; gap: 20px; } .annotation-actions { width: 100%; } .annotation-row { grid-template-columns: 1fr; gap: 18px; } .annotation-facts, .annotation-row__status { grid-column: 1; grid-row: auto; } .annotation-row__status { justify-items: start; grid-template-columns: 1fr auto auto; align-items: center; } .annotation-detail { padding: 20px; } .detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .segment-list li, .segment-time-fields { grid-template-columns: 1fr; gap: 6px; } .segment-editor__row { grid-template-columns: 1fr; } .segment-editor__row > button { grid-column: 1; grid-row: auto; justify-self: start; } .segment-review { grid-template-columns: 1fr; gap: 8px; } .segment-review figure { width: min(100%, 260px); } .delete-confirmation { align-items: stretch; flex-direction: column; } .confirmation-actions { justify-content: flex-end; } }
+@media (max-width: 720px) { .annotation-toolbar, .annotation-detail__header { align-items: stretch; flex-direction: column; gap: 20px; } .annotation-actions { width: 100%; } .annotation-row { grid-template-columns: 1fr; gap: 18px; } .annotation-facts, .annotation-row__status { grid-column: 1; grid-row: auto; } .annotation-row__status { justify-items: start; grid-template-columns: 1fr auto auto; align-items: center; } .annotation-detail { padding: 20px; } .detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .segment-list li, .segment-time-fields { grid-template-columns: 1fr; gap: 6px; } .segment-editor__row { grid-template-columns: 1fr; } .segment-editor__row > button { grid-column: 1; grid-row: auto; justify-self: start; } .delete-confirmation { align-items: stretch; flex-direction: column; } .confirmation-actions { justify-content: flex-end; } }
 @media (prefers-reduced-motion: reduce) { .annotation-skeleton { animation: none; } }

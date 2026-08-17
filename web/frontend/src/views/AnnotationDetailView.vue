@@ -180,9 +180,14 @@ import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presen
 const props = defineProps<{ id: string }>()
 const route = useRoute()
 const taskId = parsePositiveInteger(route.query.task)
+const returnToSearch = computed(() => {
+  const returnTo = route.query.return_to
+  return typeof returnTo === 'string' && returnTo.startsWith('/search') ? returnTo : null
+})
 const fromTaskId = parsePositiveInteger(route.query.fromTask)
-const returnLabel = computed(() => fromTaskId ? '返回任务详情' : '返回标注记录')
+const returnLabel = computed(() => returnToSearch.value ? '返回检索结果' : fromTaskId ? '返回任务详情' : '返回标注记录')
 const returnTarget = computed<RouteLocationRaw>(() => {
+  if (returnToSearch.value) return returnToSearch.value
   if (!fromTaskId) return { name: 'Annotations', query: taskId ? { task: taskId } : {} }
   const taskFilter = Array.isArray(route.query.taskFilter) ? route.query.taskFilter[0] : route.query.taskFilter
   const taskAnnotation = parsePositiveInteger(route.query.taskAnnotation)
