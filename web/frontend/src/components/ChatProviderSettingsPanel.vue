@@ -127,13 +127,14 @@
         <label class="field-control is-wide">
           <span>API Key</span>
           <input
-            v-model="configuration.apiKey"
+            :value="configuration.apiKey.value"
             name="chat_api_key"
             type="password"
             autocomplete="new-password"
             :disabled="saving"
             :aria-invalid="showValidation && Boolean(validationErrors.apiKey)"
             aria-describedby="chat-api-key-help chat-api-key-error"
+            @input="editApiKey"
           />
           <small id="chat-api-key-help">掩码表示现有密钥未修改；只有输入新明文时才会替换。</small>
           <small
@@ -148,13 +149,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import { settingsApi } from '@/api'
+import { useLatestRequestController } from '@/composables/useLatestRequestController'
 import {
   CHAT_PROVIDER_KEYS,
   chatProviderFieldForError,
-  isMaskedChatApiKey,
   redactChatProviderFeedback,
   readChatProviderConfiguration,
   validateChatProviderConfiguration,
@@ -166,7 +167,7 @@ import { apiErrorMessage, isCancelledRequest } from '@/utils/apiErrors'
 const configuration = reactive<ChatProviderConfiguration>({
   baseUrl: '',
   model: '',
-  apiKey: '',
+  apiKey: { state: 'missing', value: '' },
   timeoutSeconds: '60',
 })
 const loaded = ref(false)
@@ -182,32 +183,39 @@ const validationErrors = computed(() => ({
   ...clientValidationErrors.value,
   ...serverFieldErrors,
 }))
-let loadController: AbortController | undefined
-let saveController: AbortController | undefined
+const loadRequest = useLatestRequestController()
+const saveRequest = useLatestRequestController()
 
 async function loadConfiguration() {
   if (saving.value) return
-  loadController?.abort()
-  const controller = new AbortController()
-  loadController = controller
+  const controller = loadRequest.begin()
   loading.value = true
   loadError.value = ''
   try {
     const { data } = await settingsApi.list(controller.signal)
-    if (controller.signal.aborted || loadController !== controller) return
+    if (!loadRequest.isCurrent(controller)) return
     Object.assign(configuration, readChatProviderConfiguration(data.settings))
     loaded.value = true
     saveError.value = ''
     saveSuccess.value = ''
     showValidation.value = false
   } catch (error) {
-    if (!isCancelledRequest(error) && loadController === controller) {
-      loadError.value = apiErrorMessage(error, '无法读取对话 Provider 设置，请稍后重试。')
+    if (!isCancelledRequest(error) && loadRequest.isCurrent(controller)) {
+      loadError.value = redactChatProviderFeedback(
+        apiErrorMessage(error, '无法读取对话 Provider 设置，请稍后重试。'),
+        configuration.apiKey.value,
+      )
     }
   } finally {
-    if (loadController === controller) loadController = undefined
-    loading.value = false
+    if (loadRequest.finish(controller)) loading.value = false
   }
+}
+
+function editApiKey(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  configuration.apiKey = value
+    ? { state: 'replacement', value }
+    : { state: 'missing', value: '' }
 }
 
 async function saveConfiguration() {
@@ -220,38 +228,43 @@ async function saveConfiguration() {
   saving.value = true
   saveError.value = ''
   saveSuccess.value = ''
-  const controller = new AbortController()
-  saveController = controller
+  const submission = Object.freeze({
+    baseUrl: configuration.baseUrl.trim(),
+    model: configuration.model.trim(),
+    timeoutSeconds: String(configuration.timeoutSeconds).trim(),
+    apiKey: configuration.apiKey.state === 'replacement' ? configuration.apiKey.value : null,
+  })
+  const controller = saveRequest.begin()
   try {
     await settingsApi.update(
       CHAT_PROVIDER_KEYS.baseUrl,
-      { value: configuration.baseUrl.trim() },
+      { value: submission.baseUrl },
       controller.signal,
     )
     await settingsApi.update(
       CHAT_PROVIDER_KEYS.model,
-      { value: configuration.model.trim() },
+      { value: submission.model },
       controller.signal,
     )
     await settingsApi.update(
       CHAT_PROVIDER_KEYS.timeoutSeconds,
-      { value: String(configuration.timeoutSeconds).trim() },
+      { value: submission.timeoutSeconds },
       controller.signal,
     )
-    if (configuration.apiKey && !isMaskedChatApiKey(configuration.apiKey)) {
+    if (submission.apiKey !== null) {
       const { data } = await settingsApi.update(
         CHAT_PROVIDER_KEYS.apiKey,
-        { value: configuration.apiKey },
+        { value: submission.apiKey },
         controller.signal,
       )
-      configuration.apiKey = data.value ?? '***'
+      configuration.apiKey = { state: 'saved', value: data.value || '***' }
     }
     saveSuccess.value = '对话 Provider 设置已保存。'
   } catch (error) {
     if (!isCancelledRequest(error)) {
       const message = redactChatProviderFeedback(
         apiErrorMessage(error, '无法保存对话 Provider 设置，请稍后重试。'),
-        configuration.apiKey,
+        submission.apiKey ?? configuration.apiKey.value,
       )
       const field = chatProviderFieldForError(message)
       if (field) {
@@ -262,14 +275,9 @@ async function saveConfiguration() {
       }
     }
   } finally {
-    if (saveController === controller) saveController = undefined
-    saving.value = false
+    if (saveRequest.finish(controller)) saving.value = false
   }
 }
 
 onMounted(loadConfiguration)
-onBeforeUnmount(() => {
-  loadController?.abort()
-  saveController?.abort()
-})
 </script>

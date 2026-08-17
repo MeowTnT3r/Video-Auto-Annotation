@@ -115,6 +115,27 @@ describe('对话 Provider 设置路由流程', () => {
     expect(chatSection).not.toContain(replacement)
   })
 
+  it('新密钥保存成功后恢复为掩码且后续保存不会重复提交明文', async () => {
+    const replacement = 'replacement-chat-secret'
+    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
+      data: setting(20, key, key === 'chat_api_key' ? 'rep********ret' : data.value, key === 'chat_api_key'),
+    } as Awaited<ReturnType<typeof settingsApi.update>>))
+    const wrapper = await mountSettings()
+
+    await wrapper.get('input[name="chat_api_key"]').setValue(replacement)
+    await wrapper.get('button[data-testid="save-chat-provider"]').trigger('click')
+    await flushPromises()
+
+    expect((wrapper.get('input[name="chat_api_key"]').element as HTMLInputElement).value)
+      .toBe('rep********ret')
+    expect(wrapper.get('[data-testid="chat-provider-save-success"]').text())
+      .toContain('对话 Provider 设置已保存')
+
+    await wrapper.get('button[data-testid="save-chat-provider"]').trigger('click')
+    await flushPromises()
+    expect(update.mock.calls.filter(([key]) => key === 'chat_api_key')).toHaveLength(1)
+  })
+
   it('地址、模型与超时无效时在字段附近提示且不发送保存请求', async () => {
     const update = vi.spyOn(settingsApi, 'update')
     const wrapper = await mountSettings()
@@ -182,12 +203,18 @@ describe('对话 Provider 设置路由流程', () => {
 
     const visionModel = wrapper.get('input[name="presets.0.model"]')
     await visionModel.setValue('vision-unsaved')
-    vi.mocked(settingsApi.list).mockRejectedValueOnce(new Error('对话区段暂时不可用'))
+    vi.mocked(settingsApi.list).mockRejectedValueOnce(
+      new Error('对话区段暂时不可用 Authorization: Bearer load-secret'),
+    )
     await wrapper.get('button[data-testid="reload-chat-provider"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('[data-testid="chat-provider-load-error"]').text())
       .toContain('对话区段暂时不可用')
+    expect(wrapper.get('[data-testid="chat-provider-load-error"]').text())
+      .toContain('Authorization: Bearer ***')
+    expect(wrapper.get('[data-testid="chat-provider-load-error"]').text())
+      .not.toContain('load-secret')
     expect((visionModel.element as HTMLInputElement).value).toBe('vision-unsaved')
     expect(visionModel.attributes('disabled')).toBeUndefined()
   })

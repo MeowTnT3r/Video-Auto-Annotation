@@ -53,6 +53,14 @@ import { CHAT_PROVIDER_FIELD_LABELS } from '@/utils/chatProviderSettings'
 const route = useRoute()
 const isChat = computed(() => route.meta.capability === 'chat')
 const { status: chatProviderStatus, loadStatus } = useChatProviderStatus()
+const CHAT_STATUS_LABELS: Record<typeof chatProviderStatus.value.state, string> = {
+  idle: '正在检查配置',
+  loading: '正在检查配置',
+  ready: '配置已就绪',
+  missing: '需要配置',
+  invalid: '需要配置',
+  error: '配置状态未知',
+}
 const content = computed(() => route.meta.capability === 'chat'
   ? {
       icon: ChatbubbleEllipsesOutline,
@@ -66,10 +74,7 @@ const content = computed(() => route.meta.capability === 'chat'
     })
 const statusLabel = computed(() => {
   if (!isChat.value) return '入口已就绪'
-  if (chatProviderStatus.value.state === 'ready') return '配置已就绪'
-  if (chatProviderStatus.value.state === 'loading') return '正在检查配置'
-  if (chatProviderStatus.value.state === 'error') return '配置状态未知'
-  return '需要配置'
+  return CHAT_STATUS_LABELS[chatProviderStatus.value.state]
 })
 
 onMounted(() => {

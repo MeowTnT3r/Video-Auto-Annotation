@@ -19,9 +19,14 @@ export type ChatProviderField = keyof typeof CHAT_PROVIDER_KEYS
 export interface ChatProviderConfiguration {
   baseUrl: string
   model: string
-  apiKey: string
+  apiKey: ChatProviderApiKey
   timeoutSeconds: string
 }
+
+export type ChatProviderApiKey =
+  | Readonly<{ state: 'missing'; value: '' }>
+  | Readonly<{ state: 'saved'; value: string }>
+  | Readonly<{ state: 'replacement'; value: string }>
 
 export type ChatProviderFieldErrors = Partial<Record<ChatProviderField, string>>
 
@@ -37,19 +42,15 @@ function settingValue(settings: readonly Setting[], key: string): string {
 export function readChatProviderConfiguration(
   settings: readonly Setting[],
 ): ChatProviderConfiguration {
+  const apiKey = settingValue(settings, CHAT_PROVIDER_KEYS.apiKey)
   return {
     baseUrl: settingValue(settings, CHAT_PROVIDER_KEYS.baseUrl),
     model: settingValue(settings, CHAT_PROVIDER_KEYS.model),
-    apiKey: settingValue(settings, CHAT_PROVIDER_KEYS.apiKey),
+    apiKey: apiKey
+      ? { state: 'saved', value: apiKey }
+      : { state: 'missing', value: '' },
     timeoutSeconds: settingValue(settings, CHAT_PROVIDER_KEYS.timeoutSeconds) || '60',
   }
-}
-
-export function isMaskedChatApiKey(value: string): boolean {
-  return value.length > 0 && (
-    value.split('').every((character) => character === '*' || character === '•')
-    || /^.{3}\*{3,}.{3}$/u.test(value)
-  )
 }
 
 export function validateChatProviderConfiguration(
@@ -70,7 +71,7 @@ export function validateChatProviderConfiguration(
     }
   }
   if (!configuration.model.trim()) errors.model = '模型不能为空。'
-  if (!configuration.apiKey.trim()) errors.apiKey = 'API Key 不能为空。'
+  if (!configuration.apiKey.value.trim()) errors.apiKey = 'API Key 不能为空。'
   const timeout = Number(configuration.timeoutSeconds)
   if (!Number.isFinite(timeout) || timeout <= 0) {
     errors.timeoutSeconds = '超时必须是大于 0 的秒数。'
@@ -82,8 +83,10 @@ export function assessChatProviderConfiguration(
   settings: readonly Setting[],
 ): ChatProviderReadiness {
   const configuration = readChatProviderConfiguration(settings)
-  const missing = (['baseUrl', 'model', 'apiKey'] as ChatProviderField[])
-    .filter((field) => !configuration[field].trim())
+  const missing: ChatProviderField[] = []
+  if (!configuration.baseUrl.trim()) missing.push('baseUrl')
+  if (!configuration.model.trim()) missing.push('model')
+  if (configuration.apiKey.state === 'missing') missing.push('apiKey')
   if (missing.length > 0) return { state: 'missing', fields: missing }
   const errors = validateChatProviderConfiguration(configuration)
   return Object.keys(errors).length > 0
@@ -93,7 +96,7 @@ export function assessChatProviderConfiguration(
 
 export function redactChatProviderFeedback(message: string, apiKey: string): string {
   let redacted = message
-  if (apiKey && !isMaskedChatApiKey(apiKey)) redacted = redacted.replaceAll(apiKey, '***')
+  if (apiKey) redacted = redacted.replaceAll(apiKey, '***')
   return redacted
     .replace(/(api[_ -]?key(?:\s+(?:provided|is))?\s*[:=]\s*)[^\s,;]+/giu, '$1***')
     .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s,;]+/giu, '$1***')

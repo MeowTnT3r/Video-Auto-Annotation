@@ -1,6 +1,7 @@
-import { onBeforeUnmount, ref } from 'vue'
+import { ref } from 'vue'
 
 import { settingsApi } from '@/api'
+import { useLatestRequestController } from '@/composables/useLatestRequestController'
 import {
   assessChatProviderConfiguration,
   redactChatProviderFeedback,
@@ -15,19 +16,17 @@ export type ChatProviderStatus =
 
 export function useChatProviderStatus() {
   const status = ref<ChatProviderStatus>({ state: 'idle' })
-  let controller: AbortController | undefined
+  const request = useLatestRequestController()
 
   async function loadStatus() {
-    controller?.abort()
-    const requestController = new AbortController()
-    controller = requestController
+    const controller = request.begin()
     status.value = { state: 'loading' }
     try {
-      const { data } = await settingsApi.list(requestController.signal)
-      if (requestController.signal.aborted || controller !== requestController) return
+      const { data } = await settingsApi.list(controller.signal)
+      if (!request.isCurrent(controller)) return
       status.value = assessChatProviderConfiguration(data.settings)
     } catch (error) {
-      if (!isCancelledRequest(error) && controller === requestController) {
+      if (!isCancelledRequest(error) && request.isCurrent(controller)) {
         status.value = {
           state: 'error',
           message: redactChatProviderFeedback(
@@ -37,11 +36,9 @@ export function useChatProviderStatus() {
         }
       }
     } finally {
-      if (controller === requestController) controller = undefined
+      request.finish(controller)
     }
   }
-
-  onBeforeUnmount(() => controller?.abort())
 
   return { status, loadStatus }
 }
