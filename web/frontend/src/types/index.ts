@@ -17,7 +17,7 @@ export interface TagCreate {
 
 export interface TagUpdate {
   name?: string
-  description?: string
+  description?: string | null
   is_active?: boolean
 }
 

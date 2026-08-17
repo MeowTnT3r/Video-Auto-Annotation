@@ -76,8 +76,12 @@ class TagManager:
 
         if tag_data.name is not None:
             tag.name = validate_tag_name(tag_data.name)
-        if tag_data.description is not None:
-            tag.description = validate_tag_description(tag_data.description)
+        if "description" in tag_data.model_fields_set:
+            tag.description = (
+                validate_tag_description(tag_data.description)
+                if tag_data.description is not None
+                else None
+            )
         if tag_data.is_active is not None:
             tag.is_active = tag_data.is_active
 
