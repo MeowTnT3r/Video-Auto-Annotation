@@ -86,15 +86,18 @@ export const knowledgeApi = {
 
 // Settings
 export const settingsApi = {
-  list: () => http.get<SettingListResponse>('/settings'),
-  get: (key: string) => http.get<Setting>(`/settings/${key}`),
-  create: (data: SettingCreate) => http.post<Setting>('/settings', data),
-  update: (key: string, data: SettingUpdate) =>
-    http.put<Setting>(`/settings/${key}`, data),
-  delete: (key: string) => http.delete<MessageResponse>(`/settings/${key}`),
-  testApiKey: () => http.post<MessageResponse>('/settings/api-key/test'),
-  testProvider: (provider: string) =>
-    http.post<MessageResponse>('/settings/provider/test', { provider }),
+  list: (signal?: AbortSignal) => http.get<SettingListResponse>('/settings', { signal }),
+  get: (key: string, signal?: AbortSignal) => http.get<Setting>(`/settings/${key}`, { signal }),
+  create: (data: SettingCreate, signal?: AbortSignal) =>
+    http.post<Setting>('/settings', data, { signal }),
+  update: (key: string, data: SettingUpdate, signal?: AbortSignal) =>
+    http.put<Setting>(`/settings/${key}`, data, { signal }),
+  delete: (key: string, signal?: AbortSignal) =>
+    http.delete<MessageResponse>(`/settings/${key}`, { signal }),
+  testApiKey: (signal?: AbortSignal) =>
+    http.post<MessageResponse>('/settings/api-key/test', undefined, { signal }),
+  testProvider: (provider: string, signal?: AbortSignal) =>
+    http.post<MessageResponse>('/settings/provider/test', { provider }, { signal }),
 }
 
 // Health

@@ -6,31 +6,34 @@ import type { Setting, SettingUpdate } from '@/types'
 export const useSettingStore = defineStore('setting', () => {
   const settings = ref<Setting[]>([])
   const loading = ref(false)
+  let latestFetch = 0
 
-  async function fetchSettings() {
+  async function fetchSettings(signal?: AbortSignal) {
+    const request = ++latestFetch
     loading.value = true
     try {
-      const { data } = await settingsApi.list()
-      settings.value = data.settings
+      const { data } = await settingsApi.list(signal)
+      if (request === latestFetch && !signal?.aborted) settings.value = data.settings
     } finally {
-      loading.value = false
+      if (request === latestFetch) loading.value = false
     }
   }
 
-  async function updateSetting(key: string, value: string) {
-    const { data } = await settingsApi.update(key, { value })
+  async function updateSetting(key: string, value: string, signal?: AbortSignal) {
+    const { data } = await settingsApi.update(key, { value }, signal)
+    if (signal?.aborted) return data
     const idx = settings.value.findIndex((s) => s.key === key)
     if (idx !== -1) settings.value[idx] = data
     return data
   }
 
-  async function testApiKey() {
-    const { data } = await settingsApi.testApiKey()
+  async function testApiKey(signal?: AbortSignal) {
+    const { data } = await settingsApi.testApiKey(signal)
     return data
   }
 
-  async function testProvider(provider: string) {
-    const { data } = await settingsApi.testProvider(provider)
+  async function testProvider(provider: string, signal?: AbortSignal) {
+    const { data } = await settingsApi.testProvider(provider, signal)
     return data
   }
 

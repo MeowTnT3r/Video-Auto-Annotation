@@ -127,10 +127,10 @@ describe('视觉分析 Provider 设置路由流程', () => {
     })
     expect(submitted[0].capabilities.future_transport).toBe('keep-me')
     expect(submitted[1].api_key).toBe('***')
-    expect(update).toHaveBeenCalledWith('provider_current', { value: 'primary' })
+    expect(update).toHaveBeenCalledWith('provider_current', { value: 'primary' }, expect.any(AbortSignal))
     expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
       value: JSON.stringify(['primary', 'backup']),
-    })
+    }, expect.any(AbortSignal))
     expect(wrapper.text()).toContain('Provider 设置已保存')
     expect(wrapper.text()).not.toContain('new-primary-secret')
   })
@@ -159,10 +159,10 @@ describe('视觉分析 Provider 设置路由流程', () => {
     await wrapper.get('button[data-testid="save-provider-settings"]').trigger('click')
     await flushPromises()
 
-    expect(update).toHaveBeenCalledWith('provider_current', { value: 'backup' })
+    expect(update).toHaveBeenCalledWith('provider_current', { value: 'backup' }, expect.any(AbortSignal))
     expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
       value: JSON.stringify(['backup', 'primary']),
-    })
+    }, expect.any(AbortSignal))
     const fallbackRows = wrapper.get('[aria-label="降级链顺序"]').findAll('li')
     expect(fallbackRows[0]?.text()).toContain('backup')
     expect(fallbackRows[1]?.text()).toContain('primary')
@@ -178,7 +178,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
     await wrapper.get('button[data-testid="test-provider-1"]').trigger('click')
     await flushPromises()
 
-    expect(testProvider).toHaveBeenCalledWith('backup')
+    expect(testProvider).toHaveBeenCalledWith('backup', expect.any(AbortSignal))
     expect((wrapper.get('select[name="current-provider"]').element as HTMLSelectElement).value).toBe('primary')
     expect(update).not.toHaveBeenCalled()
     const diagnostic = wrapper.get('[data-testid="provider-diagnostic-1"]')
@@ -212,7 +212,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
     })
     expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
       value: JSON.stringify(['primary', 'backup', 'archive']),
-    })
+    }, expect.any(AbortSignal))
   })
 
   it('移除全部预置后会提示缺失配置且不会保存非法状态', async () => {
@@ -243,7 +243,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
 
     expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
       value: JSON.stringify(['primary', 'archive']),
-    })
+    }, expect.any(AbortSignal))
   })
 
   it.each([
@@ -278,7 +278,8 @@ describe('视觉分析 Provider 设置路由流程', () => {
     expect(wrapper.text()).toContain('拒绝保存 ***')
     expect(wrapper.text()).not.toContain('new-primary-secret')
     expect((wrapper.get('input[name="presets.1.model"]').element as HTMLInputElement).value).toBe('vision-backup')
-    expect(wrapper.get('button[data-testid="test-provider-1"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button[data-testid="test-provider-1"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('保存 Provider 设置后可测试当前配置')
   })
 
   it('重新加载失败时保留当前表单并使保存与诊断状态继续独立可用', async () => {
@@ -292,5 +293,103 @@ describe('视觉分析 Provider 设置路由流程', () => {
     expect((wrapper.get('input[name="presets.0.model"]').element as HTMLInputElement).value).toBe('vision-primary')
     expect(wrapper.get('button[data-testid="save-provider-settings"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('button[data-testid="test-provider-1"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('视觉 Provider 重设计后仍可单独保存既有最大并发设置', async () => {
+    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
+      data: setting(10, key, data.value),
+    } as unknown as Awaited<ReturnType<typeof settingsApi.update>>))
+    const wrapper = await mountSettings()
+
+    await wrapper.get('input[name="max_workers"]').setValue('7')
+    await wrapper.get('button[data-testid="save-max-workers"]').trigger('click')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith('max_workers', { value: '7' }, expect.any(AbortSignal))
+    expect(wrapper.text()).toContain('最大并发数已保存')
+  })
+
+  it('预置存在未保存编辑时不会用旧数据库配置给出误导诊断', async () => {
+    const testProvider = vi.spyOn(settingsApi, 'testProvider')
+    const wrapper = await mountSettings()
+
+    await wrapper.get('input[name="presets.0.model"]').setValue('unsaved-model')
+
+    expect(wrapper.get('button[data-testid="test-provider-0"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('保存 Provider 设置后可测试当前配置')
+    expect(testProvider).not.toHaveBeenCalled()
+  })
+
+  it('首次加载使用与最终路由和预置区域同构的静态骨架', async () => {
+    let resolveList!: (value: Awaited<ReturnType<typeof settingsApi.list>>) => void
+    vi.mocked(settingsApi.list).mockReturnValue(new Promise((resolve) => {
+      resolveList = resolve
+    }))
+
+    const wrapper = await mountSettings()
+
+    const skeleton = wrapper.get('[data-testid="provider-loading-skeleton"]')
+    expect(skeleton.find('.skeleton-routing').exists()).toBe(true)
+    expect(skeleton.findAll('.skeleton-preset')).toHaveLength(2)
+
+    resolveList({
+      data: { settings: settings.map((item) => ({ ...item })), total: settings.length },
+    } as Awaited<ReturnType<typeof settingsApi.list>>)
+    await flushPromises()
+  })
+
+  it('离开设置路由会取消重新加载请求以免过期响应覆盖其他页面', async () => {
+    const wrapper = await mountSettings()
+    const signals: AbortSignal[] = []
+    vi.mocked(settingsApi.list).mockImplementation((signal) => {
+      if (signal) signals.push(signal)
+      return new Promise(() => undefined)
+    })
+
+    await wrapper.get('button[data-testid="reload-provider-settings"]').trigger('click')
+    expect(signals).toHaveLength(1)
+    expect(signals[0]?.aborted).toBe(false)
+
+    wrapper.unmount()
+    expect(signals[0]?.aborted).toBe(true)
+  })
+
+  it('移除正在诊断的预置会取消请求且旧结果不会显示到其他预置', async () => {
+    let diagnosticSignal: AbortSignal | undefined
+    let resolveDiagnostic!: (value: Awaited<ReturnType<typeof settingsApi.testProvider>>) => void
+    vi.spyOn(settingsApi, 'testProvider').mockImplementation((_provider, signal) => {
+      diagnosticSignal = signal
+      return new Promise((resolve) => { resolveDiagnostic = resolve })
+    })
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="test-provider-1"]').trigger('click')
+    await wrapper.get('button[data-testid="remove-provider-1"]').trigger('click')
+    expect(diagnosticSignal?.aborted).toBe(true)
+
+    resolveDiagnostic({
+      data: { success: true, message: '不应显示到其他预置' },
+    } as Awaited<ReturnType<typeof settingsApi.testProvider>>)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid^="provider-diagnostic-"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('不应显示到其他预置')
+    expect((wrapper.get('input[name="presets.0.name"]').element as HTMLInputElement).value).toBe('primary')
+  })
+
+  it('Provider 返回的诊断消息也会遮罩疑似凭据', async () => {
+    vi.spyOn(settingsApi, 'testProvider').mockResolvedValue({
+      data: { success: false, message: '连接失败 api_key=leaked-secret Authorization: Bearer another-secret' },
+    } as Awaited<ReturnType<typeof settingsApi.testProvider>>)
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="test-provider-0"]').trigger('click')
+    await flushPromises()
+
+    const message = wrapper.get('[data-testid="provider-diagnostic-0"]').text()
+    expect(message).toContain('api_key=***')
+    expect(message).toContain('Authorization: Bearer ***')
+    expect(message).not.toContain('leaked-secret')
+    expect(message).not.toContain('another-secret')
   })
 })
