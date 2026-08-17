@@ -77,6 +77,8 @@ export const settingsApi = {
     http.put<Setting>(`/settings/${key}`, data),
   delete: (key: string) => http.delete<MessageResponse>(`/settings/${key}`),
   testApiKey: () => http.post<MessageResponse>('/settings/api-key/test'),
+  testProvider: (provider: string) =>
+    http.post<MessageResponse>('/settings/provider/test', { provider }),
 }
 
 // Health

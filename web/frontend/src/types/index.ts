@@ -141,6 +141,25 @@ export interface SettingListResponse {
   total: number
 }
 
+export interface ProviderCapabilities {
+  supports_image_base64: boolean
+  supports_image_url: boolean
+  supports_video_url: boolean
+  max_images: number
+  max_payload_bytes: number
+  [key: string]: unknown
+}
+
+export interface ProviderPreset {
+  name: string
+  type: string
+  base_url: string
+  model: string
+  api_key: string
+  capabilities: ProviderCapabilities
+  [key: string]: unknown
+}
+
 export interface MessageResponse {
   message: string
   success: boolean

@@ -29,10 +29,15 @@ export const useSettingStore = defineStore('setting', () => {
     return data
   }
 
+  async function testProvider(provider: string) {
+    const { data } = await settingsApi.testProvider(provider)
+    return data
+  }
+
   function getValue(key: string): string {
     const s = settings.value.find((s) => s.key === key)
     return s?.value ?? ''
   }
 
-  return { settings, loading, fetchSettings, updateSetting, testApiKey, getValue }
+  return { settings, loading, fetchSettings, updateSetting, testApiKey, testProvider, getValue }
 })
