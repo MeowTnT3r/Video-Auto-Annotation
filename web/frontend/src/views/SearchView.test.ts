@@ -74,7 +74,7 @@ async function mountSearch(path = '/search') {
 
   const host = defineComponent({
     components: { RouterView },
-    template: '<router-view />',
+    template: '<main class="workspace-content"><router-view /></main>',
   })
   const wrapper = mount(host, {
     attachTo: document.body,
@@ -254,14 +254,50 @@ describe('知识库检索路由流程', () => {
     expect(review.get('img').attributes('src')).toBe('/api/keyframes/210.jpg')
   })
 
+  it('重复搜索改变命中分段集合时重置时间轴选择', async () => {
+    const segmentHit = (index: number, start: number, end: number, description: string) => videoHit({
+      granularity: 'segment',
+      segment_index: index,
+      start_seconds: start,
+      end_seconds: end,
+      segment_description: description,
+    })
+    vi.spyOn(knowledgeApi, 'search')
+      .mockResolvedValueOnce({
+        data: searchResponse({
+          total: 2,
+          results: [
+            segmentHit(0, 2, 6, '车辆驶入雨中街道'),
+            segmentHit(1, 18, 24, '行人撑伞穿过斑马线'),
+          ],
+        }),
+      } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+      .mockResolvedValueOnce({
+        data: searchResponse({
+          results: [segmentHit(2, 26, 29, '雨后街道恢复安静')],
+        }),
+      } as Awaited<ReturnType<typeof knowledgeApi.search>>)
+
+    const { wrapper, router } = await mountSearch('/search?q=雨中街道')
+    await wrapper.get('button[aria-label="选择分段 2，18 秒至 24 秒，行人撑伞穿过斑马线"]').trigger('click')
+
+    await router.push('/search?q=雨后街道')
+    await flushPromises()
+
+    const remainingSegment = wrapper.get('button[aria-label="选择分段 1，26 秒至 29 秒，雨后街道恢复安静"]')
+    expect(remainingSegment.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[aria-live="polite"]').text()).toContain('雨后街道恢复安静')
+  })
+
   it('从结果进入详情后浏览器返回会恢复查询、结果与原滚动位置', async () => {
     const search = vi.spyOn(knowledgeApi, 'search').mockResolvedValue({
       data: searchResponse(),
     } as Awaited<ReturnType<typeof knowledgeApi.search>>)
-    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-    Object.defineProperty(window, 'scrollY', { configurable: true, value: 640 })
+    const scrollTo = vi.spyOn(HTMLElement.prototype, 'scrollTo').mockImplementation(() => undefined)
     const originalPath = '/search?q=雨天街道&tags=城市&tags=雨天'
     const { wrapper, router } = await mountSearch(originalPath)
+    const scrollContainer = wrapper.get('.workspace-content').element as HTMLElement
+    scrollContainer.scrollTop = 640
 
     await wrapper.get('a[aria-label="查看 street.mp4 的完整标注记录"]').trigger('click')
     await flushPromises()

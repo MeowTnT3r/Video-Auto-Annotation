@@ -1,5 +1,5 @@
 <template>
-  <section class="search-page" aria-labelledby="search-workspace-heading">
+  <section ref="searchPage" class="search-page" aria-labelledby="search-workspace-heading">
     <header class="search-intro">
       <div>
         <p class="eyebrow">知识库</p>
@@ -146,7 +146,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
 
 import VideoResultCard from '@/components/VideoResultCard.vue'
@@ -158,6 +158,7 @@ type SearchMode = 'search' | 'match'
 const route = useRoute()
 const router = useRouter()
 const store = useKnowledgeStore()
+const searchPage = ref<HTMLElement>()
 const form = reactive({ q: '', tags: '', minDuration: '', maxDuration: '', limit: '10', granularity: '' })
 const errors = reactive({ q: '', duration: '' })
 const mode = computed<SearchMode>(() => route.query.mode === 'match' ? 'match' : 'search')
@@ -248,7 +249,9 @@ async function runRouteSearch() {
     const scrollPosition = store.consumeScrollPosition(route.fullPath)
     if (scrollPosition !== undefined) {
       await nextTick()
-      window.scrollTo({ top: scrollPosition, behavior: 'auto' })
+      const container = searchPage.value?.closest<HTMLElement>('.workspace-content')
+      if (container) container.scrollTo({ top: scrollPosition, behavior: 'auto' })
+      else window.scrollTo({ top: scrollPosition, behavior: 'auto' })
     }
   }
   else store.reset()
@@ -279,7 +282,8 @@ function switchMode(nextMode: SearchMode) {
 }
 
 function rememberSearchPosition() {
-  store.rememberScrollPosition(route.fullPath, window.scrollY)
+  const container = searchPage.value?.closest<HTMLElement>('.workspace-content')
+  store.rememberScrollPosition(route.fullPath, container?.scrollTop ?? window.scrollY)
 }
 
 watch(
