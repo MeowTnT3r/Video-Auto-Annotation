@@ -163,8 +163,8 @@ describe('任务列表与创建流程', () => {
       response: {
         data: {
           detail: {
-            code: 'path_outside_allowed_roots',
-            message: '视频文件不在允许的输入目录内：D:\\private\\clip.mp4',
+            code: 'outside_allowed_roots',
+            message: 'Video file is outside the allowed input roots: D:\\private\\clip.mp4',
           },
         },
       },
@@ -177,7 +177,7 @@ describe('任务列表与创建流程', () => {
     await wrapper.get('[data-testid="submit-create-task"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="local-paths-error"]').text()).toContain('视频文件不在允许的输入目录内')
+    expect(wrapper.get('[data-testid="local-paths-error"]').text()).toContain('outside the allowed input roots')
     expect((wrapper.get('textarea[name="video-paths"]').element as HTMLTextAreaElement).value).toBe('D:\\private\\clip.mp4')
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
   })
@@ -267,9 +267,16 @@ describe('任务列表与创建流程', () => {
   })
 
   it('任务使用语义行而非横向表格且主要操作始终与所属任务相邻', async () => {
-    const originalWidth = window.innerWidth
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
-    window.dispatchEvent(new Event('resize'))
+    vi.spyOn(window, 'matchMedia').mockReturnValue({
+      matches: true,
+      media: '(max-width: 720px)',
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    } as MediaQueryList)
     const compactTask = task(24, 'processing')
     vi.mocked(tasksApi.list).mockResolvedValue({
       data: { tasks: [compactTask], total: 1 },
@@ -277,11 +284,11 @@ describe('任务列表与创建流程', () => {
     const { wrapper } = await mountTasks([compactTask])
 
     expect(wrapper.find('table').exists()).toBe(false)
+    expect(wrapper.get('.task-list').attributes('data-layout')).toBe('compact')
     const row = wrapper.get('article[data-testid="task-row"]')
     expect(row.get('[aria-label="processing-任务 的任务操作"]').text()).toContain('取消任务')
     expect(row.text()).toContain('正在处理 camera-02.mp4')
     expect(row.text()).toContain('2 / 2')
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
-    window.dispatchEvent(new Event('resize'))
+    wrapper.unmount()
   })
 })

@@ -30,7 +30,7 @@
       <span>创建任务后，可在这里查看分析进度和处理结果。</span>
       <n-button type="primary" size="small" @click="openCreatePanel($event)">创建第一个任务</n-button>
     </div>
-    <div v-else class="task-list" aria-label="任务列表">
+    <div v-else class="task-list" aria-label="任务列表" :data-layout="compactLayout ? 'compact' : 'wide'">
       <article
         v-for="task in taskStore.tasks"
         :key="task.id"
@@ -191,7 +191,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { isAxiosError } from 'axios'
 import { useRouter } from 'vue-router'
 import { useTaskStore } from '@/stores/task'
@@ -207,6 +207,7 @@ type LifecycleDefinition = {
   failure: string
   nextStatus: Task['status']
 }
+type ApiErrorInfo = { message: string; code?: string; field?: string }
 
 const router = useRouter()
 const taskStore = useTaskStore()
@@ -229,8 +230,10 @@ const deleting = ref(false)
 const deleteError = ref('')
 const cancelDeleteButton = ref<HTMLButtonElement>()
 const confirmDeleteButton = ref<HTMLButtonElement>()
+const compactLayout = ref(false)
 let deleteTrigger: HTMLElement | null = null
 let createTrigger: HTMLElement | null = null
+let compactMediaQuery: MediaQueryList | null = null
 
 const hasActiveAction = computed(() => Object.values(activeActions.value).some(Boolean))
 const lifecycleDefinitions: Record<UserLifecycleAction, LifecycleDefinition> = {
@@ -254,12 +257,30 @@ const lifecycleDefinitions: Record<UserLifecycleAction, LifecycleDefinition> = {
   },
 }
 
-function apiErrorMessage(error: unknown, fallback: string) {
-  if (!isAxiosError<{ detail?: unknown }>(error)) return fallback
+function apiErrorInfo(error: unknown, fallback: string): ApiErrorInfo {
+  if (!isAxiosError<{ detail?: unknown }>(error)) return { message: fallback }
   const detail = error.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (detail && typeof detail === 'object' && 'message' in detail && typeof detail.message === 'string') return detail.message
-  return fallback
+  if (typeof detail === 'string') return { message: detail }
+  if (detail && typeof detail === 'object' && !Array.isArray(detail) && 'message' in detail && typeof detail.message === 'string') {
+    return {
+      message: detail.message,
+      code: 'code' in detail && typeof detail.code === 'string' ? detail.code : undefined,
+    }
+  }
+  if (Array.isArray(detail)) {
+    const validationError = detail.find((item): item is { msg: string; loc?: unknown[] } => (
+      Boolean(item) && typeof item === 'object' && 'msg' in item && typeof item.msg === 'string'
+    ))
+    if (validationError) {
+      const field = validationError.loc?.at(-1)
+      return { message: validationError.msg, field: typeof field === 'string' ? field : undefined }
+    }
+  }
+  return { message: fallback }
+}
+
+function apiErrorMessage(error: unknown, fallback: string) {
+  return apiErrorInfo(error, fallback).message
 }
 
 function formatDateTime(value: string) {
@@ -369,7 +390,19 @@ function validateCreateForm() {
 }
 
 function assignCreateServerError(error: unknown) {
-  const detail = apiErrorMessage(error, '创建任务失败，请检查输入后重试。')
+  const { message: detail, code, field } = apiErrorInfo(error, '创建任务失败，请检查输入后重试。')
+  if (code) {
+    createErrors[createMode.value === 'path' ? 'paths' : 'files'] = detail
+    return
+  }
+  if (field === 'name') {
+    createErrors.name = detail
+    return
+  }
+  if (field === 'max_workers') {
+    createErrors.workers = detail
+    return
+  }
   if (detail.includes('任务名称')) {
     createErrors.name = detail
   } else if (detail.includes('并发') || detail.includes('max_workers')) {
@@ -491,7 +524,20 @@ async function runLifecycleAction(task: Task, action: UserLifecycleAction) {
   }
 }
 
-onMounted(loadTasks)
+function updateCompactLayout(mediaQuery: MediaQueryList | MediaQueryListEvent) {
+  compactLayout.value = mediaQuery.matches
+}
+
+onMounted(() => {
+  compactMediaQuery = window.matchMedia('(max-width: 720px)')
+  updateCompactLayout(compactMediaQuery)
+  compactMediaQuery.addEventListener('change', updateCompactLayout)
+  void loadTasks()
+})
+
+onBeforeUnmount(() => {
+  compactMediaQuery?.removeEventListener('change', updateCompactLayout)
+})
 </script>
 
 <style src="@/styles/tasks.css"></style>
