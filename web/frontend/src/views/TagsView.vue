@@ -1,89 +1,244 @@
 <template>
-  <div>
-    <n-space justify="space-between" align="center" style="margin-bottom: 16px">
-      <n-h2 style="margin: 0">标签管理</n-h2>
-      <n-space>
-        <n-switch v-model:value="showInactive" @update:value="tagStore.fetchTags(!showInactive)">
-          <template #checked>显示全部</template>
-          <template #unchecked>仅活跃</template>
-        </n-switch>
-        <n-button type="primary" @click="openCreateModal">添加标签</n-button>
-        <n-button @click="tagStore.fetchTags(!showInactive)">刷新</n-button>
-      </n-space>
-    </n-space>
+  <div class="tags-view">
+    <header class="tags-intro">
+      <div>
+        <h2 id="tag-list-heading" tabindex="-1">维护标签体系</h2>
+        <p>统一模型分析与人工复核使用的分类口径。停用标签不会删除既有标注记录。</p>
+      </div>
+      <n-button ref="createButtonRef" type="primary" aria-label="创建标签" @click="openCreateModal">
+        <template #icon><n-icon :component="AddOutline" /></template>
+        创建标签
+      </n-button>
+    </header>
 
-    <n-spin :show="tagStore.loading">
-      <n-empty v-if="tagStore.tags.length === 0 && !tagStore.loading" description="暂无标签">
-        <template #extra>
-          <n-button size="small" @click="openCreateModal">添加第一个标签</n-button>
-        </template>
-      </n-empty>
+    <section class="tags-workbench" aria-labelledby="tags-workbench-title">
+      <div class="tags-toolbar">
+        <div class="tags-summary">
+          <h3 id="tags-workbench-title">标签目录</h3>
+          <dl aria-label="标签数量摘要">
+            <div><dt>当前</dt><dd>{{ tagStore.tags.length }}</dd></div>
+            <div><dt>启用</dt><dd>{{ activeTagCount }}</dd></div>
+            <div><dt>系统</dt><dd>{{ systemTagCount }}</dd></div>
+          </dl>
+        </div>
+        <div class="tags-filters">
+          <label class="inactive-filter">
+            <span>显示停用标签</span>
+            <n-switch
+              v-model:value="showInactive"
+              aria-label="显示停用标签"
+              :loading="tagStore.loading"
+              :disabled="tagStore.loading"
+              @update:value="loadTags"
+            />
+          </label>
+          <n-button secondary :loading="tagStore.loading" :disabled="tagStore.loading" aria-label="刷新标签" @click="loadTags">
+            <template #icon><n-icon :component="RefreshOutline" /></template>
+            刷新
+          </n-button>
+        </div>
+      </div>
 
-      <n-grid v-else :cols="2" :x-gap="16" :y-gap="12">
-        <n-gi v-for="tag in tagStore.tags" :key="tag.id">
-          <n-card size="small" hoverable>
-            <template #header>
-              <n-space align="center">
-                <n-text strong>{{ tag.name }}</n-text>
-                <n-tag size="small" round>{{ tag.value }}</n-tag>
-                <n-tag v-if="tag.is_system" type="warning" size="small" round>系统</n-tag>
-                <n-tag v-if="!tag.is_active" type="error" size="small" round>已停用</n-tag>
-              </n-space>
-            </template>
-            <template #header-extra>
-              <n-space size="small">
-                <n-button v-if="tag.is_active" size="tiny" type="warning" quaternary @click="handleToggleActive(tag)">停用</n-button>
-                <n-button v-else size="tiny" type="success" quaternary @click="handleToggleActive(tag)">启用</n-button>
-                <n-button size="tiny" quaternary @click="openEditModal(tag)">编辑</n-button>
-                <n-popconfirm v-if="!tag.is_system" @positive-click="handleDelete(tag.id)">
-                  <template #trigger>
-                    <n-button size="tiny" type="error" quaternary>删除</n-button>
-                  </template>
-                  确定删除标签「{{ tag.name }}」？
-                </n-popconfirm>
-              </n-space>
-            </template>
-            <n-text depth="3">{{ tag.description ?? '无描述' }}</n-text>
-            <template #footer>
-              <n-text depth="3" style="font-size: 12px">更新于 {{ formatTime(tag.updated_at) }}</n-text>
-            </template>
-          </n-card>
-        </n-gi>
-      </n-grid>
-    </n-spin>
+      <n-alert v-if="loadError" class="tags-load-error" type="error" role="alert">
+        <div class="inline-feedback">
+          <span>{{ loadError }}</span>
+          <n-button text aria-label="重新加载标签" @click="loadTags">重试</n-button>
+        </div>
+      </n-alert>
+
+      <div v-if="tagStore.loading" class="tag-skeleton-list" aria-label="正在加载标签">
+        <div v-for="index in 3" :key="index" class="tag-skeleton-row" aria-hidden="true">
+          <n-skeleton height="18px" width="30%" />
+          <n-skeleton text :repeat="2" />
+          <n-skeleton height="32px" width="120px" />
+        </div>
+      </div>
+
+      <template v-else>
+        <section v-if="tagStore.tags.length === 0 && !loadError" class="tags-empty" aria-label="标签空状态">
+          <n-icon :component="PricetagsOutline" aria-hidden="true" />
+          <strong>还没有标签</strong>
+          <p>创建后可在任务中使用，帮助模型保持稳定的分类口径。</p>
+          <n-button size="small" aria-label="创建第一个标签" @click="openCreateModal">创建标签</n-button>
+        </section>
+
+        <div v-else class="tag-list" role="list" aria-label="标签列表">
+          <article
+            v-for="tag in tagStore.tags"
+            :key="tag.id"
+            class="tag-row"
+            :class="{ 'is-inactive': !tag.is_active, 'is-system': tag.is_system }"
+            role="listitem"
+            :aria-label="`${tag.name}标签信息`"
+            :aria-busy="isTagMutating(tag.id)"
+          >
+            <div class="tag-identity">
+              <div class="tag-name-line">
+                <h4>{{ tag.name }}</h4>
+                <code>{{ tag.value }}</code>
+              </div>
+              <span class="tag-updated">更新于 {{ formatTime(tag.updated_at) }}</span>
+            </div>
+
+            <p class="tag-description">{{ tag.description ?? '未填写描述' }}</p>
+
+            <div class="tag-statuses" aria-label="标签状态">
+              <span v-if="tag.is_system" class="status-label is-system">
+                <n-icon :component="ShieldCheckmarkOutline" aria-hidden="true" />
+                系统标签
+              </span>
+              <span class="status-label" :class="tag.is_active ? 'is-active' : 'is-disabled'">
+                {{ tag.is_active ? '启用中' : '已停用' }}
+              </span>
+              <span v-if="tag.is_system" class="protected-note">系统标签不能停用或删除</span>
+            </div>
+
+            <div class="tag-actions" :aria-label="`${tag.name}标签操作`">
+              <n-button
+                v-if="tag.is_active && !tag.is_system"
+                size="small"
+                quaternary
+                :aria-label="`停用标签 ${tag.name}`"
+                :loading="isTagMutating(tag.id)"
+                :disabled="isTagMutating(tag.id)"
+                @click="handleToggleActive(tag)"
+              >停用</n-button>
+              <n-button
+                v-else-if="!tag.is_system"
+                size="small"
+                quaternary
+                :aria-label="`启用标签 ${tag.name}`"
+                :loading="isTagMutating(tag.id)"
+                :disabled="isTagMutating(tag.id)"
+                @click="handleToggleActive(tag)"
+              >启用</n-button>
+              <n-button size="small" quaternary :aria-label="`编辑标签 ${tag.name}`" @click="openEditModal(tag)">编辑</n-button>
+              <n-button
+                v-if="!tag.is_system"
+                size="small"
+                type="error"
+                quaternary
+                :aria-label="`删除标签 ${tag.name}`"
+                @click="openDeleteModal(tag)"
+              >删除</n-button>
+            </div>
+
+            <p
+              v-if="tagFeedback[tag.id]"
+              class="tag-row-feedback"
+              :class="{ 'is-error': tagMutationFailed[tag.id] }"
+              :role="tagMutationFailed[tag.id] ? 'alert' : 'status'"
+              aria-live="polite"
+            >
+              {{ tagFeedback[tag.id] }}
+            </p>
+          </article>
+        </div>
+      </template>
+
+      <p v-if="listFeedback" class="list-feedback" role="status" aria-live="polite">
+        <n-icon :component="CheckmarkCircleOutline" aria-hidden="true" />
+        {{ listFeedback }}
+      </p>
+    </section>
 
     <n-modal
       v-model:show="showModal"
       preset="card"
-      :title="isEditing ? '编辑标签' : '添加标签'"
-      style="width: 500px"
+      class="tag-modal"
+      :title="isEditing ? '编辑标签' : '创建标签'"
       :mask-closable="false"
+      :closable="false"
+      @after-leave="restoreDialogFocus"
     >
-      <n-form ref="formRef" :model="formModel" :rules="formRules" label-placement="left" label-width="80">
+      <p class="modal-intro">{{ isEditing ? '修改展示名称与说明，标签取值保持不变。' : '创建可复用的分类口径，名称和取值均为必填。' }}</p>
+      <n-form ref="formRef" class="tag-form" :model="formModel" :rules="formRules" label-placement="top" @submit.prevent="handleSubmit">
+        <n-alert v-if="formError" type="error" role="alert">{{ formError }}</n-alert>
         <n-form-item label="标签名称" path="name">
-          <n-input v-model:value="formModel.name" placeholder="如：非法入侵" />
+          <n-input v-model:value="formModel.name" :input-props="{ name: 'tag-name' }" placeholder="如：非法入侵" maxlength="100" show-count />
         </n-form-item>
-        <n-form-item v-if="!isEditing" label="标签值" path="value">
-          <n-input v-model:value="formModel.value" placeholder="如：illegal_intrusion（英文标识）" />
+        <n-form-item v-if="!isEditing" label="标签取值" path="value">
+          <div class="form-control-stack">
+            <n-input v-model:value="formModel.value" :input-props="{ name: 'tag-value' }" placeholder="如：illegal_intrusion" maxlength="100" show-count />
+            <p class="field-help">标签取值创建后不可修改，用于 API 与标注记录。</p>
+          </div>
         </n-form-item>
+        <div v-else class="immutable-field">
+          <span>标签取值</span>
+          <code>{{ formModel.value }}</code>
+          <p>标签取值用于 API 与既有标注记录，编辑时保持不变。</p>
+        </div>
         <n-form-item label="描述" path="description">
-          <n-input v-model:value="formModel.description" type="textarea" placeholder="标签描述（可选）" :rows="3" />
+          <div class="form-control-stack">
+            <n-input
+              v-model:value="formModel.description"
+              :input-props="{ name: 'tag-description' }"
+              type="textarea"
+              placeholder="说明这个标签适用的画面或判定范围"
+              :rows="4"
+              maxlength="500"
+              show-count
+            />
+            <p class="field-help">可选。清楚说明使用边界，减少相近标签混用。</p>
+          </div>
         </n-form-item>
       </n-form>
       <template #action>
-        <n-space justify="end">
-          <n-button @click="showModal = false">取消</n-button>
-          <n-button type="primary" :loading="submitting" @click="handleSubmit">{{ isEditing ? '保存' : '创建' }}</n-button>
-        </n-space>
+        <div class="modal-actions">
+          <n-button :disabled="submitting" @click="closeFormModal">取消</n-button>
+          <n-button data-testid="submit-tag" type="primary" :loading="submitting" :disabled="submitting" @click="handleSubmit">
+            {{ isEditing ? '保存修改' : '创建标签' }}
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <n-modal
+      v-model:show="showDeleteModal"
+      preset="card"
+      class="tag-modal tag-delete-modal"
+      :title="deleteTarget ? `删除标签「${deleteTarget.name}」` : '删除标签'"
+      :mask-closable="false"
+      :closable="false"
+      @after-leave="restoreDialogFocus"
+    >
+      <div class="delete-impact">
+        <n-icon :component="WarningOutline" aria-hidden="true" />
+        <div>
+          <strong>这个操作不可撤销</strong>
+          <p>删除后，这个标签不能再用于新任务；既有标注记录中的标签取值不会自动移除。</p>
+        </div>
+      </div>
+      <n-alert v-if="deleteError" type="error" role="alert">{{ deleteError }}</n-alert>
+      <template #action>
+        <div class="modal-actions">
+          <n-button :disabled="deleteSubmitting" @click="closeDeleteModal">取消</n-button>
+          <n-button
+            data-testid="confirm-delete-tag"
+            type="error"
+            :loading="deleteSubmitting"
+            :disabled="deleteSubmitting"
+            @click="handleDelete"
+          >确认删除</n-button>
+        </div>
       </template>
     </n-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, reactive } from 'vue'
+import { computed, nextTick, onMounted, ref, reactive } from 'vue'
+import type { ComponentPublicInstance } from 'vue'
 import { useMessage } from 'naive-ui'
 import type { FormInst, FormRules } from 'naive-ui'
+import {
+  AddOutline,
+  CheckmarkCircleOutline,
+  PricetagsOutline,
+  RefreshOutline,
+  ShieldCheckmarkOutline,
+  WarningOutline,
+} from '@vicons/ionicons5'
 import { useTagStore } from '@/stores/tag'
 import type { Tag, TagCreate, TagUpdate } from '@/types'
 
@@ -94,8 +249,23 @@ const showInactive = ref(false)
 const showModal = ref(false)
 const isEditing = ref(false)
 const submitting = ref(false)
+const loadError = ref('')
+const formError = ref('')
+const showDeleteModal = ref(false)
+const deleteTarget = ref<Tag | null>(null)
+const deleteSubmitting = ref(false)
+const deleteError = ref('')
+const listFeedback = ref('')
+const mutatingTagIds = ref<Set<number>>(new Set())
+const tagFeedback = reactive<Record<number, string>>({})
+const tagMutationFailed = reactive<Record<number, boolean>>({})
 const editingTagId = ref<number | null>(null)
 const formRef = ref<FormInst | null>(null)
+const createButtonRef = ref<ComponentPublicInstance | null>(null)
+let dialogTrigger: HTMLElement | null = null
+
+const activeTagCount = computed(() => tagStore.tags.filter((tag) => tag.is_active).length)
+const systemTagCount = computed(() => tagStore.tags.filter((tag) => tag.is_system).length)
 
 const formModel = reactive({
   name: '',
@@ -114,7 +284,38 @@ function formatTime(iso: string) {
   return new Date(str).toLocaleString('zh-CN')
 }
 
+async function loadTags() {
+  loadError.value = ''
+  try {
+    await tagStore.fetchTags(!showInactive.value)
+  } catch {
+    loadError.value = '标签加载失败，请检查后端连接后重试。'
+  }
+}
+
+function apiErrorDetail(error: unknown, fallback: string) {
+  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  if (typeof detail !== 'string') return fallback
+  if (detail.includes('already exists')) return '标签名称或取值已存在，请修改后重试。'
+  if (detail.includes('Cannot deactivate system tags')) return '系统标签不能停用。'
+  if (detail.includes('Cannot delete system tags')) return '系统标签不能删除。'
+  return detail
+}
+
+function isTagMutating(id: number) {
+  return mutatingTagIds.value.has(id)
+}
+
+function setTagMutating(id: number, mutating: boolean) {
+  const next = new Set(mutatingTagIds.value)
+  if (mutating) next.add(id)
+  else next.delete(id)
+  mutatingTagIds.value = next
+}
+
 function openCreateModal() {
+  dialogTrigger = document.activeElement as HTMLElement | null
+  formError.value = ''
   isEditing.value = false
   editingTagId.value = null
   formModel.name = ''
@@ -123,7 +324,32 @@ function openCreateModal() {
   showModal.value = true
 }
 
+function restoreDialogFocus() {
+  const target = dialogTrigger ?? createButtonRef.value?.$el ?? null
+  void nextTick(() => target?.focus())
+}
+
+function closeFormModal() {
+  showModal.value = false
+  restoreDialogFocus()
+}
+
+function openDeleteModal(tag: Tag) {
+  if (tag.is_system) return
+  dialogTrigger = document.activeElement as HTMLElement | null
+  deleteTarget.value = tag
+  deleteError.value = ''
+  showDeleteModal.value = true
+}
+
+function closeDeleteModal() {
+  showDeleteModal.value = false
+  restoreDialogFocus()
+}
+
 function openEditModal(tag: Tag) {
+  dialogTrigger = document.activeElement as HTMLElement | null
+  formError.value = ''
   isEditing.value = true
   editingTagId.value = tag.id
   formModel.name = tag.name
@@ -133,6 +359,8 @@ function openEditModal(tag: Tag) {
 }
 
 async function handleSubmit() {
+  if (submitting.value) return
+  formError.value = ''
   try {
     await formRef.value?.validate()
   } catch {
@@ -155,33 +383,51 @@ async function handleSubmit() {
       await tagStore.createTag(createData)
       message.success('标签已创建')
     }
-    showModal.value = false
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '操作失败')
+    closeFormModal()
+  } catch (error: unknown) {
+    formError.value = apiErrorDetail(error, '保存标签失败，请稍后重试。')
   } finally {
     submitting.value = false
   }
 }
 
 async function handleToggleActive(tag: Tag) {
+  if (tag.is_system || isTagMutating(tag.id)) return
+  setTagMutating(tag.id, true)
+  delete tagFeedback[tag.id]
   try {
-    await tagStore.updateTag(tag.id, { is_active: !tag.is_active })
-    message.success(tag.is_active ? '标签已停用' : '标签已启用')
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '操作失败')
+    const updated = await tagStore.updateTag(tag.id, { is_active: !tag.is_active })
+    tagMutationFailed[tag.id] = false
+    tagFeedback[tag.id] = updated.is_active ? '标签已启用' : '标签已停用'
+  } catch (error: unknown) {
+    tagMutationFailed[tag.id] = true
+    tagFeedback[tag.id] = apiErrorDetail(error, '标签状态更新失败，原状态已保留。')
+  } finally {
+    setTagMutating(tag.id, false)
   }
 }
 
-async function handleDelete(id: number) {
+async function handleDelete() {
+  if (!deleteTarget.value || deleteSubmitting.value) return
+  const target = deleteTarget.value
+  deleteSubmitting.value = true
+  deleteError.value = ''
   try {
-    await tagStore.deleteTag(id)
-    message.success('标签已删除')
-  } catch (e: any) {
-    message.error(e?.response?.data?.detail ?? '删除失败')
+    await tagStore.deleteTag(target.id)
+    listFeedback.value = `标签「${target.name}」已删除`
+    showDeleteModal.value = false
+    await nextTick()
+    document.getElementById('tag-list-heading')?.focus()
+  } catch (error: unknown) {
+    deleteError.value = apiErrorDetail(error, '删除标签失败，请稍后重试。')
+  } finally {
+    deleteSubmitting.value = false
   }
 }
 
 onMounted(() => {
-  tagStore.fetchTags(true)
+  void loadTags()
 })
 </script>
+
+<style src="@/styles/tags.css"></style>
