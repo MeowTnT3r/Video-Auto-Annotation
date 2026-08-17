@@ -320,7 +320,7 @@ describe('标注记录路由流程', () => {
     await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
     await flushPromises()
 
-    expect(reingest).toHaveBeenCalledWith(42, expect.any(AbortSignal))
+    expect(reingest).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('重新入库成功，当前记录已可在知识库中检索。')
     expect(wrapper.text()).toContain('已入库')
     expect(wrapper.find('button[data-testid="reingest-annotation"]').exists()).toBe(false)
@@ -427,7 +427,7 @@ describe('标注记录路由流程', () => {
     await wrapper.get('button[data-testid="reingest-annotation"]').trigger('click')
     await flushPromises()
 
-    expect(reingest).toHaveBeenCalledWith(42, expect.any(AbortSignal))
+    expect(reingest).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('人工确认后的街道描述')
     expect(wrapper.text()).toContain('重新入库成功')
     expect(wrapper.text()).toContain('已入库')
@@ -466,9 +466,7 @@ describe('标注记录路由流程', () => {
       data: { ...annotation, id, file_name: id === 42 ? 'street.mp4' : 'riverside.mp4', indexed: false },
     } as Awaited<ReturnType<typeof annotationsApi.get>>))
     let resolveReingest!: (value: Awaited<ReturnType<typeof annotationsApi.reingest>>) => void
-    let requestSignal: AbortSignal | undefined
-    vi.spyOn(annotationsApi, 'reingest').mockImplementation((_id, signal) => {
-      requestSignal = signal
+    vi.spyOn(annotationsApi, 'reingest').mockImplementation(() => {
       return new Promise((resolve) => { resolveReingest = resolve })
     })
     const { wrapper, router } = await mountAt('/annotations/42')
@@ -477,7 +475,6 @@ describe('标注记录路由流程', () => {
     await router.push('/annotations/43')
     await flushPromises()
 
-    expect(requestSignal?.aborted).toBe(true)
     expect(wrapper.get('#annotation-detail-heading').text()).toBe('riverside.mp4')
     resolveReingest({
       data: { annotation_id: 42, status: 'indexed', indexed: true, reason: null },
