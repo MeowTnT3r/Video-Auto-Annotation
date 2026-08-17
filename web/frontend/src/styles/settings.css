@@ -5,6 +5,14 @@
   margin: 0 auto;
 }
 .vision-provider-settings { display: grid; gap: 32px; }
+.chat-provider-settings {
+  display: grid;
+  gap: 24px;
+  padding-top: 32px;
+  border-top: 1px solid var(--color-border-subtle);
+  scroll-margin-top: 24px;
+}
+.chat-provider-form { display: grid; gap: 24px; }
 .settings-intro, .section-heading-row, .provider-preset > header {
   display: flex;
   align-items: flex-start;
@@ -178,6 +186,7 @@
   font-weight: 650;
 }
 .field-control small { color: var(--color-text-muted); line-height: 1.5; }
+.field-control .field-error { color: var(--color-error); }
 .field-control input, .field-control select, .capability-number input {
   width: 100%;
   min-height: 40px;

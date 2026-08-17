@@ -447,6 +447,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
       return Promise.resolve({ data: setting(10, key, data.value) }) as ReturnType<typeof settingsApi.update>
     })
     const wrapper = await mountSettings()
+    const initialListCalls = vi.mocked(settingsApi.list).mock.calls.length
     await wrapper.get('input[name="presets.0.model"]').setValue('snapshot-model')
     await wrapper.get('select[name="current-provider"]').setValue('backup')
     await wrapper.get('button[data-testid="move-fallback-1-up"]').trigger('click')
@@ -467,7 +468,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
     }
     await wrapper.get('button[data-testid="reload-provider-settings"]').trigger('click')
     await wrapper.get('button[data-testid="add-provider-preset"]').trigger('click')
-    expect(settingsApi.list).toHaveBeenCalledTimes(1)
+    expect(settingsApi.list).toHaveBeenCalledTimes(initialListCalls)
     expect(wrapper.findAll('article.provider-preset')).toHaveLength(2)
 
     resolveFirst()

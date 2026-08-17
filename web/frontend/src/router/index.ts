@@ -2,6 +2,9 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to) {
+    return to.hash ? { el: to.hash, top: 24 } : { top: 0 }
+  },
   routes: [
     {
       path: '/',
