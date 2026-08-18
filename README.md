@@ -194,21 +194,26 @@ python run_web.py
 
 要处理目录中的所有视频：
 
-```bash
-python src/video_agent/main.py /path/to/your/videos
+```powershell
+video-annotate "D:\path\to\your\videos"
 ```
 
 指定自定义输出路径和工作线程数：
 
-```bash
-python src/video_agent/main.py /path/to/your/videos --output /custom/output/results.json --workers 10
+```powershell
+video-annotate "D:\path\to\your\videos" --output "D:\custom\output\results.json" --workers 10
 ```
 
 ### 命令行参数
 
 - `input_directory`（必需）：包含视频文件的目录路径
 - `--output`（可选）：输出 JSON 文件的自定义路径。默认：`data/output/annotation_results_TIMESTAMP.json`
-- `--workers`（可选）：并发工作线程数。默认：5
+- `--workers`（可选）：并发工作线程数，范围 1–20。默认：5
+- `--validate-config`（可选）：只在本地验证数据库中的 Provider 与降级链配置，不调用外部服务。
+
+CLI 与 Web、Agent 使用同一业务数据库中的 Provider 设置和降级链。环境变量只在全新数据库首次初始化时作为种子；CLI 不会用环境变量覆盖设置页保存的配置。
+
+退出码：`0` 表示处理成功或本地验证通过，`2` 表示命令参数/输入目录无效，`3` 表示 Provider 配置缺失或非法，`4` 表示视频处理、全部 Provider 调用或结果写入失败。降级和错误摘要会脱敏输出，不包含凭据原文。
 
 ## 输出格式
 

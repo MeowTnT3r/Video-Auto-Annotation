@@ -54,7 +54,7 @@ Repository = "https://github.com/StarRailPro/video-auto-annotation.git"
 Issues = "https://github.com/StarRailPro/video-auto-annotation/issues"
 
 [project.scripts]
-video-annotate = "src.video_agent.main:main"
+video-annotate = "src.video_agent.main:cli"
 
 [tool.setuptools]
 packages = ["src", "src.video_agent", "src.video_agent.core", "src.video_agent.models", "src.video_agent.utils", "src.video_agent.providers"]

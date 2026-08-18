@@ -68,6 +68,11 @@ class VideoAnnotation(BaseModel):
     confidence_scores: Optional[Dict[str, float]] = Field(
         None, description="Optional: Confidence scores for each tag if provided by the AI model."
     )
+    provider_name: Optional[str] = Field(
+        None,
+        max_length=100,
+        description="Provider preset that produced this annotation record.",
+    )
     segments: Optional[List[Dict[str, Any]]] = Field(
         default_factory=list,
         description="Time segments of the video: each item is "
