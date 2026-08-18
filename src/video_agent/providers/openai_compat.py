@@ -40,14 +40,18 @@ class OpenAICompatibleProvider(BaseProvider):
     def __init__(
         self,
         api_key: str,
-        base_url: str = "https://api.xiaomimimo.com/v1",
-        model: str = "xiaomi/mimo-v2.5",
+        base_url: str,
+        model: str,
         timeout: Optional[int] = None,
         capabilities: Optional[ProviderCapabilities] = None,
     ):
         super().__init__(capabilities or OPENAI_COMPATIBLE_CAPABILITIES)
         if not api_key:
             raise ProviderError("Provider API key is required")
+        if not base_url:
+            raise ProviderError("Provider base URL is required")
+        if not model:
+            raise ProviderError("Provider model is required")
         self.api_key = api_key
         self.base_url = base_url
         self.model = model
@@ -60,9 +64,11 @@ class OpenAICompatibleProvider(BaseProvider):
             )
         except AIClientError as e:
             safe_error = _safe_error_message(e, api_key, base_url)
-            raise ProviderError(
-                f"Failed to initialize OpenAI-compatible provider: {safe_error}"
-            ) from e
+        else:
+            return
+        raise ProviderError(
+            f"Failed to initialize OpenAI-compatible provider: {safe_error}"
+        )
 
     def analyze(
         self,
@@ -81,18 +87,17 @@ class OpenAICompatibleProvider(BaseProvider):
         try:
             raw = self.client.analyze_image(prompt, image_paths, max_tokens)
         except AIClientError as e:
-            raise ProviderError(
-                "Provider analyze failed: "
-                f"{_safe_error_message(e, self.api_key, self.base_url)}"
-            ) from e
+            safe_error = _safe_error_message(e, self.api_key, self.base_url)
+        else:
+            parsed = AIResponseParser.parse(raw)
+            return {
+                "description": parsed.get("description", ""),
+                "tags": parsed.get("tags", []),
+                "segments": parsed.get("segments", []),
+                "confidence": parsed.get("confidence_scores"),
+            }
 
-        parsed = AIResponseParser.parse(raw)
-        return {
-            "description": parsed.get("description", ""),
-            "tags": parsed.get("tags", []),
-            "segments": parsed.get("segments", []),
-            "confidence": parsed.get("confidence_scores"),
-        }
+        raise ProviderError(f"Provider analyze failed: {safe_error}")
 
     def test_connection(self) -> bool:
         """
@@ -103,14 +108,15 @@ class OpenAICompatibleProvider(BaseProvider):
         """
         try:
             self.client.client.models.list()
+        except Exception as e:
+            safe_error = _safe_error_message(e, self.api_key, self.base_url)
+        else:
             logger.info(f"Provider connection test succeeded (model: {self.model})")
             return True
-        except Exception as e:
-            raise ProviderError(
-                "Provider connection test failed "
-                f"(model={self.model}): "
-                f"{_safe_error_message(e, self.api_key, self.base_url)}"
-            ) from e
+        raise ProviderError(
+            "Provider connection test failed "
+            f"(model={self.model}): {safe_error}"
+        )
 
     def close(self):
         self.client.close()

@@ -241,6 +241,30 @@ def test_config_reader_returns_decrypted_authoritative_values(isolated_app):
     assert config.timeout_seconds == 60.0
 
 
+def test_config_reader_rejects_missing_authoritative_timeout(isolated_app):
+    from web.backend.services.chat_provider_config import (
+        ChatProviderConfigError,
+        SETTING_KEY_CHAT_TIMEOUT_SECONDS,
+        get_chat_provider_config,
+    )
+
+    app, session_factory = isolated_app
+    with TestClient(app) as client:
+        _configure_chat_provider(client)
+
+    db = session_factory()
+    try:
+        timeout_row = db.query(Setting).filter(
+            Setting.key == SETTING_KEY_CHAT_TIMEOUT_SECONDS
+        ).one()
+        db.delete(timeout_row)
+        db.commit()
+        with pytest.raises(ChatProviderConfigError, match="chat_timeout_seconds"):
+            get_chat_provider_config(db)
+    finally:
+        db.close()
+
+
 def test_settings_api_configures_positive_chat_provider_timeout(isolated_app):
     """整体超时由权威 Setting 配置，非法值不会进入 Provider。"""
     app, session_factory = isolated_app

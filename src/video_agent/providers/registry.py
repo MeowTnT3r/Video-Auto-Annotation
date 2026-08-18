@@ -59,7 +59,29 @@ class ProviderRegistry:
 
         capabilities = None
         cap_data = preset.get("capabilities")
-        if cap_data:
+        if cap_data is not None:
+            if not isinstance(cap_data, dict):
+                raise ProviderError(
+                    f"Provider preset '{preset_name}' capabilities must be an object"
+                )
+            defaults = ProviderCapabilities()
+            for field_name in ProviderCapabilities.__dataclass_fields__:
+                if field_name not in cap_data:
+                    continue
+                value = cap_data[field_name]
+                expected = getattr(defaults, field_name)
+                valid = (
+                    isinstance(value, bool)
+                    if isinstance(expected, bool)
+                    else isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and value > 0
+                )
+                if not valid:
+                    raise ProviderError(
+                        f"Provider preset '{preset_name}' capabilities.{field_name} "
+                        "has an invalid value"
+                    )
             capabilities = ProviderCapabilities.from_dict(cap_data)
 
         # 仅透传 preset 中实际存在的配置字段；缺失字段的默认值

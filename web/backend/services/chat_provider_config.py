@@ -100,6 +100,7 @@ def get_chat_provider_config(db: Session) -> ChatProviderConfig:
         SETTING_KEY_CHAT_BASE_URL,
         SETTING_KEY_CHAT_MODEL,
         SETTING_KEY_CHAT_API_KEY,
+        SETTING_KEY_CHAT_TIMEOUT_SECONDS,
     }
     missing = sorted(key for key in required_keys if not values.get(key))
     if missing:
@@ -119,10 +120,7 @@ def get_chat_provider_config(db: Session) -> ChatProviderConfig:
         raise ChatProviderConfigError(f"对话 Provider 密钥不可用：{e}") from e
     validate_chat_provider_setting(SETTING_KEY_CHAT_API_KEY, api_key)
 
-    timeout_raw = values.get(
-        SETTING_KEY_CHAT_TIMEOUT_SECONDS,
-        str(DEFAULT_CHAT_TIMEOUT_SECONDS),
-    )
+    timeout_raw = values[SETTING_KEY_CHAT_TIMEOUT_SECONDS]
     validate_chat_provider_setting(SETTING_KEY_CHAT_TIMEOUT_SECONDS, timeout_raw)
 
     return ChatProviderConfig(

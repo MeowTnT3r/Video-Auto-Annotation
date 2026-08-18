@@ -79,7 +79,7 @@ def get_presets(
     commit_migrations: bool = True,
 ) -> List[Dict[str, Any]]:
     """
-    读取模型预置清单；设置键不存在时返回空列表，malformed 数据抛错。
+    读取 Provider 预置清单；设置键不存在时返回空列表，malformed 数据抛错。
 
     api_key 以密文持久化（工单 03）：读取时解密还原供 Provider 实例化使用；
     存量明文在此路径上自动加密转换，转换后旧明文不再可读。

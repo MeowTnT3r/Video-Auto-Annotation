@@ -63,6 +63,7 @@ def test_provider_status_masks_every_api_key_before_tool_output(
             Setting(key="provider_fallback_chain", value='["primary", "backup"]'),
             Setting(key="chat_base_url", value="https://chat.example/v1"),
             Setting(key="chat_model", value="chat-v1"),
+            Setting(key="chat_timeout_seconds", value="60"),
             Setting(
                 key="chat_api_key",
                 value=secret_store.encrypt_secret(chat_secret),

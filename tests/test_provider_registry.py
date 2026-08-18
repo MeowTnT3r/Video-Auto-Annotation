@@ -156,6 +156,32 @@ class TestProviderRegistry:
         with pytest.raises(ProviderError, match="missing 'type'"):
             registry.create({"name": "x", "api_key": "k"})
 
+    def test_openai_compatible_requires_authoritative_endpoint_and_model(self):
+        from src.video_agent.providers import default_registry
+
+        for incomplete in (
+            {"name": "x", "type": "openai_compatible", "api_key": "k", "model": "m"},
+            {
+                "name": "x",
+                "type": "openai_compatible",
+                "api_key": "k",
+                "base_url": "https://provider.example/v1",
+            },
+        ):
+            with pytest.raises(ProviderError, match="not compatible"):
+                default_registry.create(incomplete)
+
+    def test_registry_rejects_malformed_capabilities(self, registry):
+        with pytest.raises(ProviderError, match="capabilities"):
+            registry.create(
+                {
+                    "name": "x",
+                    "type": "fake",
+                    "api_key": "k",
+                    "capabilities": {"max_images": "many"},
+                }
+            )
+
     def test_create_empty_preset_raises(self, registry):
         with pytest.raises(ProviderError):
             registry.create({})
@@ -170,7 +196,13 @@ class TestProviderRegistry:
 
         with pytest.raises(ProviderError, match="API key is required"):
             default_registry.create(
-                {"name": "x", "type": "openai_compatible", "api_key": ""}
+                {
+                    "name": "x",
+                    "type": "openai_compatible",
+                    "api_key": "",
+                    "base_url": "https://provider.example/v1",
+                    "model": "provider-model",
+                }
             )
 
     def test_openai_compatible_failure_redacts_api_key(self, monkeypatch):
@@ -186,9 +218,15 @@ class TestProviderRegistry:
         monkeypatch.setattr(openai_compat, "AIClient", BrokenAIClient)
 
         with pytest.raises(ProviderError) as captured:
-            openai_compat.OpenAICompatibleProvider(api_key=secret)
+            openai_compat.OpenAICompatibleProvider(
+                api_key=secret,
+                base_url="https://provider.example/v1",
+                model="provider-model",
+            )
         assert secret not in str(captured.value)
         assert "REDACTED" in str(captured.value)
+        assert captured.value.__cause__ is None
+        assert captured.value.__context__ is None
 
     def test_openai_compatible_runtime_failures_redact_credentials(self, monkeypatch):
         from src.video_agent.providers import openai_compat
@@ -212,6 +250,7 @@ class TestProviderRegistry:
         provider = openai_compat.OpenAICompatibleProvider(
             api_key=secret,
             base_url=credentialed_url,
+            model="provider-model",
         )
 
         for operation in (
@@ -224,6 +263,8 @@ class TestProviderRegistry:
             assert secret not in message
             assert credentialed_url not in message
             assert "REDACTED" in message
+            assert captured.value.__cause__ is None
+            assert captured.value.__context__ is None
 
 
 class TestProviderConfigService:
