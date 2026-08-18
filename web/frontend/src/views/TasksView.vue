@@ -30,7 +30,7 @@
       <span>创建任务后，可在这里查看分析进度和处理结果。</span>
       <n-button type="primary" size="small" @click="openCreatePanel($event)">创建第一个任务</n-button>
     </div>
-    <div v-else class="task-list" aria-label="任务列表" :data-layout="compactLayout ? 'compact' : 'wide'">
+    <div v-else class="task-list" aria-label="任务列表">
       <article
         v-for="task in taskStore.tasks"
         :key="task.id"
@@ -191,11 +191,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { isAxiosError } from 'axios'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useTaskStore } from '@/stores/task'
 import type { Task } from '@/types'
+import { apiErrorInfo } from '@/utils/apiErrors'
 import { formatDateTime, statusLabel } from '@/utils/presentation'
 
 type LifecycleAction = 'start' | 'cancel' | 'retry' | 'delete'
@@ -207,7 +207,6 @@ type LifecycleDefinition = {
   failure: string
   nextStatus: Task['status']
 }
-type ApiErrorInfo = { message: string; code?: string; field?: string }
 
 const router = useRouter()
 const taskStore = useTaskStore()
@@ -230,10 +229,8 @@ const deleting = ref(false)
 const deleteError = ref('')
 const cancelDeleteButton = ref<HTMLButtonElement>()
 const confirmDeleteButton = ref<HTMLButtonElement>()
-const compactLayout = ref(false)
 let deleteTrigger: HTMLElement | null = null
 let createTrigger: HTMLElement | null = null
-let compactMediaQuery: MediaQueryList | null = null
 
 const hasActiveAction = computed(() => Object.values(activeActions.value).some(Boolean))
 const lifecycleDefinitions: Record<UserLifecycleAction, LifecycleDefinition> = {
@@ -255,32 +252,6 @@ const lifecycleDefinitions: Record<UserLifecycleAction, LifecycleDefinition> = {
     failure: '重试任务失败，请重试。',
     nextStatus: 'processing',
   },
-}
-
-function apiErrorInfo(error: unknown, fallback: string): ApiErrorInfo {
-  if (!isAxiosError<{ detail?: unknown }>(error)) return { message: fallback }
-  const detail = error.response?.data?.detail
-  if (typeof detail === 'string') return { message: detail }
-  if (detail && typeof detail === 'object' && !Array.isArray(detail) && 'message' in detail && typeof detail.message === 'string') {
-    return {
-      message: detail.message,
-      code: 'code' in detail && typeof detail.code === 'string' ? detail.code : undefined,
-    }
-  }
-  if (Array.isArray(detail)) {
-    const validationError = detail.find((item): item is { msg: string; loc?: unknown[] } => (
-      Boolean(item) && typeof item === 'object' && 'msg' in item && typeof item.msg === 'string'
-    ))
-    if (validationError) {
-      const field = validationError.loc?.at(-1)
-      return { message: validationError.msg, field: typeof field === 'string' ? field : undefined }
-    }
-  }
-  return { message: fallback }
-}
-
-function apiErrorMessage(error: unknown, fallback: string) {
-  return apiErrorInfo(error, fallback).message
 }
 
 function progressPercent(task: Task) {
@@ -476,7 +447,7 @@ async function confirmDelete() {
     pageFeedback.value = `任务已删除：${target.name}`
     void nextTick(() => listHeading.value?.focus())
   } catch (error: unknown) {
-    deleteError.value = apiErrorMessage(error, '删除任务失败，任务仍然保留。请检查后端连接后重试。')
+    deleteError.value = apiErrorInfo(error, '删除任务失败，任务仍然保留。请检查后端连接后重试。').message
   } finally {
     deleting.value = false
     delete activeActions.value[target.id]
@@ -490,7 +461,7 @@ async function loadTasks() {
   try {
     await taskStore.fetchTasks()
   } catch (error: unknown) {
-    listError.value = apiErrorMessage(error, '无法读取任务，请检查后端连接后重试。')
+    listError.value = apiErrorInfo(error, '无法读取任务，请检查后端连接后重试。').message
   } finally {
     loadingTasks.value = false
   }
@@ -511,26 +482,15 @@ async function runLifecycleAction(task: Task, action: UserLifecycleAction) {
   } catch (error: unknown) {
     taskFeedback.value[task.id] = {
       kind: 'error',
-      text: apiErrorMessage(error, definition.failure),
+      text: apiErrorInfo(error, definition.failure).message,
     }
   } finally {
     delete activeActions.value[task.id]
   }
 }
 
-function updateCompactLayout(mediaQuery: MediaQueryList | MediaQueryListEvent) {
-  compactLayout.value = mediaQuery.matches
-}
-
 onMounted(() => {
-  compactMediaQuery = window.matchMedia('(max-width: 720px)')
-  updateCompactLayout(compactMediaQuery)
-  compactMediaQuery.addEventListener('change', updateCompactLayout)
   void loadTasks()
-})
-
-onBeforeUnmount(() => {
-  compactMediaQuery?.removeEventListener('change', updateCompactLayout)
 })
 </script>
 

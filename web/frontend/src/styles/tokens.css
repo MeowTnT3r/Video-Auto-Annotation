@@ -2,6 +2,7 @@
   color-scheme: dark;
   --radius-surface: 12px;
   --radius-control: 8px;
+  --radius-inline: 4px;
   --radius-status: 999px;
   --layer-base: 0;
   --layer-ambient: 1;

@@ -76,10 +76,10 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { isAxiosError } from 'axios'
 import { useRoute, useRouter } from 'vue-router'
 import { annotationsApi, tasksApi } from '@/api'
 import type { Task, VideoAnnotation } from '@/types'
+import { apiErrorInfo } from '@/utils/apiErrors'
 import { formatSeconds, parsePositiveInteger, statusLabel } from '@/utils/presentation'
 
 type FeedbackKind = 'success' | 'error'
@@ -103,10 +103,6 @@ let deleteTrigger: HTMLElement | null = null
 let annotationRequest: AbortController | undefined
 const taskOptions = computed(() => taskList.value.map((item) => ({ label: `${item.name} · ${statusLabel(item.status)}`, value: item.id })))
 
-function apiErrorMessage(error: unknown, fallback: string) {
-  if (isAxiosError<{ detail?: string }>(error) && typeof error.response?.data?.detail === 'string') return error.response.data.detail
-  return fallback
-}
 function detailLocation(id: number) {
   return { name: 'AnnotationDetail', params: { id }, query: selectedTaskId.value ? { task: selectedTaskId.value } : {} }
 }
@@ -149,7 +145,7 @@ async function confirmDelete() {
     downloadFeedback.value = { kind: 'success', text: `标注记录已删除：${target.file_name}` }
     void nextTick(() => listHeading.value?.focus())
   } catch (error: unknown) {
-    deleteError.value = apiErrorMessage(error, '删除失败，记录仍然保留。请检查后端连接后重试。')
+    deleteError.value = apiErrorInfo(error, '删除失败，记录仍然保留。请检查后端连接后重试。').message
   } finally { deleting.value = false }
 }
 async function loadTasks() {
@@ -158,7 +154,7 @@ async function loadTasks() {
     const { data } = await tasksApi.list()
     taskList.value = data.tasks
   } catch (error: unknown) {
-    taskError.value = apiErrorMessage(error, '无法读取任务，请检查后端连接后重试。')
+    taskError.value = apiErrorInfo(error, '无法读取任务，请检查后端连接后重试。').message
   }
 }
 async function reloadAnnotations() {
@@ -175,7 +171,7 @@ async function reloadAnnotations() {
     annotations.value = data
   } catch (error: unknown) {
     if (controller.signal.aborted) return
-    annotationError.value = apiErrorMessage(error, '无法读取当前任务的标注记录。')
+    annotationError.value = apiErrorInfo(error, '无法读取当前任务的标注记录。').message
   } finally {
     if (annotationRequest === controller) {
       annotationRequest = undefined
@@ -205,7 +201,7 @@ async function handleDownloadAll() {
     URL.revokeObjectURL(url)
     downloadFeedback.value = { kind: 'success', text: '下载已开始，请在浏览器下载列表中查看。' }
   } catch (error: unknown) {
-    downloadFeedback.value = { kind: 'error', text: apiErrorMessage(error, '下载失败，请稍后重试。') }
+    downloadFeedback.value = { kind: 'error', text: apiErrorInfo(error, '下载失败，请稍后重试。').message }
   } finally { downloading.value = false }
 }
 onMounted(async () => {

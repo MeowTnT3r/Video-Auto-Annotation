@@ -4,9 +4,9 @@ import naive from 'naive-ui'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import axe from 'axe-core'
 
 import { chatApi, settingsApi, tasksApi } from '@/api'
+import { accessibilityViolationIds } from '@/test/accessibility'
 import {
   CHAT_HISTORY_LIMITS,
   CHAT_HISTORY_STORAGE_KEY,
@@ -912,7 +912,6 @@ describe('基础流式对话路由流程', () => {
     vi.stubGlobal('fetch', vi.fn())
     await mountChat()
 
-    const result = await axe.run(document.body)
-    expect(result.violations).toEqual([])
+    expect(await accessibilityViolationIds(document.body, true)).toEqual([])
   })
 })

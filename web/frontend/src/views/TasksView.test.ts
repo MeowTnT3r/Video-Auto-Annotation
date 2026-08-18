@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { tasksApi } from '@/api'
+import { accessibilityViolationIds } from '@/test/accessibility'
 import type { Task, TaskStatus } from '@/types'
 import TasksView from '@/views/TasksView.vue'
 
@@ -266,17 +267,7 @@ describe('任务列表与创建流程', () => {
     expect(wrapper.text()).toContain('任务已删除：已归档素材')
   })
 
-  it('任务使用语义行而非横向表格且主要操作始终与所属任务相邻', async () => {
-    vi.spyOn(window, 'matchMedia').mockReturnValue({
-      matches: true,
-      media: '(max-width: 720px)',
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    } as MediaQueryList)
+  it('任务使用语义行且内容、状态和操作保持在同一任务分组内', async () => {
     const compactTask = task(24, 'processing')
     vi.mocked(tasksApi.list).mockResolvedValue({
       data: { tasks: [compactTask], total: 1 },
@@ -284,11 +275,17 @@ describe('任务列表与创建流程', () => {
     const { wrapper } = await mountTasks([compactTask])
 
     expect(wrapper.find('table').exists()).toBe(false)
-    expect(wrapper.get('.task-list').attributes('data-layout')).toBe('compact')
-    const row = wrapper.get('article[data-testid="task-row"]')
+    const row = wrapper.get('[aria-labelledby="task-name-24"]')
+    expect(row.get('#task-name-24').text()).toBe('processing-任务')
+    expect(row.text()).toContain('处理中')
     expect(row.get('[aria-label="processing-任务 的任务操作"]').text()).toContain('取消任务')
     expect(row.text()).toContain('正在处理 camera-02.mp4')
     expect(row.text()).toContain('2 / 2')
     wrapper.unmount()
+  })
+
+  it('任务页没有明显的自动可访问性违规', async () => {
+    const { wrapper } = await mountTasks([])
+    expect(await accessibilityViolationIds(wrapper.element)).toEqual([])
   })
 })

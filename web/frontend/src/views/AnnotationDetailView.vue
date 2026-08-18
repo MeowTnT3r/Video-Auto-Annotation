@@ -159,11 +159,11 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { isAxiosError } from 'axios'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationRaw } from 'vue-router'
 import { annotationsApi } from '@/api'
 import SegmentTimeline from '@/components/SegmentTimeline.vue'
 import type { AnnotationSegment, VideoAnnotation } from '@/types'
+import { apiErrorInfo } from '@/utils/apiErrors'
 import {
   annotationUpdateErrors,
   buildAnnotationUpdate,
@@ -336,7 +336,7 @@ async function loadAnnotation() {
     failedKeyframes.value = new Set()
   } catch (cause: unknown) {
     if (controller.signal.aborted) return
-    error.value = isAxiosError<{ detail?: string }>(cause) && typeof cause.response?.data?.detail === 'string' ? cause.response.data.detail : '无法读取这条标注记录。'
+    error.value = apiErrorInfo(cause, '无法读取这条标注记录。').message
   } finally {
     if (detailRequest === controller) {
       detailRequest = undefined

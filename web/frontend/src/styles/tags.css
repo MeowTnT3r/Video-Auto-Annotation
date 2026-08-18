@@ -48,7 +48,6 @@
   overflow: hidden;
   border-radius: var(--radius-surface);
   background: var(--color-surface-primary);
-  box-shadow: inset 0 1px color-mix(in srgb, var(--color-text-primary) 4%, transparent);
 }
 
 .tags-toolbar {

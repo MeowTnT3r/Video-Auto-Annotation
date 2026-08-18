@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { knowledgeApi, settingsApi } from '@/api'
+import { accessibilityViolationIds } from '@/test/accessibility'
 import type { Setting } from '@/types'
 import SettingsView from '@/views/SettingsView.vue'
 
@@ -675,5 +676,10 @@ describe('嵌入模型与批量重新入库设置流程', () => {
     expect((wrapper.get('input[name="embedding_model"]').element as HTMLInputElement).value).toBe('BAAI/bge-small-zh-v1.5')
     expect(wrapper.find('[data-testid="bulk-reingest-summary"]').exists()).toBe(false)
     expect(wrapper.get('button[data-testid="request-bulk-reingest"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('设置页没有明显的自动可访问性违规', async () => {
+    const wrapper = await mountSettings()
+    expect(await accessibilityViolationIds(wrapper.element)).toEqual([])
   })
 })

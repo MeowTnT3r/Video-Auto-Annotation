@@ -4,10 +4,10 @@ import naive from 'naive-ui'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import axe from 'axe-core'
 
 import { annotationsApi, chatApi, knowledgeApi, tasksApi } from '@/api'
 import { useChatStore } from '@/stores/chat'
+import { accessibilityViolationIds } from '@/test/accessibility'
 import SearchView from '@/views/SearchView.vue'
 import type { KnowledgeSearchResponse, KnowledgeSearchResult, VideoAnnotation } from '@/types'
 
@@ -386,11 +386,7 @@ describe('知识库检索路由流程', () => {
     } as Awaited<ReturnType<typeof knowledgeApi.search>>)
 
     const { wrapper } = await mountSearch('/search?q=雨天街道')
-    const report = await axe.run(wrapper.element, {
-      rules: { 'color-contrast': { enabled: false } },
-    })
-
-    expect(report.violations.map((violation) => violation.id)).toEqual([])
+    expect(await accessibilityViolationIds(wrapper.element)).toEqual([])
   })
 
   it('提交筛选后写入路由并合并同一标注记录的双粒度命中', async () => {
@@ -1003,10 +999,6 @@ describe('知识库检索路由流程', () => {
   it('检索表单没有明显的自动可访问性违规', async () => {
     const { wrapper } = await mountSearch()
 
-    const report = await axe.run(wrapper.element, {
-      rules: { 'color-contrast': { enabled: false } },
-    })
-
-    expect(report.violations.map((violation) => violation.id)).toEqual([])
+    expect(await accessibilityViolationIds(wrapper.element)).toEqual([])
   })
 })

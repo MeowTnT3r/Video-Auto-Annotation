@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { tagsApi } from '@/api'
 import { useTagStore } from '@/stores/tag'
+import { accessibilityViolationIds } from '@/test/accessibility'
 import type { Tag } from '@/types'
 import TagsView from '@/views/TagsView.vue'
 
@@ -352,6 +353,26 @@ describe('标签维护路由流程', () => {
     expect(row.get('button[aria-label="停用标签 夜间车流"]').attributes('disabled')).toBeUndefined()
   })
 
+  it('启停失败时展示 FastAPI 结构化 detail 的权威原因', async () => {
+    vi.spyOn(tagsApi, 'update').mockRejectedValue({
+      response: {
+        data: {
+          detail: {
+            message: '系统标签由内置规则保护，不能停用。',
+            code: 'system_tag_protected',
+          },
+        },
+      },
+    })
+    const { wrapper } = await mountTags()
+
+    await wrapper.get('button[aria-label="停用标签 夜间车流"]').trigger('click')
+    await flushPromises()
+
+    const row = wrapper.get('[aria-label="夜间车流标签信息"]')
+    expect(row.get('[role="alert"]').text()).toContain('系统标签由内置规则保护，不能停用。')
+  })
+
   it('删除前说明标签对象和实际影响，确认后移除标签并回收焦点', async () => {
     const remove = vi.spyOn(tagsApi, 'delete').mockResolvedValue({
       data: { success: true, message: 'deleted' },
@@ -384,5 +405,10 @@ describe('标签维护路由流程', () => {
     expect(wrapper.get('[aria-label="夜间车流标签信息"]').text()).toContain('夜间车流')
     expect(dialog.get('[role="alert"]').text()).toContain('删除标签失败，请稍后重试。')
     expect(dialog.get('button[data-testid="confirm-delete-tag"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('标签页没有明显的自动可访问性违规', async () => {
+    const { wrapper } = await mountTags()
+    expect(await accessibilityViolationIds(wrapper.element)).toEqual([])
   })
 })

@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { annotationsApi, tasksApi } from '@/api'
+import { accessibilityViolationIds } from '@/test/accessibility'
 import AnnotationsView from '@/views/AnnotationsView.vue'
 import AnnotationDetailView from '@/views/AnnotationDetailView.vue'
 import type { Task, VideoAnnotation } from '@/types'
@@ -781,5 +782,10 @@ describe('标注记录路由流程', () => {
 
     expect(wrapper.get('#annotation-detail-heading').text()).toBe('riverside.mp4')
     expect(wrapper.text()).not.toContain('雨后的城市街道')
+  })
+
+  it('标注记录页没有明显的自动可访问性违规', async () => {
+    const { wrapper } = await mountAt('/annotations')
+    expect(await accessibilityViolationIds(wrapper.element)).toEqual([])
   })
 })

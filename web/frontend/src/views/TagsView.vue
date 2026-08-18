@@ -6,7 +6,7 @@
         <p>统一模型分析与人工复核使用的分类口径。停用标签不会删除既有标注记录。</p>
       </div>
       <n-button ref="createButtonRef" type="primary" aria-label="创建标签" @click="openCreateModal">
-        <template #icon><n-icon :component="AddOutline" /></template>
+        <template #icon><n-icon :component="AddOutline" aria-hidden="true" /></template>
         创建标签
       </n-button>
     </header>
@@ -33,7 +33,7 @@
             />
           </label>
           <n-button secondary :loading="tagStore.loading" :disabled="tagStore.loading" aria-label="刷新标签" @click="loadTags">
-            <template #icon><n-icon :component="RefreshOutline" /></template>
+            <template #icon><n-icon :component="RefreshOutline" aria-hidden="true" /></template>
             刷新
           </n-button>
         </div>
@@ -63,7 +63,7 @@
         </section>
 
         <div v-else class="tag-list" role="list" aria-label="标签列表">
-          <article
+          <div
             v-for="tag in tagStore.tags"
             :key="tag.id"
             class="tag-row"
@@ -132,7 +132,7 @@
             >
               {{ tagFeedback[tag.id] }}
             </p>
-          </article>
+          </div>
         </div>
       </template>
 
@@ -288,6 +288,8 @@ import {
 } from '@vicons/ionicons5'
 import { useTagStore } from '@/stores/tag'
 import type { Tag, TagCreate, TagUpdate } from '@/types'
+import { apiErrorInfo } from '@/utils/apiErrors'
+import { formatDateTime } from '@/utils/presentation'
 
 const message = useMessage()
 const tagStore = useTagStore()
@@ -329,23 +331,20 @@ const formRules: FormRules = {
 }
 
 function formatTime(iso: string) {
-  if (!iso) return '-'
-  const str = iso.endsWith('Z') || iso.includes('+') ? iso : iso + 'Z'
-  return new Date(str).toLocaleString('zh-CN')
+  return iso ? formatDateTime(iso) : '-'
 }
 
 async function loadTags() {
   loadError.value = ''
   try {
     await tagStore.fetchTags(!showInactive.value)
-  } catch {
-    loadError.value = '标签加载失败，请检查后端连接后重试。'
+  } catch (error: unknown) {
+    loadError.value = apiErrorInfo(error, '标签加载失败，请检查后端连接后重试。').message
   }
 }
 
 function apiErrorDetail(error: unknown, fallback: string) {
-  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail !== 'string') return fallback
+  const detail = apiErrorInfo(error, fallback).message
   if (detail.includes('already exists')) return '标签名称或取值已存在，请修改后重试。'
   if (detail.includes('Cannot deactivate system tags')) return '系统标签不能停用。'
   if (detail.includes('Cannot delete system tags')) return '系统标签不能删除。'
@@ -364,20 +363,19 @@ function clearFormErrors() {
 }
 
 function applyFormFailure(error: unknown) {
-  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  const { message: detail, validationIssues } = apiErrorInfo(error, '保存标签失败，请稍后重试。')
 
-  if (Array.isArray(detail)) {
+  if (validationIssues.length > 0) {
     const labels: Record<TagField, string> = {
       name: '标签名称',
       value: '标签取值',
       description: '描述',
     }
-    for (const issue of detail) {
-      const location = (issue as { loc?: unknown }).loc
-      const candidate: unknown = Array.isArray(location) ? location.at(-1) : undefined
+    for (const issue of validationIssues) {
+      const candidate = issue.field
       if (candidate !== 'name' && candidate !== 'value' && candidate !== 'description') continue
       const field: TagField = candidate
-      const type = (issue as { type?: unknown }).type
+      const type = issue.type
       if (type === 'missing') fieldErrors[field] = `${labels[field]}不能为空。`
       else if (type === 'string_too_long') fieldErrors[field] = `${labels[field]}超过允许长度，请缩短后重试。`
       else if (type === 'string_too_short') fieldErrors[field] = `${labels[field]}长度不足，请补充后重试。`
@@ -386,7 +384,7 @@ function applyFormFailure(error: unknown) {
     if (Object.keys(fieldErrors).length > 0) return
   }
 
-  if (typeof detail === 'string' && detail.includes('already exists')) {
+  if (detail.includes('already exists')) {
     const duplicateMessage = '标签名称或取值已存在，请修改后重试。'
     fieldErrors.name = duplicateMessage
     if (!isEditing.value) fieldErrors.value = duplicateMessage

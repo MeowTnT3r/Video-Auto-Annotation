@@ -108,7 +108,7 @@
 .safe-markdown h2 { font-size: 20px; }
 .safe-markdown h3 { font-size: 17px; }
 .safe-markdown a { color: var(--color-accent-strong); text-underline-offset: 3px; }
-.safe-markdown code { border-radius: 4px; background: var(--color-surface-subtle); font-family: var(--font-mono); }
+.safe-markdown code { border-radius: var(--radius-inline); background: var(--color-surface-subtle); font-family: var(--font-mono); }
 .safe-markdown :not(pre) > code { padding: 2px 5px; }
 .safe-markdown pre { overflow-x: auto; padding: 14px 16px; border-radius: var(--radius-control); background: var(--color-surface-subtle); }
 .safe-markdown pre code { background: transparent; }
