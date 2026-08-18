@@ -12,6 +12,9 @@ from typing import Any
 
 MAX_SEARCH_QUERY_CHARS = 2_048
 MAX_TASK_NAME_CHARS = 255
+DEFAULT_TASK_MAX_WORKERS = 5
+MIN_TASK_MAX_WORKERS = 1
+MAX_TASK_MAX_WORKERS = 20
 MAX_TAG_NAME_CHARS = 100
 MAX_TAG_VALUE_CHARS = 100
 MAX_TAG_DESCRIPTION_CHARS = 500
@@ -49,6 +52,19 @@ def validate_search_query(value: Any) -> str:
 
 def validate_task_name(value: Any) -> str:
     return validate_bounded_text(value, label="任务名称", max_chars=MAX_TASK_NAME_CHARS)
+
+
+def validate_task_max_workers(value: Any) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not MIN_TASK_MAX_WORKERS <= value <= MAX_TASK_MAX_WORKERS
+    ):
+        raise DomainInputValidationError(
+            "max_workers 必须是 "
+            f"{MIN_TASK_MAX_WORKERS} 到 {MAX_TASK_MAX_WORKERS} 之间的整数。"
+        )
+    return value
 
 
 def validate_tag_name(value: Any) -> str:

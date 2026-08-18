@@ -5,6 +5,7 @@ from enum import Enum
 from uuid import UUID
 
 from src.video_agent.input_limits import (
+    DEFAULT_TASK_MAX_WORKERS,
     MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
     MAX_SEGMENT_COUNT,
     MAX_SEGMENT_DESCRIPTION_CHARS,
@@ -12,6 +13,8 @@ from src.video_agent.input_limits import (
     MAX_TAG_NAME_CHARS,
     MAX_TAG_VALUE_CHARS,
     MAX_TASK_NAME_CHARS,
+    MAX_TASK_MAX_WORKERS,
+    MIN_TASK_MAX_WORKERS,
     validate_annotation_record_description,
     validate_annotation_record_tags,
     validate_segments,
@@ -53,7 +56,13 @@ class KeyframeResponse(BaseModel):
 
 class TaskCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_TASK_NAME_CHARS, description="Task name")
-    max_workers: int = Field(default=5, ge=1, le=20, description="Max concurrent workers")
+    max_workers: int = Field(
+        default=DEFAULT_TASK_MAX_WORKERS,
+        ge=MIN_TASK_MAX_WORKERS,
+        le=MAX_TASK_MAX_WORKERS,
+        strict=True,
+        description="Max concurrent workers",
+    )
     video_paths: Optional[List[str]] = Field(
         default=None, description="Local video paths to process"
     )
@@ -66,7 +75,12 @@ class TaskCreate(BaseModel):
 
 class TaskUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=MAX_TASK_NAME_CHARS)
-    max_workers: Optional[int] = Field(None, ge=1, le=20)
+    max_workers: Optional[int] = Field(
+        None,
+        ge=MIN_TASK_MAX_WORKERS,
+        le=MAX_TASK_MAX_WORKERS,
+        strict=True,
+    )
 
     @field_validator("name")
     @classmethod
@@ -120,7 +134,7 @@ class TaskResponse(BaseModel):
     successful_videos: int = 0
     failed_videos: int = 0
     current_video: Optional[str] = None
-    max_workers: int = 5
+    max_workers: int = DEFAULT_TASK_MAX_WORKERS
     progress: float = Field(default=0.0, description="Progress percentage (0-100)")
 
     class Config:

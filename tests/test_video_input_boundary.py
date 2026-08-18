@@ -280,11 +280,28 @@ def test_upload_staging_is_not_treated_as_an_allowed_local_root(
     )
 
     assert response.status_code == 201
+    assert response.json()["max_workers"] == 5
     task_id = response.json()["id"]
     with session_factory() as db:
         record = db.execute(select(VideoAnnotationRecord)).scalar_one()
         assert record.file_path == str(upload_root / str(task_id) / "clip.MP4")
         assert Path(record.file_path).read_bytes() == b"video"
+
+
+@pytest.mark.parametrize("max_workers", ["0", "-1", "21", str(10**100)])
+def test_multipart_rejects_invalid_max_workers_before_task_creation(
+    route_client, max_workers: str
+) -> None:
+    client, session_factory = route_client
+
+    response = client.post(
+        "/api/tasks/upload",
+        data={"name": "invalid-workers", "max_workers": max_workers},
+    )
+
+    assert response.status_code == 422
+    with session_factory() as db:
+        assert db.execute(select(Task)).scalars().all() == []
 
 
 def test_unsupported_upload_is_rejected_without_creating_empty_task(

@@ -4,6 +4,12 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, Form
 from sqlalchemy.orm import Session
 
+from src.video_agent.input_limits import (
+    DEFAULT_TASK_MAX_WORKERS,
+    MAX_TASK_MAX_WORKERS,
+    MIN_TASK_MAX_WORKERS,
+)
+
 from ..database import get_db
 from ..schemas import (
     TaskCreate,
@@ -13,7 +19,7 @@ from ..schemas import (
     VideoAnnotationResponse,
     MessageResponse,
 )
-from ..services.task_manager import TaskManager
+from ..services.task_manager import TaskManager, TaskStartConflictError
 from ..services.keyframe_assets import KeyframeAssetError
 from ..services.video_input import (
     StagedUpload,
@@ -107,7 +113,11 @@ def create_task(
 @router.post("/upload", response_model=TaskResponse, status_code=201)
 async def create_task_with_upload(
     name: str = Form(...),
-    max_workers: int = Form(default=5),
+    max_workers: int = Form(
+        default=DEFAULT_TASK_MAX_WORKERS,
+        ge=MIN_TASK_MAX_WORKERS,
+        le=MAX_TASK_MAX_WORKERS,
+    ),
     video_paths: Optional[str] = Form(default=None),
     files: List[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
@@ -158,15 +168,14 @@ def start_task(
     if not task:
         raise HTTPException(status_code=404, detail=f"Task with id {task_id} not found")
 
-    if TaskManager.is_task_running(task_id):
-        raise HTTPException(status_code=400, detail=f"Task {task_id} is already running")
-
     try:
         from ..app import get_progress_callback
 
         callback = get_progress_callback(task_id)
-        TaskManager.start_task(task_id, progress_callback=callback)
+        TaskManager.start_task(task_id, progress_callback=callback, db=db)
         return MessageResponse(message=f"Task {task_id} started", success=True)
+    except TaskStartConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -190,7 +199,7 @@ def retry_failed(
             from ..app import get_progress_callback
 
             callback = get_progress_callback(task_id)
-            TaskManager.start_task(task_id, progress_callback=callback)
+            TaskManager.start_task(task_id, progress_callback=callback, db=db)
         return MessageResponse(message=f"Task {task_id} retry started", success=True)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

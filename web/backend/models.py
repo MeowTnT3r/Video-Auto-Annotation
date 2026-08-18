@@ -13,6 +13,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from datetime import datetime
 from typing import Optional, List
+from src.video_agent.input_limits import DEFAULT_TASK_MAX_WORKERS
+
 from .database import Base
 
 
@@ -30,7 +32,7 @@ class Task(Base):
     successful_videos: Mapped[int] = mapped_column(Integer, default=0)
     failed_videos: Mapped[int] = mapped_column(Integer, default=0)
     current_video: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    max_workers: Mapped[int] = mapped_column(Integer, default=5)
+    max_workers: Mapped[int] = mapped_column(Integer, default=DEFAULT_TASK_MAX_WORKERS)
 
     video_annotations: Mapped[List["VideoAnnotationRecord"]] = relationship(
         "VideoAnnotationRecord", back_populates="task", cascade="all, delete-orphan"

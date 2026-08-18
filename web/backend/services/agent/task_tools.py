@@ -14,8 +14,14 @@ from typing import Any, Sequence
 
 from sqlalchemy.orm import Session
 
-from src.video_agent.input_limits import DomainInputValidationError
-from src.video_agent.input_limits import MAX_TASK_NAME_CHARS
+from src.video_agent.input_limits import (
+    DEFAULT_TASK_MAX_WORKERS,
+    DomainInputValidationError,
+    MAX_TASK_MAX_WORKERS,
+    MAX_TASK_NAME_CHARS,
+    MIN_TASK_MAX_WORKERS,
+    validate_task_max_workers,
+)
 
 from ..task_manager import TaskManager
 from ..video_input import VideoInputError
@@ -66,9 +72,12 @@ TASK_TOOL_SPECS: tuple[ToolSpec, ...] = (
                 },
                 "max_workers": {
                     "type": "integer",
-                    "minimum": 1,
-                    "maximum": 20,
-                    "description": "可选，并发处理数（默认 5）",
+                    "minimum": MIN_TASK_MAX_WORKERS,
+                    "maximum": MAX_TASK_MAX_WORKERS,
+                    "default": DEFAULT_TASK_MAX_WORKERS,
+                    "description": (
+                        f"可选，并发处理数（默认 {DEFAULT_TASK_MAX_WORKERS}）"
+                    ),
                 },
             },
             "required": ["name"],
@@ -116,13 +125,9 @@ def _handle_create(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
     ):
         raise TaskToolError("video_paths 必须是本地视频文件路径列表。")
 
-    max_workers = arguments.get("max_workers", 5)
-    if (
-        isinstance(max_workers, bool)
-        or not isinstance(max_workers, int)
-        or not 1 <= max_workers <= 20
-    ):
-        raise TaskToolError("max_workers 必须是 1 到 20 之间的整数。")
+    max_workers = validate_task_max_workers(
+        arguments.get("max_workers", DEFAULT_TASK_MAX_WORKERS)
+    )
 
     task = TaskManager.create_task(
         db,
@@ -192,6 +197,7 @@ def _handle_retry(db: Session, arguments: dict[str, Any]) -> dict[str, Any]:
         TaskManager.start_task(
             task_id,
             progress_callback=get_progress_callback(task_id),
+            db=db,
         )
     return {
         "task_id": task_id,

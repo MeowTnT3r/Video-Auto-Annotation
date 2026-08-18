@@ -1,5 +1,7 @@
 """Task-tool thin-wrapper tests: REST-consistent behavior and Chinese failures."""
 
+import pytest
+
 from sqlalchemy import select
 
 from web.backend.models import Task, VideoAnnotationRecord
@@ -38,6 +40,31 @@ def test_create_task_matches_rest_behavior(db_session) -> None:
     assert task is not None
     assert task.name == "夜间巡检"
     assert task.max_workers == 3
+
+
+def test_create_task_uses_shared_worker_default(db_session) -> None:
+    result = TaskToolSet(db_session).execute(
+        "create_task",
+        {"name": "默认并发数", "video_paths": []},
+    )
+
+    task = db_session.get(Task, result["data"]["task_id"])
+    assert task is not None
+    assert task.max_workers == 5
+
+
+@pytest.mark.parametrize("max_workers", [0, -1, 21, 10**100, True])
+def test_create_task_rejects_invalid_worker_count(db_session, max_workers) -> None:
+    result = TaskToolSet(db_session).execute(
+        "create_task",
+        {"name": "非法并发数", "video_paths": [], "max_workers": max_workers},
+    )
+
+    assert result == {
+        "ok": False,
+        "error": "max_workers 必须是 1 到 20 之间的整数。",
+    }
+    assert db_session.query(Task).count() == 0
 
 
 def test_create_task_rejects_missing_video_paths(db_session) -> None:
@@ -129,7 +156,7 @@ def test_retry_without_failed_records_is_chinese(db_session) -> None:
 def test_retry_requeues_failed_records_and_starts(monkeypatch, db_session) -> None:
     started: list[int] = []
 
-    def fake_start(task_id, progress_callback=None):
+    def fake_start(task_id, progress_callback=None, *, db=None):
         started.append(task_id)
         return True
 
@@ -180,6 +207,7 @@ def test_cancel_not_running_is_chinese(db_session) -> None:
 def test_cancel_running_task_requests_cancellation(db_session) -> None:
     task = _make_task(db_session)
     TaskManager._running_tasks[task.id] = True
+    TaskManager._task_threads[task.id] = object()
     try:
         result = TaskToolSet(db_session).execute("cancel_task", {"task_id": task.id})
         assert result["ok"] is True
@@ -187,6 +215,7 @@ def test_cancel_running_task_requests_cancellation(db_session) -> None:
         assert TaskManager._running_tasks.get(task.id) is False
     finally:
         TaskManager._running_tasks.pop(task.id, None)
+        TaskManager._task_threads.pop(task.id, None)
 
 
 def test_unknown_tool_is_chinese(db_session) -> None:

@@ -26,6 +26,19 @@ from web.backend.models import Task
 
 
 class TestCreateTaskTotalVideos:
+    @pytest.mark.parametrize("max_workers", [0, -1, 21, 10**100, True])
+    def test_invalid_max_workers_is_rejected_before_persistence(
+        self, db_session, max_workers
+    ):
+        with pytest.raises(ValueError, match="max_workers"):
+            TaskManager.create_task(
+                db_session,
+                name="invalid-workers",
+                max_workers=max_workers,
+            )
+
+        assert db_session.query(Task).count() == 0
+
     def test_upload_files_counted_in_total_videos(self, file_db, monkeypatch, tmp_path):
         engine, factory = file_db
         db_module.init_db()

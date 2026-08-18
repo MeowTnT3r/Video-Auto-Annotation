@@ -1,7 +1,28 @@
 """Public HTTP contracts for the pre-existing task, tag, and annotation routes."""
 
+from types import SimpleNamespace
+
+import pytest
+
 from web.backend.models import Tag, Task, VideoAnnotationRecord
+from web.backend.services import task_manager as task_manager_module
 from web.backend.services.task_manager import TaskManager
+
+
+@pytest.mark.parametrize("max_workers", [0, -1, 21, 10**100, True])
+def test_json_task_creation_rejects_invalid_max_workers(
+    route_client, max_workers
+) -> None:
+    client, session_factory = route_client
+
+    response = client.post(
+        "/api/tasks",
+        json={"name": "非法并发数", "max_workers": max_workers},
+    )
+
+    assert response.status_code == 422
+    with session_factory() as db:
+        assert db.query(Task).count() == 0
 
 
 def test_active_tag_values_static_route_is_reachable(route_client) -> None:
@@ -135,7 +156,7 @@ def test_task_start_cancel_and_retry_routes_delegate_lifecycle_operations(
     client, session_factory = route_client
     running: set[int] = set()
 
-    def fake_start(task_id: int, progress_callback=None) -> bool:
+    def fake_start(task_id: int, progress_callback=None, *, db=None) -> bool:
         running.add(task_id)
         return True
 
@@ -185,6 +206,35 @@ def test_task_start_cancel_and_retry_routes_delegate_lifecycle_operations(
         )
         assert record.status == "pending"
         assert record.error_message is None
+
+
+def test_repeated_task_start_returns_conflict(route_client, monkeypatch) -> None:
+    client, _session_factory = route_client
+
+    class ControlledThread:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        task_manager_module,
+        "threading",
+        SimpleNamespace(Thread=ControlledThread),
+    )
+    task_id = client.post("/api/tasks", json={"name": "单次启动"}).json()["id"]
+
+    try:
+        first = client.post(f"/api/tasks/{task_id}/start")
+        second = client.post(f"/api/tasks/{task_id}/start")
+
+        assert first.status_code == 200
+        assert second.status_code == 409
+        assert second.json()["detail"] == f"Task {task_id} is already running"
+    finally:
+        TaskManager._running_tasks.pop(task_id, None)
+        TaskManager._task_threads.pop(task_id, None)
 
 
 def test_annotation_list_summary_and_detail_are_consistent(route_client) -> None:

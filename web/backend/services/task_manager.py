@@ -12,7 +12,9 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
 
 from src.video_agent.input_limits import (
+    DEFAULT_TASK_MAX_WORKERS,
     validate_annotation_record_content,
+    validate_task_max_workers,
     validate_task_name,
 )
 
@@ -61,6 +63,10 @@ def _ensure_upload_dir():
     os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
+class TaskStartConflictError(ValueError):
+    """A task already owns an execution handle and cannot be started again."""
+
+
 class TaskManager:
 
     _running_tasks: Dict[int, bool] = {}
@@ -73,9 +79,10 @@ class TaskManager:
         name: str,
         video_paths: Optional[List[str]] = None,
         uploaded_files: Optional[List[StagedUpload]] = None,
-        max_workers: int = 5,
+        max_workers: int = DEFAULT_TASK_MAX_WORKERS,
     ) -> Task:
         name = validate_task_name(name)
+        max_workers = validate_task_max_workers(max_workers)
         input_policy = configured_video_input_policy()
         validated_paths, validated_uploads = validate_task_video_inputs(
             video_paths or [], uploaded_files or [], input_policy
@@ -181,21 +188,56 @@ class TaskManager:
     def start_task(
         task_id: int,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        *,
+        db: Optional[Session] = None,
     ) -> bool:
-        with TaskManager._lock:
-            if task_id in TaskManager._running_tasks and TaskManager._running_tasks[task_id]:
-                raise ValueError(f"Task {task_id} is already running")
+        task_db = db or SessionLocal()
+        owns_session = db is None
+        try:
+            with TaskManager._lock:
+                if task_id in TaskManager._task_threads:
+                    raise TaskStartConflictError(f"Task {task_id} is already running")
 
-        thread = threading.Thread(
-            target=TaskManager._run_task,
-            args=(task_id, progress_callback),
-            daemon=True,
-        )
-        with TaskManager._lock:
-            TaskManager._running_tasks[task_id] = True
-            TaskManager._task_threads[task_id] = thread
-        thread.start()
-        return True
+                task = TaskManager.get_task(task_db, task_id)
+                if task is None:
+                    raise ValueError(f"Task with id {task_id} not found")
+                if task.status != "pending":
+                    raise TaskStartConflictError(
+                        f"Task {task_id} cannot start from status {task.status}"
+                    )
+
+                thread = threading.Thread(
+                    target=TaskManager._run_task,
+                    args=(task_id, progress_callback),
+                    daemon=True,
+                )
+                previous_started_at = task.started_at
+                previous_completed_at = task.completed_at
+                task.status = "processing"
+                task.started_at = datetime.utcnow()
+                task.completed_at = None
+                try:
+                    task_db.commit()
+                except Exception:
+                    task_db.rollback()
+                    raise
+
+                TaskManager._running_tasks[task_id] = True
+                TaskManager._task_threads[task_id] = thread
+                try:
+                    thread.start()
+                except Exception:
+                    TaskManager._running_tasks.pop(task_id, None)
+                    TaskManager._task_threads.pop(task_id, None)
+                    task.status = "pending"
+                    task.started_at = previous_started_at
+                    task.completed_at = previous_completed_at
+                    task_db.commit()
+                    raise
+            return True
+        finally:
+            if owns_session:
+                task_db.close()
 
     @staticmethod
     def cancel_task(task_id: int) -> bool:
@@ -213,7 +255,8 @@ class TaskManager:
 
     @staticmethod
     def is_task_running(task_id: int) -> bool:
-        return TaskManager._running_tasks.get(task_id, False)
+        with TaskManager._lock:
+            return task_id in TaskManager._task_threads
 
     @staticmethod
     def retry_failed(db: Session, task_id: int) -> Task:
@@ -328,7 +371,7 @@ class TaskManager:
                 .all()
             )
 
-            max_workers = task.max_workers or 5
+            max_workers = validate_task_max_workers(task.max_workers)
 
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 future_to_record = {}
