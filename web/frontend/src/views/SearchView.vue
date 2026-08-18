@@ -24,13 +24,7 @@
       </div>
     </header>
 
-    <div v-if="mode === 'match'" class="script-match-placeholder" role="tabpanel">
-      <div>
-        <h3>按脚本文案匹配分镜素材</h3>
-        <p>脚本匹配的流式分镜拆解与候选素材将在后续工单接入。</p>
-      </div>
-      <n-tag size="small" :bordered="false">入口已就绪</n-tag>
-    </div>
+    <ScriptMatchPanel v-if="mode === 'match'" />
 
     <template v-else>
       <form class="search-form" role="search" novalidate @submit.prevent="submitSearch">
@@ -149,6 +143,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
 
+import ScriptMatchPanel from '@/components/ScriptMatchPanel.vue'
 import VideoResultCard from '@/components/VideoResultCard.vue'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import type { KnowledgeSearchCriteria, SearchGranularity } from '@/types'

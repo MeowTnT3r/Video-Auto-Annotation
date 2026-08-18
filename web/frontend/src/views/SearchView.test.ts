@@ -3,12 +3,16 @@ import { createPinia } from 'pinia'
 import naive from 'naive-ui'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import axe from 'axe-core'
 
-import { annotationsApi, knowledgeApi } from '@/api'
+import { annotationsApi, chatApi, knowledgeApi, tasksApi } from '@/api'
+import { useChatStore } from '@/stores/chat'
 import SearchView from '@/views/SearchView.vue'
 import type { KnowledgeSearchResponse, KnowledgeSearchResult, VideoAnnotation } from '@/types'
+
+const MATCH_RUN_ID = '00000000-0000-4000-8000-000000000001'
+const SCRIPT_THREAD_ID = '00000000-0000-4000-8000-000000000002'
 
 const videoHit = (overrides: Partial<KnowledgeSearchResult> = {}): KnowledgeSearchResult => ({
   annotation_id: 42,
@@ -58,6 +62,7 @@ const annotationDetail = (overrides: Partial<VideoAnnotation> = {}): VideoAnnota
 })
 
 async function mountSearch(path = '/search') {
+  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -78,18 +83,68 @@ async function mountSearch(path = '/search') {
   })
   const wrapper = mount(host, {
     attachTo: document.body,
-    global: { plugins: [createPinia(), router, naive] },
+    global: { plugins: [pinia, router, naive] },
   })
   await flushPromises()
-  return { wrapper, router }
+  return { wrapper, router, pinia }
+}
+
+function encodeSseEvent(sequence: number, event: string, payload: Record<string, unknown>) {
+  return new TextEncoder().encode([
+    `id: match-${sequence}`,
+    `event: ${event}`,
+    `data: ${JSON.stringify({ thread_id: SCRIPT_THREAD_ID, sequence, ...payload })}`,
+    '',
+    '',
+  ].join('\n'))
+}
+
+function streamResponse(events: Uint8Array[]) {
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      events.forEach((event) => controller.enqueue(event))
+      controller.close()
+    },
+  }), {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  })
+}
+
+function materialResult(query: string, overrides: Record<string, unknown> = {}) {
+  return {
+    ok: true,
+    data: {
+      query,
+      total: 1,
+      results: [videoHit({
+        annotation_id: query === '夜间车流' ? 42 : 43,
+        file_name: query === '夜间车流' ? 'night.mp4' : 'control-room.mp4',
+        granularity: 'segment',
+        segment_index: 0,
+        start_seconds: 2,
+        end_seconds: 8,
+        segment_description: query,
+      })],
+    },
+    ...overrides,
+  }
 }
 
 describe('知识库检索路由流程', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
+    vi.spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce(MATCH_RUN_ID)
+      .mockReturnValueOnce(SCRIPT_THREAD_ID)
     vi.spyOn(annotationsApi, 'get').mockResolvedValue({
       data: annotationDetail(),
     } as Awaited<ReturnType<typeof annotationsApi.get>>)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('同一标注记录只补取一次详情并展示真实关键帧、标签与时长', async () => {
@@ -568,9 +623,19 @@ describe('知识库检索路由流程', () => {
     expect(requestSignal?.aborted).toBe(true)
   })
 
-  it('两个工作模式入口明确且切换到脚本匹配时不发起素材检索', async () => {
+  it('脚本匹配使用独立线程并流式保留分镜拆解和最终总结', async () => {
     const search = vi.spyOn(knowledgeApi, 'search')
-    const { wrapper, router } = await mountSearch()
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    const fetcher = vi.fn().mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', fetcher)
+
+    const { wrapper, router, pinia } = await mountSearch()
+    const chat = useChatStore(pinia)
+    chat.$patch({ threadId: 'ordinary-chat-thread' })
     const tabs = wrapper.findAll('[role="tab"]')
 
     expect(tabs.map((tab) => tab.text())).toEqual(['素材检索', '脚本匹配'])
@@ -578,8 +643,116 @@ describe('知识库检索路由流程', () => {
     await flushPromises()
 
     expect(router.currentRoute.value.query.mode).toBe('match')
-    expect(wrapper.text()).toContain('脚本匹配的流式分镜拆解与候选素材将在后续工单接入')
     expect(search).not.toHaveBeenCalled()
+
+    await wrapper.get('textarea[name="script"]').setValue('夜间车流驶过路口\n随后切到监控中心')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    const request = JSON.parse(String(fetcher.mock.calls[0][1]?.body)) as Record<string, string>
+    expect(request.message).toContain('夜间车流驶过路口')
+    expect(request.thread_id).not.toBe('ordinary-chat-thread')
+    expect(request.run_id).toBeTruthy()
+    expect(chat.threadId).toBe('ordinary-chat-thread')
+
+    streamController.enqueue(encodeSseEvent(1, 'text_delta', {
+      delta: '分镜拆解：\n1. 语义描述：夜间车流；领域标签：交通；时长：6 秒；场景：夜间路口',
+    }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('领域标签：交通')
+    expect(wrapper.text()).toContain('场景：夜间路口')
+
+    streamController.enqueue(encodeSseEvent(2, 'final_answer', {
+      run_id: request.run_id,
+      text: '最终总结：夜间路口素材与监控中心素材可以顺序衔接。',
+    }))
+    streamController.enqueue(encodeSseEvent(3, 'done', {}))
+    streamController.close()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="script-final-summary"]').text()).toContain('最终总结')
+    expect(wrapper.text()).toContain('领域标签：交通')
+  })
+
+  it('乱序工具结果按结构化查询归入稳定分镜组且局部失败不影响其他组', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '监控中心', tags: ['安防'] } }),
+      encodeSseEvent(2, 'tool_call_start', { name: 'search_videos', arguments: { query: '夜间车流', tags: ['交通'] } }),
+      encodeSseEvent(3, 'tool_call_result', {
+        name: 'search_videos',
+        result: { ok: false, error: '该分镜检索失败' },
+      }),
+      encodeSseEvent(4, 'tool_call_result', { name: 'search_videos', result: materialResult('夜间车流') }),
+      encodeSseEvent(5, 'error', { code: 'tool_failure', message: '该分镜检索失败' }),
+      encodeSseEvent(6, 'final_answer', { run_id: MATCH_RUN_ID, text: '最终总结仍然保留。' }),
+      encodeSseEvent(7, 'done', {}),
+    ])))
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('夜间车流后切到监控中心')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    const groups = wrapper.findAll('[data-testid="storyboard-group"]')
+    const groupsByQuery = Object.fromEntries(groups.map((group) => [
+      group.get('[data-testid="storyboard-query"]').text(),
+      group.text(),
+    ]))
+    expect(groupsByQuery['夜间车流']).toContain('night.mp4')
+    expect(groupsByQuery['夜间车流']).toContain('检索完成')
+    expect(groupsByQuery['监控中心']).toContain('该分镜检索失败')
+    expect(wrapper.get('[data-testid="script-final-summary"]').text()).toContain('最终总结仍然保留')
+    expect(wrapper.find('[data-testid="script-run-error"]').exists()).toBe(false)
+  })
+
+  it('整轮错误保留已经完成的分镜组', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '夜间车流' } }),
+      encodeSseEvent(2, 'tool_call_result', { name: 'search_videos', result: materialResult('夜间车流') }),
+      encodeSseEvent(3, 'error', { code: 'internal_stream_error', message: '素材匹配运行异常' }),
+      encodeSseEvent(4, 'done', {}),
+    ])))
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('夜间车流')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="storyboard-group"]').text()).toContain('night.mp4')
+    expect(wrapper.get('[data-testid="script-run-error"]').text()).toContain('素材匹配运行异常')
+  })
+
+  it('停止只取消当前脚本匹配并保留已完成分镜', async () => {
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })))
+    const cancelChat = vi.spyOn(chatApi, 'cancel').mockResolvedValue({
+      data: { thread_id: 'script-thread', cancelled: true },
+    } as Awaited<ReturnType<typeof chatApi.cancel>>)
+    const cancelTask = vi.spyOn(tasksApi, 'cancel')
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('夜间车流')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+    streamController.enqueue(encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '夜间车流' } }))
+    streamController.enqueue(encodeSseEvent(2, 'tool_call_result', { name: 'search_videos', result: materialResult('夜间车流') }))
+    await flushPromises()
+
+    await wrapper.get('button[aria-label="停止素材匹配"]').trigger('click')
+    await flushPromises()
+    expect(cancelChat).toHaveBeenCalledWith({ thread_id: SCRIPT_THREAD_ID })
+    expect(cancelTask).not.toHaveBeenCalled()
+
+    streamController.enqueue(encodeSseEvent(3, 'done', { reason: 'cancelled' }))
+    streamController.close()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('素材匹配已停止')
+    expect(wrapper.get('[data-testid="storyboard-group"]').text()).toContain('night.mp4')
   })
 
   it('检索表单没有明显的自动可访问性违规', async () => {
