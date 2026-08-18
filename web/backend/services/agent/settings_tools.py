@@ -216,8 +216,15 @@ def _handle_provider_status(db: Session, arguments: dict[str, Any]) -> dict[str,
         _parse_json_list(values.get(SETTING_KEY_PROVIDER_PRESETS), "Provider 预置")
     )
     current = get_current_provider_name(db)
-    fallback_chain = get_fallback_chain(db)
+    fallback_error: ProviderConfigError | None = None
     try:
+        fallback_chain = get_fallback_chain(db)
+    except ProviderConfigError as error:
+        fallback_chain = []
+        fallback_error = error
+    try:
+        if fallback_error is not None:
+            raise fallback_error
         create_provider(db)
         visual_valid = True
         visual_diagnostic = "当前视觉 Provider 配置可用。"

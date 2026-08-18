@@ -11,6 +11,16 @@ from .base import BaseProvider, ProviderCapabilities, ProviderError
 from ..utils.ai_client import AIClient, AIClientError
 
 logger = logging.getLogger(__name__)
+SENSITIVE_VALUE_MASK = "***REDACTED***"
+
+
+def _safe_error_message(error: Exception, *credentials: str) -> str:
+    """清理上游异常文本，避免 Provider 凭据出现在错误或日志中。"""
+    message = str(error)
+    for credential in credentials:
+        if credential:
+            message = message.replace(credential, SENSITIVE_VALUE_MASK)
+    return message
 
 #: OpenAI 兼容端点的默认能力声明
 OPENAI_COMPATIBLE_CAPABILITIES = ProviderCapabilities(
@@ -49,7 +59,10 @@ class OpenAICompatibleProvider(BaseProvider):
                 timeout=timeout,
             )
         except AIClientError as e:
-            raise ProviderError(f"Failed to initialize OpenAI-compatible provider: {e}") from e
+            safe_error = _safe_error_message(e, api_key, base_url)
+            raise ProviderError(
+                f"Failed to initialize OpenAI-compatible provider: {safe_error}"
+            ) from e
 
     def analyze(
         self,
@@ -68,7 +81,10 @@ class OpenAICompatibleProvider(BaseProvider):
         try:
             raw = self.client.analyze_image(prompt, image_paths, max_tokens)
         except AIClientError as e:
-            raise ProviderError(f"Provider analyze failed: {e}") from e
+            raise ProviderError(
+                "Provider analyze failed: "
+                f"{_safe_error_message(e, self.api_key, self.base_url)}"
+            ) from e
 
         parsed = AIResponseParser.parse(raw)
         return {
@@ -91,8 +107,9 @@ class OpenAICompatibleProvider(BaseProvider):
             return True
         except Exception as e:
             raise ProviderError(
-                f"Provider connection test failed (base_url={self.base_url}, "
-                f"model={self.model}): {e}"
+                "Provider connection test failed "
+                f"(model={self.model}): "
+                f"{_safe_error_message(e, self.api_key, self.base_url)}"
             ) from e
 
     def close(self):

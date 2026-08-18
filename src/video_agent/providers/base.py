@@ -82,7 +82,7 @@ class BaseProvider(abc.ABC):
 
         Args:
             prompt: 分析提示词
-            image_paths: 关键帧图片路径列表（本地路径或 URL）
+            image_paths: 关键帧图像路径列表（本地路径或 URL）
             max_tokens: 最大生成 token 数
 
         Returns:

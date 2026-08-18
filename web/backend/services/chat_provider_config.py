@@ -70,7 +70,7 @@ def validate_chat_provider_setting(key: str, value: str) -> None:
         raise ChatProviderConfigError("chat_base_url 必须是包含主机名的 http 或 https 地址。")
 
 
-def ensure_chat_provider_settings(db: Session) -> bool:
+def ensure_chat_provider_settings(db: Session, *, commit: bool = True) -> bool:
     """补齐缺失的对话 Provider 设置键，不覆盖任何存量配置。"""
     existing = set(
         db.execute(select(Setting.key).where(Setting.key.in_(CHAT_PROVIDER_SETTING_KEYS)))
@@ -83,7 +83,8 @@ def ensure_chat_provider_settings(db: Session) -> bool:
 
     for key, value, encrypted in missing:
         db.add(Setting(key=key, value=value, encrypted=encrypted))
-    db.commit()
+    if commit:
+        db.commit()
     return True
 
 

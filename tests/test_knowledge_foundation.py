@@ -98,12 +98,13 @@ def _clean_embedder_registry():
 
 
 class TestEmbeddingModelSetting:
-    """模型名经 Setting 表配置，缺省 BAAI/bge-small-zh-v1.5。"""
+    """模型名只经 Setting 表配置；缺失或非法配置必须明确失败。"""
 
-    def test_default_model_name_when_setting_absent(self, file_db):
+    def test_missing_setting_raises_explicit_error(self, file_db):
         db = file_db()
         try:
-            assert get_embedding_model_name(db) == DEFAULT_EMBEDDING_MODEL == "BAAI/bge-small-zh-v1.5"
+            with pytest.raises(EmbedderError, match="embedding_model.*缺失"):
+                get_embedding_model_name(db)
         finally:
             db.close()
 
@@ -115,11 +116,12 @@ class TestEmbeddingModelSetting:
         finally:
             db.close()
 
-    def test_blank_setting_value_falls_back_to_default(self, file_db):
+    def test_blank_setting_value_raises_explicit_error(self, file_db):
         _put_setting(file_db, SETTING_KEY_EMBEDDING_MODEL, "  ")
         db = file_db()
         try:
-            assert get_embedding_model_name(db) == DEFAULT_EMBEDDING_MODEL
+            with pytest.raises(EmbedderError, match="embedding_model.*非法"):
+                get_embedding_model_name(db)
         finally:
             db.close()
 
@@ -183,6 +185,7 @@ class TestEmbedderSingleton:
     """进程内按模型名复用实例；不同模型名互不串用。"""
 
     def test_same_model_name_returns_same_instance(self, file_db):
+        _put_setting(file_db, SETTING_KEY_EMBEDDING_MODEL, DEFAULT_EMBEDDING_MODEL)
         db = file_db()
         try:
             assert get_embedder(db) is get_embedder(db)

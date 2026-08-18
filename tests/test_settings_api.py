@@ -17,7 +17,12 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from web.backend.models import Setting
+from web.backend.database import Base
 from web.backend.services import provider_registry as pr
+from web.backend.services.knowledge.embedder import (
+    DEFAULT_EMBEDDING_MODEL,
+    SETTING_KEY_EMBEDDING_MODEL,
+)
 from src.video_agent.providers import BaseProvider, ProviderError, default_registry
 
 
@@ -83,6 +88,21 @@ def _clear_provider_settings(session_factory):
 
 
 class TestFirstBootSeed:
+    def test_startup_upgrades_partially_populated_settings(self, isolated_app):
+        app, session_factory = isolated_app
+        Base.metadata.create_all(bind=session_factory.kw["bind"])
+        _write_settings(session_factory, {"max_workers": "9"})
+
+        with TestClient(app):
+            pass
+
+        assert _get_setting(session_factory, "max_workers") == "9"
+        assert (
+            _get_setting(session_factory, SETTING_KEY_EMBEDDING_MODEL)
+            == DEFAULT_EMBEDDING_MODEL
+        )
+        assert _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) is not None
+
     def test_seed_writes_provider_keys_on_startup(self, isolated_app, monkeypatch):
         monkeypatch.setenv("MIMO_API_KEY", "boot-key")
         monkeypatch.setenv("MIMO_BASE_URL", "https://boot.example/v1")

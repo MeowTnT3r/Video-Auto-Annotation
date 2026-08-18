@@ -73,16 +73,26 @@ def _set_setting_value(db: Session, key: str, value: str, encrypted: bool = Fals
         db.add(Setting(key=key, value=value, encrypted=encrypted))
 
 
-def get_presets(db: Session) -> List[Dict[str, Any]]:
+def get_presets(
+    db: Session,
+    *,
+    commit_migrations: bool = True,
+) -> List[Dict[str, Any]]:
     """
-    读取模型预置清单；不存在或格式错误时返回空列表。
+    读取模型预置清单；设置键不存在时返回空列表，malformed 数据抛错。
 
     api_key 以密文持久化（工单 03）：读取时解密还原供 Provider 实例化使用；
     存量明文在此路径上自动加密转换，转换后旧明文不再可读。
 
     Raises:
-        ProviderConfigError: 密钥文件缺失或解密失败（消息引导用户重填密钥）。
+        ProviderConfigError: JSON/结构非法，或密钥文件缺失、解密失败。
     """
+    presets = _load_preset_structure(db)
+    return _decrypt_preset_keys(db, presets, commit_migrations=commit_migrations)
+
+
+def _load_preset_structure(db: Session) -> List[Any]:
+    """读取并校验 preset JSON 外层结构，不触碰凭据解密。"""
     raw = _get_setting_value(db, SETTING_KEY_PROVIDER_PRESETS)
     if not raw:
         return []
@@ -92,10 +102,15 @@ def get_presets(db: Session) -> List[Dict[str, Any]]:
         raise ProviderConfigError(f"provider_presets setting is not valid JSON: {e}") from e
     if not isinstance(presets, list):
         raise ProviderConfigError("provider_presets setting must be a JSON list")
-    return _decrypt_preset_keys(db, presets)
+    return presets
 
 
-def _decrypt_preset_keys(db: Session, presets: List[Any]) -> List[Dict[str, Any]]:
+def _decrypt_preset_keys(
+    db: Session,
+    presets: List[Any],
+    *,
+    commit_migrations: bool = True,
+) -> List[Dict[str, Any]]:
     """解密 preset 中的 api_key；存量明文顺手加密回写（迁移路径）。"""
     migrated = False
     result: List[Any] = []
@@ -127,7 +142,8 @@ def _decrypt_preset_keys(db: Session, presets: List[Any]) -> List[Dict[str, Any]
             json.dumps(result, ensure_ascii=False),
             encrypted=True,
         )
-        db.commit()
+        if commit_migrations:
+            db.commit()
         logger.info("Migrated plaintext provider api_key(s) to encrypted storage")
         # 回写后恢复解密形态返回给调用方
         for preset in result:
@@ -177,17 +193,23 @@ def get_current_provider_name(db: Session) -> Optional[str]:
 
 
 def get_fallback_chain(db: Session) -> List[str]:
-    """读取降级链（preset 名称列表）；缺省为仅含当前 Provider。"""
+    """读取降级链；缺失或 malformed 配置抛出 ProviderConfigError。"""
     raw = _get_setting_value(db, SETTING_KEY_FALLBACK_CHAIN)
-    if raw:
-        try:
-            chain = json.loads(raw)
-            if isinstance(chain, list):
-                return [str(item) for item in chain]
-        except (json.JSONDecodeError, TypeError):
-            logger.warning("provider_fallback_chain is not valid JSON, falling back")
-    current = get_current_provider_name(db)
-    return [current] if current else []
+    if raw is None:
+        raise ProviderConfigError("provider_fallback_chain setting is missing")
+    try:
+        chain = json.loads(raw)
+    except (json.JSONDecodeError, TypeError) as e:
+        raise ProviderConfigError(
+            f"provider_fallback_chain setting is not valid JSON: {e}"
+        ) from e
+    if not isinstance(chain, list) or any(
+        not isinstance(item, str) or not item.strip() for item in chain
+    ):
+        raise ProviderConfigError(
+            "provider_fallback_chain setting must be a JSON list of non-empty names"
+        )
+    return chain
 
 
 def create_provider(db: Session, preset_name: Optional[str] = None) -> BaseProvider:
@@ -224,6 +246,10 @@ def create_fallback_runner(
         ProviderConfigError: 未配置任何 Provider 或降级链无可用 Provider。
     """
     current = get_current_provider_name(db)
+    if not current:
+        raise ProviderConfigError(
+            "No current provider configured. Please configure a provider in settings."
+        )
     chain_names = get_fallback_chain(db)
     if current and current not in chain_names:
         chain_names = [current] + chain_names
@@ -279,7 +305,7 @@ def _build_seed_preset(db: Session) -> Dict[str, Any]:
     }
 
 
-def seed_provider_settings(db: Session) -> bool:
+def seed_provider_settings(db: Session, *, commit: bool = True) -> bool:
     """
     首启种子：把 MIMO 配置写成默认 preset 并写入三个 Provider 键。
 
@@ -299,12 +325,62 @@ def seed_provider_settings(db: Session) -> bool:
     _set_setting_value(
         db, SETTING_KEY_FALLBACK_CHAIN, json.dumps([DEFAULT_PRESET_NAME], ensure_ascii=False)
     )
-    db.commit()
+    if commit:
+        db.commit()
     logger.info(f"Seeded default provider preset '{DEFAULT_PRESET_NAME}' from env/legacy settings")
     return True
 
 
-def ensure_secrets_encrypted(db: Session) -> None:
+def ensure_provider_settings(db: Session, *, commit: bool = True) -> bool:
+    """补齐 Provider 三个权威键，不覆盖已有 preset、指针或降级链。"""
+    if not _setting_exists(db, SETTING_KEY_PROVIDER_PRESETS):
+        return seed_provider_settings(db, commit=commit)
+
+    presets = _load_preset_structure(db)
+    names: List[str] = []
+    for preset in presets:
+        name = preset.get("name") if isinstance(preset, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ProviderConfigError(
+                "provider_presets setting must contain objects with non-empty names"
+            )
+        names.append(name)
+    if len(set(names)) != len(names):
+        raise ProviderConfigError("provider_presets setting contains duplicate names")
+    if not names:
+        raise ProviderConfigError("provider_presets setting must contain at least one preset")
+
+    changed = False
+    if not _setting_exists(db, SETTING_KEY_CURRENT_PROVIDER):
+        _set_setting_value(db, SETTING_KEY_CURRENT_PROVIDER, names[0])
+        changed = True
+    current = get_current_provider_name(db)
+    if current is None or current not in names:
+        raise ProviderConfigError(
+            "provider_current setting must name an entry in provider_presets"
+        )
+
+    if not _setting_exists(db, SETTING_KEY_FALLBACK_CHAIN):
+        _set_setting_value(
+            db,
+            SETTING_KEY_FALLBACK_CHAIN,
+            json.dumps([current], ensure_ascii=False),
+        )
+        changed = True
+    else:
+        get_fallback_chain(db)
+
+    if commit and changed:
+        db.commit()
+    return changed
+
+
+def ensure_secrets_encrypted(
+    db: Session,
+    *,
+    commit: bool = True,
+    strict: bool = False,
+) -> None:
     """
     启动迁移路径（工单 03）：把存量明文密钥自动加密转换。
 
@@ -320,11 +396,16 @@ def ensure_secrets_encrypted(db: Session) -> None:
             _set_setting_value(
                 db, LEGACY_KEY_API_KEY, secret_store.encrypt_secret(legacy_value), encrypted=True
             )
-            db.commit()
+            if commit:
+                db.commit()
             logger.info("Migrated legacy plaintext api_key setting to encrypted storage")
         except secret_store.SecretStoreError as e:
+            if strict:
+                raise ProviderConfigError(f"Failed to migrate legacy api_key: {e}") from e
             logger.error(f"Failed to migrate legacy api_key: {e}")
     try:
-        get_presets(db)
+        get_presets(db, commit_migrations=commit)
     except ProviderConfigError as e:
+        if strict:
+            raise
         logger.error(f"Secret migration/decryption issue on startup: {e}")

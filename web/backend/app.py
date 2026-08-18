@@ -124,6 +124,7 @@ app.include_router(chat_router)
 def _init_default_data():
     from sqlalchemy.orm import Session
     from .database import SessionLocal
+    from .services.authoritative_settings import initialize_authoritative_settings
 
     db: Session = SessionLocal()
     try:
@@ -191,45 +192,21 @@ def _init_default_data():
             db.commit()
             logger.info(f"Initialized {len(default_tags)} default tags")
 
-        existing_settings = db.query(Setting).count()
-        if existing_settings == 0:
-            default_settings = [
-                {"key": "api_key", "value": "", "encrypted": True},
-                {"key": "max_workers", "value": "5", "encrypted": False},
-                {
-                    "key": "ai_base_url",
-                    "value": "https://api.xiaomimimo.com/v1",
-                    "encrypted": False,
-                },
-                {"key": "ai_model", "value": "xiaomi/mimo-v2.5", "encrypted": False},
-                # P1 知识库：本地嵌入模型完整仓库标识（缺失时嵌入器回退同一默认值）
-                {"key": "embedding_model", "value": "BAAI/bge-small-zh-v1.5", "encrypted": False},
-            ]
-            for setting_data in default_settings:
-                setting = Setting(**setting_data)
-                db.add(setting)
-            db.commit()
-            logger.info(f"Initialized {len(default_settings)} default settings")
     except Exception as e:
         logger.error(f"Error initializing default data: {e}")
         db.rollback()
+        raise
     finally:
         db.close()
 
-    # Provider 配置首启种子：仅首次启动时把 .env/存量旧键写成默认 preset，
-    # 此后 Setting 表为配置唯一权威（ADR-0002）；
-    # 存量明文密钥在种子/迁移路径上自动加密转换（工单 03）
-    from .services.provider_registry import ensure_secrets_encrypted, seed_provider_settings
-    from .services.chat_provider_config import ensure_chat_provider_settings
-
     seed_db: Session = SessionLocal()
     try:
-        ensure_chat_provider_settings(seed_db)
-        seed_provider_settings(seed_db)
-        ensure_secrets_encrypted(seed_db)
+        if initialize_authoritative_settings(seed_db):
+            logger.info("Initialized or upgraded authoritative settings")
     except Exception as e:
-        logger.error(f"Error seeding provider settings: {e}")
+        logger.error(f"Error initializing authoritative settings: {e}")
         seed_db.rollback()
+        raise
     finally:
         seed_db.close()
 

@@ -4,8 +4,8 @@
 - BaseEmbedder：文本列表 → 向量列表的抽象接口，测试可注入确定性假实现
 - SentenceTransformerEmbedder：sentence-transformers 本地推理，首次使用才
   加载模型（懒加载），加载失败抛 EmbedderError 且不缓存半成品
-- 模型名取自 Setting 表 embedding_model 键（ADR-0002 配置权威），
-  缺省 BAAI/bge-small-zh-v1.5；进程内按模型名单例复用，切换模型（如升级
+- 模型名取自 Setting 表 embedding_model 键（ADR-0002 配置权威）；缺失或
+  非法配置明确失败；进程内按模型名单例复用，切换模型（如升级
   bge-m3）只需改设置键，加载互不影响
 """
 import logging
@@ -107,13 +107,17 @@ _REGISTRY_LOCK = threading.Lock()
 
 
 def get_embedding_model_name(db: Session) -> str:
-    """读取 Setting 表嵌入模型键；缺失或空白时回退默认模型。"""
+    """只从 Setting 表读取嵌入模型键；缺失或空白配置明确失败。"""
     row = db.execute(
         select(Setting).where(Setting.key == SETTING_KEY_EMBEDDING_MODEL)
     ).scalar_one_or_none()
-    if row and row.value and row.value.strip():
-        return row.value.strip()
-    return DEFAULT_EMBEDDING_MODEL
+    if row is None:
+        raise EmbedderError(
+            "权威设置 embedding_model 缺失；请先完成设置升级或在设置页配置。"
+        )
+    if not row.value or not row.value.strip():
+        raise EmbedderError("权威设置 embedding_model 非法：模型标识不能为空。")
+    return row.value.strip()
 
 
 def get_embedder_by_name(model_name: str) -> BaseEmbedder:

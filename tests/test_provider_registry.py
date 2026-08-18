@@ -173,6 +173,58 @@ class TestProviderRegistry:
                 {"name": "x", "type": "openai_compatible", "api_key": ""}
             )
 
+    def test_openai_compatible_failure_redacts_api_key(self, monkeypatch):
+        from src.video_agent.providers import openai_compat
+        from src.video_agent.utils.ai_client import AIClientError
+
+        secret = "provider-secret-value"
+
+        class BrokenAIClient:
+            def __init__(self, **_kwargs):
+                raise AIClientError(f"upstream rejected api_key={secret}")
+
+        monkeypatch.setattr(openai_compat, "AIClient", BrokenAIClient)
+
+        with pytest.raises(ProviderError) as captured:
+            openai_compat.OpenAICompatibleProvider(api_key=secret)
+        assert secret not in str(captured.value)
+        assert "REDACTED" in str(captured.value)
+
+    def test_openai_compatible_runtime_failures_redact_credentials(self, monkeypatch):
+        from src.video_agent.providers import openai_compat
+        from src.video_agent.utils.ai_client import AIClientError
+
+        secret = "runtime-provider-secret"
+        credentialed_url = "https://user:password@provider.example/v1"
+
+        class BrokenRuntimeClient:
+            def __init__(self, **_kwargs):
+                self.client = self
+                self.models = self
+
+            def analyze_image(self, *_args):
+                raise AIClientError(f"request {credentialed_url} used {secret}")
+
+            def list(self):
+                raise RuntimeError(f"connection {credentialed_url} rejected {secret}")
+
+        monkeypatch.setattr(openai_compat, "AIClient", BrokenRuntimeClient)
+        provider = openai_compat.OpenAICompatibleProvider(
+            api_key=secret,
+            base_url=credentialed_url,
+        )
+
+        for operation in (
+            lambda: provider.analyze("prompt", ["keyframe.jpg"]),
+            provider.test_connection,
+        ):
+            with pytest.raises(ProviderError) as captured:
+                operation()
+            message = str(captured.value)
+            assert secret not in message
+            assert credentialed_url not in message
+            assert "REDACTED" in message
+
 
 class TestProviderConfigService:
     def test_seed_writes_three_keys_from_env(self, db_session, monkeypatch):
@@ -272,14 +324,27 @@ class TestProviderConfigService:
         with pytest.raises(ProviderError):
             provider.test_connection()
 
-    def test_fallback_chain_defaults_to_current(self, db_session):
+    def test_missing_fallback_chain_raises_explicit_error(self, db_session):
         _write_setting(db_session, "provider_current", "only-one")
-        assert pr.get_fallback_chain(db_session) == ["only-one"]
+        with pytest.raises(pr.ProviderConfigError, match="fallback_chain.*missing"):
+            pr.get_fallback_chain(db_session)
 
     def test_fallback_chain_reads_json(self, db_session):
         _write_setting(db_session, "provider_current", "a")
         _write_setting(db_session, "provider_fallback_chain", json.dumps(["a", "b"]))
         assert pr.get_fallback_chain(db_session) == ["a", "b"]
+
+    def test_malformed_presets_raise_documented_config_error(self, db_session):
+        _write_setting(db_session, pr.SETTING_KEY_PROVIDER_PRESETS, "not-json")
+
+        with pytest.raises(pr.ProviderConfigError, match="not valid JSON"):
+            pr.get_presets(db_session)
+
+    def test_malformed_fallback_chain_raises_config_error(self, db_session):
+        _write_setting(db_session, pr.SETTING_KEY_FALLBACK_CHAIN, "not-json")
+
+        with pytest.raises(pr.ProviderConfigError, match="fallback_chain.*valid JSON"):
+            pr.get_fallback_chain(db_session)
 
 
 if __name__ == "__main__":
