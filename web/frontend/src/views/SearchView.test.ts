@@ -674,6 +674,162 @@ describe('知识库检索路由流程', () => {
     expect(wrapper.text()).toContain('领域标签：交通')
   })
 
+  it('脚本候选使用领域结果组件展示真实关键帧、精确分段与推荐理由', async () => {
+    vi.mocked(annotationsApi.get).mockResolvedValueOnce({
+      data: annotationDetail({ file_name: 'night.mp4' }),
+    } as Awaited<ReturnType<typeof annotationsApi.get>>)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      encodeSseEvent(1, 'tool_call_start', {
+        name: 'search_videos',
+        arguments: { query: '夜间车流', tags: ['交通'] },
+      }),
+      encodeSseEvent(2, 'tool_call_result', {
+        name: 'search_videos',
+        result: materialResult('夜间车流', {
+          data: {
+            query: '夜间车流',
+            total: 1,
+            results: [videoHit({
+              file_name: 'night.mp4',
+              granularity: 'segment',
+              segment_index: 0,
+              start_seconds: 8,
+              end_seconds: 14.5,
+              segment_description: '车辆驶过湿润的夜间路口',
+              sources: ['vector', 'fts'],
+              recommendation_reason: '夜间氛围与车流节奏符合分镜意图。',
+            } as Partial<KnowledgeSearchResult>),
+          ],
+          },
+        }),
+      }),
+      encodeSseEvent(3, 'final_answer', { run_id: MATCH_RUN_ID, text: '夜间车流素材可用于开场。' }),
+      encodeSseEvent(4, 'done', {}),
+    ])))
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('夜间车流驶过路口')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    expect(annotationsApi.get).toHaveBeenCalledOnce()
+    expect(annotationsApi.get).toHaveBeenCalledWith(42)
+    expect(wrapper.get('.storyboard-group .search-result img').attributes('src'))
+      .toBe('/api/annotations/video/42/keyframes/frame-000120.jpg')
+    expect(wrapper.get('.storyboard-group').text()).toContain('命中分段时间轴')
+    expect(wrapper.get('.storyboard-group').text()).toContain('语义召回')
+    expect(wrapper.get('.storyboard-group').text()).toContain('关键词召回')
+    expect(wrapper.get('.storyboard-group').text()).toContain('夜间氛围与车流节奏符合分镜意图。')
+    expect(wrapper.get('[data-testid="storyboard-query"]').text()).toBe('夜间车流')
+    expect(wrapper.get('[data-testid="script-final-summary"]').text()).toContain('夜间车流素材可用于开场')
+  })
+
+  it('同一素材只在相关度最高的分镜重点展示并跨分镜复用详情缓存', async () => {
+    const repeatedCandidate = (query: string, relevance: number, granularity: 'video' | 'segment') => videoHit({
+      file_name: 'shared-night.mp4',
+      granularity,
+      relevance,
+      segment_index: granularity === 'segment' ? 0 : null,
+      start_seconds: granularity === 'segment' ? 8 : null,
+      end_seconds: granularity === 'segment' ? 14.5 : null,
+      segment_description: granularity === 'segment' ? query : null,
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '夜间车流' } }),
+      encodeSseEvent(2, 'tool_call_start', { name: 'search_videos', arguments: { query: '城市转场' } }),
+      encodeSseEvent(3, 'tool_call_result', {
+        name: 'search_videos',
+        result: materialResult('夜间车流', {
+          data: {
+            query: '夜间车流',
+            total: 2,
+            results: [
+              repeatedCandidate('车辆驶过夜间路口', 0.92, 'segment'),
+              repeatedCandidate('夜间城市道路', 0.81, 'video'),
+            ],
+          },
+        }),
+      }),
+      encodeSseEvent(4, 'tool_call_result', {
+        name: 'search_videos',
+        result: materialResult('城市转场', {
+          data: {
+            query: '城市转场',
+            total: 1,
+            results: [repeatedCandidate('城市灯光转场', 0.74, 'segment')],
+          },
+        }),
+      }),
+      encodeSseEvent(5, 'done', {}),
+    ])))
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('夜间车流后转入城市全景')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    const groups = wrapper.findAll('[data-testid="storyboard-group"]')
+    const groupsByQuery = Object.fromEntries(groups.map((group) => [
+      group.get('[data-testid="storyboard-query"]').text(),
+      group,
+    ]))
+    expect(groupsByQuery['夜间车流']?.findAll('.search-result')).toHaveLength(1)
+    expect(groupsByQuery['夜间车流']?.text()).toContain('视频级命中')
+    expect(groupsByQuery['夜间车流']?.text()).toContain('分段级命中')
+    expect(groupsByQuery['城市转场']?.findAll('.search-result')).toHaveLength(0)
+    expect(groupsByQuery['城市转场']?.text()).toContain('已在「夜间车流」分镜重点推荐')
+    expect(annotationsApi.get).toHaveBeenCalledOnce()
+    expect(annotationsApi.get).toHaveBeenCalledWith(42)
+  })
+
+  it('候选富化局部失败与缺失关键帧不会清空其他分镜结果', async () => {
+    vi.mocked(annotationsApi.get).mockImplementation((id) => {
+      if (id === 42) {
+        return Promise.resolve({
+          data: annotationDetail({ id, file_name: 'no-keyframe.mp4', keyframes: [] }),
+        } as Awaited<ReturnType<typeof annotationsApi.get>>)
+      }
+      return Promise.reject(new Error('detail unavailable'))
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '夜间车流' } }),
+      encodeSseEvent(2, 'tool_call_result', {
+        name: 'search_videos',
+        result: materialResult('夜间车流', {
+          data: {
+            query: '夜间车流',
+            total: 2,
+            results: [
+              videoHit({
+                file_name: 'no-keyframe.mp4',
+                granularity: 'segment',
+                segment_index: 0,
+                start_seconds: 8,
+                end_seconds: 14.5,
+                segment_description: '夜间车流',
+              }),
+              videoHit({ annotation_id: 43, file_name: 'detail-failed.mp4', relevance: 0.02 }),
+            ],
+          },
+        }),
+      }),
+      encodeSseEvent(3, 'final_answer', { run_id: MATCH_RUN_ID, text: '已保留可用的候选素材。' }),
+      encodeSseEvent(4, 'done', {}),
+    ])))
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('夜间车流')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.findAll('.storyboard-group .search-result')).toHaveLength(2)
+    expect(wrapper.text()).toContain('暂无关键帧')
+    expect(wrapper.text()).toContain('标注记录详情补充失败，基础检索信息仍可使用。')
+    expect(wrapper.text()).toContain('no-keyframe.mp4')
+    expect(wrapper.text()).toContain('detail-failed.mp4')
+    expect(wrapper.get('[data-testid="script-final-summary"]').text()).toContain('已保留可用的候选素材')
+  })
+
   it('乱序工具结果按结构化查询归入稳定分镜组且局部失败不影响其他组', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
       encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '监控中心', tags: ['安防'] } }),
@@ -753,6 +909,8 @@ describe('知识库检索路由流程', () => {
 
     expect(wrapper.text()).toContain('素材匹配已停止')
     expect(wrapper.get('[data-testid="storyboard-group"]').text()).toContain('night.mp4')
+    expect(wrapper.get('[data-testid="storyboard-group"] img').attributes('src'))
+      .toBe('/api/annotations/video/42/keyframes/frame-000120.jpg')
   })
 
   it('检索表单没有明显的自动可访问性违规', async () => {

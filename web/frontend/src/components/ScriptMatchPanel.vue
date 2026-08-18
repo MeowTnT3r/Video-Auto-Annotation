@@ -64,16 +64,32 @@
         <p v-if="group.error" class="storyboard-error" role="status">{{ group.error }}</p>
         <p v-else-if="group.status === 'searching'" class="storyboard-progress">正在查询知识库</p>
         <p v-else-if="group.results.length === 0" class="storyboard-empty">该分镜暂未找到候选素材。</p>
-        <ul v-else class="storyboard-candidates">
-          <li v-for="candidate in group.results" :key="`${candidate.annotation_id}-${candidate.segment_index}`">
-            <div>
-              <strong>{{ candidate.file_name }}</strong>
-              <span>{{ candidate.granularity === 'segment' ? '分段命中' : '视频级命中' }}</span>
-            </div>
-            <p>{{ candidate.segment_description || '该候选暂无描述。' }}</p>
-            <small>{{ candidateTime(candidate) }} · 相关度 {{ candidate.relevance.toFixed(3) }}</small>
-          </li>
-        </ul>
+        <div v-else class="storyboard-candidates">
+          <VideoResultCard
+            v-for="candidate in candidatePresentation(group.query).featured"
+            :key="candidate.result.annotationId"
+            :result="candidate.result"
+            :detail="knowledgeStore.annotationDetails[candidate.result.annotationId]"
+            :detail-loading="knowledgeStore.detailLoading[candidate.result.annotationId]"
+            :detail-error="knowledgeStore.detailErrors[candidate.result.annotationId]"
+            :recommendation-reason="candidate.recommendationReason"
+            :return-to="route.fullPath"
+            @retry-detail="knowledgeStore.retryAnnotationDetail(candidate.result.annotationId)"
+          />
+          <ul v-if="candidatePresentation(group.query).duplicates.length" class="storyboard-duplicates">
+            <li
+              v-for="candidate in candidatePresentation(group.query).duplicates"
+              :key="candidate.result.annotationId"
+              data-testid="script-duplicate-candidate"
+            >
+              <div>
+                <strong>{{ candidate.result.fileName }}</strong>
+                <span>重复候选</span>
+              </div>
+              <p>已在「{{ candidate.featuredQuery }}」分镜重点推荐</p>
+            </li>
+          </ul>
+        </div>
       </article>
     </section>
 
@@ -101,16 +117,38 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import SafeMarkdown from '@/components/SafeMarkdown.vue'
-import { useScriptMatchStore, type StoryboardQueryStatus } from '@/stores/scriptMatch'
-import type { KnowledgeSearchResult } from '@/types'
-import { formatTimeRange } from '@/utils/presentation'
+import VideoResultCard from '@/components/VideoResultCard.vue'
+import { useKnowledgeStore } from '@/stores/knowledge'
+import {
+  useScriptMatchStore,
+  type ScriptMatchCandidate,
+  type StoryboardQueryStatus,
+} from '@/stores/scriptMatch'
+import type { GroupedKnowledgeSearchResult } from '@/types'
 
 const store = useScriptMatchStore()
+const knowledgeStore = useKnowledgeStore()
+const route = useRoute()
 const scriptDraft = ref('')
 const scriptError = ref('')
+
+interface CandidateCard {
+  result: GroupedKnowledgeSearchResult
+  recommendationReason?: string
+}
+
+interface DuplicateCandidate extends CandidateCard {
+  featuredQuery: string
+}
+
+interface CandidatePresentation {
+  featured: CandidateCard[]
+  duplicates: DuplicateCandidate[]
+}
 
 const runStatus = computed(() => ({
   idle: '',
@@ -138,8 +176,66 @@ function storyboardStatus(status: StoryboardQueryStatus) {
   }[status]
 }
 
-function candidateTime(candidate: KnowledgeSearchResult) {
-  if (candidate.start_seconds === null || candidate.end_seconds === null) return '整段素材'
-  return formatTimeRange(candidate.start_seconds, candidate.end_seconds)
+function groupCandidates(candidates: ScriptMatchCandidate[]): CandidateCard[] {
+  const grouped = new Map<number, CandidateCard>()
+  for (const candidate of candidates) {
+    const existing = grouped.get(candidate.annotation_id)
+    if (!existing) {
+      grouped.set(candidate.annotation_id, {
+        result: {
+          annotationId: candidate.annotation_id,
+          fileName: candidate.file_name,
+          relevance: candidate.relevance,
+          sources: [...candidate.sources],
+          hits: [candidate],
+        },
+        recommendationReason: candidate.recommendation_reason,
+      })
+      continue
+    }
+    existing.result.hits.push(candidate)
+    existing.result.sources = Array.from(new Set([...existing.result.sources, ...candidate.sources]))
+    if (candidate.relevance > existing.result.relevance) {
+      existing.result.relevance = candidate.relevance
+      existing.recommendationReason = candidate.recommendation_reason
+    }
+  }
+  return Array.from(grouped.values()).sort((left, right) => right.result.relevance - left.result.relevance)
 }
+
+const candidatePresentations = computed(() => {
+  const featuredQueries = new Map<number, { query: string; relevance: number }>()
+  for (const group of store.groups) {
+    for (const candidate of group.results) {
+      const current = featuredQueries.get(candidate.annotation_id)
+      if (!current || candidate.relevance > current.relevance) {
+        featuredQueries.set(candidate.annotation_id, { query: group.query, relevance: candidate.relevance })
+      }
+    }
+  }
+
+  const presentations = new Map<string, CandidatePresentation>()
+  for (const group of store.groups) {
+    const presentation: CandidatePresentation = { featured: [], duplicates: [] }
+    for (const candidate of groupCandidates(group.results)) {
+      const featuredQuery = featuredQueries.get(candidate.result.annotationId)?.query ?? group.query
+      if (featuredQuery === group.query) presentation.featured.push(candidate)
+      else presentation.duplicates.push({ ...candidate, featuredQuery })
+    }
+    presentations.set(group.query, presentation)
+  }
+  return presentations
+})
+
+function candidatePresentation(query: string): CandidatePresentation {
+  return candidatePresentations.value.get(query) ?? { featured: [], duplicates: [] }
+}
+
+watch(
+  () => store.groups.flatMap((group) => group.results.map((candidate) => candidate.annotation_id)),
+  (annotationIds) => {
+    for (const annotationId of new Set(annotationIds)) void knowledgeStore.loadAnnotationDetail(annotationId)
+  },
+  { immediate: true },
+)
 </script>

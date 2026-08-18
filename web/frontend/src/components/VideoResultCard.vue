@@ -15,6 +15,11 @@
       @click="emit('openDetail')"
     >查看完整详情</router-link>
 
+    <p v-if="recommendationReason" class="recommendation-reason">
+      <strong>推荐理由</strong>
+      <span>{{ recommendationReason }}</span>
+    </p>
+
     <div v-if="detail" class="result-rich-media">
       <figure class="result-thumbnail">
         <img
@@ -85,6 +90,7 @@ const props = defineProps<{
   detailLoading?: boolean
   detailError?: string
   returnTo: string
+  recommendationReason?: string
 }>()
 const emit = defineEmits<{ openDetail: []; retryDetail: [] }>()
 
