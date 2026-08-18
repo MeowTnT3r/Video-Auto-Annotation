@@ -676,11 +676,11 @@ describe('知识库检索路由流程', () => {
 
   it('乱序工具结果按结构化查询归入稳定分镜组且局部失败不影响其他组', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
-      encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '夜间车流', tags: ['交通'] } }),
-      encodeSseEvent(2, 'tool_call_start', { name: 'search_videos', arguments: { query: '监控中心', tags: ['安防'] } }),
+      encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '监控中心', tags: ['安防'] } }),
+      encodeSseEvent(2, 'tool_call_start', { name: 'search_videos', arguments: { query: '夜间车流', tags: ['交通'] } }),
       encodeSseEvent(3, 'tool_call_result', {
         name: 'search_videos',
-        result: { ok: false, error: '该分镜检索失败', data: { query: '监控中心', total: 0, results: [] } },
+        result: { ok: false, error: '该分镜检索失败' },
       }),
       encodeSseEvent(4, 'tool_call_result', { name: 'search_videos', result: materialResult('夜间车流') }),
       encodeSseEvent(5, 'error', { code: 'tool_failure', message: '该分镜检索失败' }),
@@ -694,11 +694,13 @@ describe('知识库检索路由流程', () => {
     await flushPromises()
 
     const groups = wrapper.findAll('[data-testid="storyboard-group"]')
-    expect(groups.map((group) => group.get('[data-testid="storyboard-query"]').text()))
-      .toEqual(['夜间车流', '监控中心'])
-    expect(groups[0].text()).toContain('night.mp4')
-    expect(groups[0].text()).toContain('检索完成')
-    expect(groups[1].text()).toContain('该分镜检索失败')
+    const groupsByQuery = Object.fromEntries(groups.map((group) => [
+      group.get('[data-testid="storyboard-query"]').text(),
+      group.text(),
+    ]))
+    expect(groupsByQuery['夜间车流']).toContain('night.mp4')
+    expect(groupsByQuery['夜间车流']).toContain('检索完成')
+    expect(groupsByQuery['监控中心']).toContain('该分镜检索失败')
     expect(wrapper.get('[data-testid="script-final-summary"]').text()).toContain('最终总结仍然保留')
     expect(wrapper.find('[data-testid="script-run-error"]').exists()).toBe(false)
   })

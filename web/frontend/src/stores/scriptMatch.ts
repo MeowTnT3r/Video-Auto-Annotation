@@ -112,6 +112,7 @@ export const useScriptMatchStore = defineStore('scriptMatch', () => {
   const groups = ref<StoryboardQueryGroup[]>([])
   const runError = ref<string>()
   const cancelError = ref<string>()
+  let pendingToolFailures: string[] = []
 
   const active = computed(() => status.value === 'running' || status.value === 'stopping')
 
@@ -134,14 +135,27 @@ export const useScriptMatchStore = defineStore('scriptMatch', () => {
   function matchingGroup(event: Extract<ChatSseEvent, { type: 'tool_call_result' }>) {
     const query = resultQuery(event.result)
     if (query) return groupForQuery(query)
+    return undefined
+  }
+
+  function reconcilePendingToolFailure() {
     const searching = groups.value.filter((group) => group.status === 'searching')
-    return searching.length === 1 ? searching[0] : undefined
+    if (pendingToolFailures.length !== 1 || searching.length !== 1) return
+    const group = searching[0]
+    if (!group) return
+    group.status = 'failed'
+    group.error = pendingToolFailures.shift()
   }
 
   function applyToolResult(event: Extract<ChatSseEvent, { type: 'tool_call_result' }>) {
     if (event.name !== 'search_videos') return
     const group = matchingGroup(event)
     if (!group) {
+      if (event.result.ok !== true) {
+        pendingToolFailures.push(resultError(event.result))
+        reconcilePendingToolFailure()
+        return
+      }
       runError.value = '素材检索结果缺少可用于归组的结构化查询文本。'
       return
     }
@@ -165,6 +179,7 @@ export const useScriptMatchStore = defineStore('scriptMatch', () => {
     group.results = parsed.filter((candidate): candidate is ScriptMatchCandidate => candidate !== null)
     group.status = 'completed'
     group.error = undefined
+    reconcilePendingToolFailure()
   }
 
   function applyEvent(event: ChatSseEvent) {
@@ -182,8 +197,15 @@ export const useScriptMatchStore = defineStore('scriptMatch', () => {
     if (event.type === 'tool_call_result') applyToolResult(event)
     if (event.type === 'error') {
       const isLocalToolFailure = event.code === 'tool_failure'
-        && groups.value.some((group) => group.status === 'failed')
+        && (pendingToolFailures.length > 0
+          || groups.value.some((group) => group.status === 'failed'))
       if (!isLocalToolFailure) runError.value = event.message
+    }
+    if (event.type === 'done' && pendingToolFailures.length) {
+      reconcilePendingToolFailure()
+      if (pendingToolFailures.length) {
+        runError.value = '部分失败结果缺少结构化查询文本，无法可靠归入对应分镜。'
+      }
     }
   }
 
@@ -198,6 +220,7 @@ export const useScriptMatchStore = defineStore('scriptMatch', () => {
     groups.value = []
     runError.value = undefined
     cancelError.value = undefined
+    pendingToolFailures = []
     status.value = 'running'
 
     try {
