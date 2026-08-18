@@ -16,9 +16,10 @@ $workDirectory = Join-Path $smokeRoot ([guid]::NewGuid().ToString('N').Substring
 $originalPythonPath = $env:PYTHONPATH
 $originalDatabasePath = $env:VA_DB_PATH
 $originalSecretKeyPath = $env:VA_SECRET_KEY_FILE
+$originalAgentStatePath = $env:VA_AGENT_STATE_PATH
 $originalMimoApiKey = $env:MIMO_API_KEY
 
-function Invoke-CheckedPython {
+function Invoke-CheckedCommand {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Executable,
@@ -37,17 +38,17 @@ try {
     if (-not (Test-Path -LiteralPath $PythonExecutable -PathType Leaf)) {
         throw "Python executable not found: $PythonExecutable"
     }
-    Invoke-CheckedPython -Executable $PythonExecutable --version
+    Invoke-CheckedCommand -Executable $PythonExecutable --version
 
     New-Item -ItemType Directory -Path $workDirectory -Force | Out-Null
     $buildEnvironment = Join-Path $workDirectory 'b'
     $distDirectory = Join-Path $workDirectory 'd'
 
     Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-    Invoke-CheckedPython -Executable $PythonExecutable -m venv $buildEnvironment
+    Invoke-CheckedCommand -Executable $PythonExecutable -m venv $buildEnvironment
     $buildPython = Join-Path $buildEnvironment 'Scripts\python.exe'
-    Invoke-CheckedPython -Executable $buildPython -m pip install --disable-pip-version-check 'build>=1.2.0'
-    Invoke-CheckedPython -Executable $buildPython -m build $projectRoot --outdir $distDirectory
+    Invoke-CheckedCommand -Executable $buildPython -m pip install --disable-pip-version-check 'build>=1.2.0'
+    Invoke-CheckedCommand -Executable $buildPython -m build $projectRoot --outdir $distDirectory
 
     $wheel = Get-ChildItem -LiteralPath $distDirectory -Filter 'video_auto_annotation-*.whl' -File
     $sourceArchive = Get-ChildItem -LiteralPath $distDirectory -Filter 'video_auto_annotation-*.tar.gz' -File
@@ -81,53 +82,94 @@ violations = [
 if violations:
     raise SystemExit("Forbidden release members: " + ", ".join(violations))
 '@
-    Invoke-CheckedPython -Executable $buildPython -c $artifactCheck $wheel.FullName $sourceArchive.FullName
+    Invoke-CheckedCommand -Executable $buildPython -c $artifactCheck $wheel.FullName $sourceArchive.FullName
 
     foreach ($profile in $Profiles) {
         $profileDirectory = Join-Path $workDirectory $profile.Substring(0, 1)
         $environmentDirectory = Join-Path $profileDirectory 'v'
         New-Item -ItemType Directory -Path $profileDirectory -Force | Out-Null
-        Invoke-CheckedPython -Executable $PythonExecutable -m venv $environmentDirectory
+        Invoke-CheckedCommand -Executable $PythonExecutable -m venv $environmentDirectory
         $profilePython = Join-Path $environmentDirectory 'Scripts\python.exe'
         $requirement = if ($profile -eq 'core') {
-            $wheel.FullName
+            $sourceArchive.FullName
         }
         else {
             "$($wheel.FullName)[$profile]"
         }
 
-        Invoke-CheckedPython -Executable $profilePython -m pip install --disable-pip-version-check $requirement
-        Invoke-CheckedPython -Executable $profilePython -c 'import src.video_agent.main; import web.backend.database'
+        $env:VA_DB_PATH = Join-Path $profileDirectory 'smoke.db'
+        $env:VA_SECRET_KEY_FILE = Join-Path $profileDirectory '.secret_key'
+        $env:VA_AGENT_STATE_PATH = Join-Path $profileDirectory 'agent_state.db'
+        $env:MIMO_API_KEY = 'package-smoke-placeholder-key'
+
+        Invoke-CheckedCommand -Executable $profilePython -m pip install --disable-pip-version-check $requirement
+        Invoke-CheckedCommand -Executable $profilePython -c 'import src.video_agent.main; import web.backend.database'
 
         switch ($profile) {
             'knowledge' {
-                Invoke-CheckedPython -Executable $profilePython -c 'import sentence_transformers; import sqlite_vec; import web.backend.services.knowledge'
+                $knowledgeStartupCode = @'
+import os
+from pathlib import Path
+import sentence_transformers
+import sqlite_vec
+from web.backend.services.knowledge.fts_store import SqliteFTSStore
+from web.backend.services.knowledge.vector_store import SqliteVecVectorStore
+
+database_path = Path(os.environ["VA_DB_PATH"])
+vector_store = SqliteVecVectorStore(database_path, dimension=3)
+fts_store = SqliteFTSStore(database_path)
+vector_store.clear()
+fts_store.clear()
+'@
+                Invoke-CheckedCommand -Executable $profilePython -c $knowledgeStartupCode
             }
             'agent' {
-                Invoke-CheckedPython -Executable $profilePython -c 'import langgraph; import langgraph.checkpoint.sqlite; import web.backend.services.agent'
+                $agentStartupCode = @'
+import os
+from pathlib import Path
+import langgraph
+import langgraph.checkpoint.sqlite
+from web.backend.services.agent import create_agent_checkpointer, create_long_term_memory_store
+
+state_path = Path(os.environ["VA_AGENT_STATE_PATH"])
+checkpointer = create_agent_checkpointer(state_path)
+memory_store = create_long_term_memory_store(state_path)
+try:
+    checkpointer.saver.setup()
+    memory_store.store.setup()
+finally:
+    checkpointer.close()
+    memory_store.close()
+'@
+                Invoke-CheckedCommand -Executable $profilePython -c $agentStartupCode
             }
             'web' {
-                Invoke-CheckedPython -Executable $profilePython -c 'import aiofiles; import fastapi; import multipart; import uvicorn; import websockets; import web.backend.app'
+                $webStartupCode = @'
+import asyncio
+import aiofiles
+import fastapi
+import multipart
+import uvicorn
+import websockets
+from web.backend.app import FRONTEND_DIST, app
+
+async def verify_startup():
+    assert (FRONTEND_DIST / "index.html").is_file()
+    assert any(getattr(route, "name", None) == "static" for route in app.routes)
+    async with app.router.lifespan_context(app):
+        pass
+
+asyncio.run(verify_startup())
+'@
+                Invoke-CheckedCommand -Executable $profilePython -c $webStartupCode
             }
         }
 
         if ($profile -eq 'core') {
             $consoleScript = Join-Path $environmentDirectory 'Scripts\video-annotate.exe'
-            $env:VA_DB_PATH = Join-Path $profileDirectory 'smoke.db'
-            $env:VA_SECRET_KEY_FILE = Join-Path $profileDirectory '.secret_key'
-            $env:MIMO_API_KEY = 'package-smoke-placeholder-key'
-            & $consoleScript --help | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw 'video-annotate --help failed.'
-            }
-            & $consoleScript --version | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw 'video-annotate --version failed.'
-            }
-            & $consoleScript --validate-config | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw 'video-annotate --validate-config failed.'
-            }
+            Invoke-CheckedCommand -Executable $consoleScript --help | Out-Null
+            Invoke-CheckedCommand -Executable $consoleScript --version | Out-Null
+            Invoke-CheckedCommand -Executable $consoleScript --validate-config | Out-Null
         }
 
         Write-Host "[PASS] $profile package profile"
@@ -153,6 +195,12 @@ finally {
     }
     else {
         $env:VA_SECRET_KEY_FILE = $originalSecretKeyPath
+    }
+    if ($null -eq $originalAgentStatePath) {
+        Remove-Item Env:VA_AGENT_STATE_PATH -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:VA_AGENT_STATE_PATH = $originalAgentStatePath
     }
     if ($null -eq $originalMimoApiKey) {
         Remove-Item Env:MIMO_API_KEY -ErrorAction SilentlyContinue

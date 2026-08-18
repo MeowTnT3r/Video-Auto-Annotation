@@ -83,6 +83,7 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "*" = ["*.json", "*.yaml", "*.yml"]
+"web" = ["frontend/dist/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

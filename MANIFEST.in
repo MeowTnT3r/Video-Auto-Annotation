@@ -1,6 +1,7 @@
 include README.md
 include requirements.txt
 include scripts/smoke_package.ps1
+recursive-include web/frontend/dist *
 
 prune .scratch
 prune tests

@@ -109,6 +109,8 @@ def test_built_wheel_contains_cli_runtime_without_local_artifacts(tmp_path: Path
     assert "src/video_agent/main.py" in members
     assert "web/backend/database.py" in members
     assert "web/backend/services/provider_registry.py" in members
+    assert "web/frontend/dist/index.html" in members
+    assert any(member.startswith("web/frontend/dist/assets/") for member in members)
     assert not any(
         forbidden in member.lower()
         for member in members
