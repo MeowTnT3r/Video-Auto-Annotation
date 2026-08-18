@@ -25,6 +25,17 @@ def test_json_task_creation_rejects_invalid_max_workers(
         assert db.query(Task).count() == 0
 
 
+def test_json_task_creation_uses_shared_worker_default(route_client) -> None:
+    client, session_factory = route_client
+
+    response = client.post("/api/tasks", json={"name": "默认并发数"})
+
+    assert response.status_code == 201
+    assert response.json()["max_workers"] == 5
+    with session_factory() as db:
+        assert db.query(Task).one().max_workers == 5
+
+
 def test_active_tag_values_static_route_is_reachable(route_client) -> None:
     client, session_factory = route_client
     with session_factory() as db:

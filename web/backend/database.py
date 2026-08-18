@@ -52,7 +52,7 @@ def init_db():
 
 def _ensure_schema(target_engine):
     """
-    存量数据库轻量迁移：为旧库补齐新增列，不迁移、不回填数据。
+    存量数据库轻量迁移：为旧库补齐新增列，并修复需要收紧的领域约束。
 
     工单 04：video_annotations 新增 segments JSON 列（ADR-0001 不拆独立表）；
     旧记录该列为 NULL，读取时按空分段处理。
@@ -61,6 +61,7 @@ def _ensure_schema(target_engine):
     P1 工单 02：video_annotations 新增 indexed 列（知识库入库标记）；
     旧记录按未入库处理（默认 false）。
     P2.5 工单 07：video_annotations 新增 keyframes JSON 列；旧记录按空列表处理。
+    P3.5 工单 01：修复非法 tasks.max_workers，并为旧库补充写入约束。
     """
     try:
         inspector = inspect(target_engine)

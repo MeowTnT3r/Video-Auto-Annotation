@@ -22,13 +22,32 @@ def test_concurrent_start_claims_one_execution_handle(file_db, monkeypatch) -> N
         db.refresh(task)
         task_id = task.id
 
-    callers_ready = threading.Barrier(2)
     started = 0
     started_lock = threading.Lock()
 
+    class InstrumentedLock:
+        def __init__(self) -> None:
+            self._inner = threading.Lock()
+            self._attempt_guard = threading.Lock()
+            self._attempts = 0
+            self.second_attempted = threading.Event()
+
+        def __enter__(self):
+            with self._attempt_guard:
+                self._attempts += 1
+                if self._attempts == 2:
+                    self.second_attempted.set()
+            self._inner.acquire()
+            return self
+
+        def __exit__(self, _exc_type, _exc, _traceback) -> None:
+            self._inner.release()
+
+    lifecycle_lock = InstrumentedLock()
+
     class ControlledThread:
         def __init__(self, **_kwargs) -> None:
-            pass
+            lifecycle_lock.second_attempted.wait()
 
         def start(self) -> None:
             nonlocal started
@@ -40,9 +59,9 @@ def test_concurrent_start_claims_one_execution_handle(file_db, monkeypatch) -> N
         "threading",
         SimpleNamespace(Thread=ControlledThread),
     )
+    monkeypatch.setattr(TaskManager, "_lock", lifecycle_lock)
 
     def start() -> str:
-        callers_ready.wait()
         with session_factory() as db:
             try:
                 TaskManager.start_task(task_id, db=db)
