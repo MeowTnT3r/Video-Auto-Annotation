@@ -13,11 +13,17 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $smokeRoot = Join-Path ([System.IO.Path]::GetTempPath()) 'vaa'
 $workDirectory = Join-Path $smokeRoot ([guid]::NewGuid().ToString('N').Substring(0, 8))
-$originalPythonPath = $env:PYTHONPATH
-$originalDatabasePath = $env:VA_DB_PATH
-$originalSecretKeyPath = $env:VA_SECRET_KEY_FILE
-$originalAgentStatePath = $env:VA_AGENT_STATE_PATH
-$originalMimoApiKey = $env:MIMO_API_KEY
+$managedEnvironmentVariables = @(
+    'PYTHONPATH',
+    'VA_DB_PATH',
+    'VA_SECRET_KEY_FILE',
+    'VA_AGENT_STATE_PATH',
+    'MIMO_API_KEY'
+)
+$environmentSnapshot = @{}
+foreach ($variableName in $managedEnvironmentVariables) {
+    $environmentSnapshot[$variableName] = [System.Environment]::GetEnvironmentVariable($variableName, 'Process')
+}
 
 function Invoke-CheckedCommand {
     param(
@@ -30,7 +36,7 @@ function Invoke-CheckedCommand {
 
     & $Executable @Arguments
     if ($LASTEXITCODE -ne 0) {
-        throw "Python command failed with exit code ${LASTEXITCODE}: $Executable $Arguments"
+        throw "Command failed with exit code ${LASTEXITCODE}: $Executable $Arguments"
     }
 }
 
@@ -103,11 +109,26 @@ if violations:
         $env:MIMO_API_KEY = 'package-smoke-placeholder-key'
 
         Invoke-CheckedCommand -Executable $profilePython -m pip install --disable-pip-version-check $requirement
-        Invoke-CheckedCommand -Executable $profilePython -c 'import src.video_agent.main; import web.backend.database'
+        $installedModuleCheck = @'
+import site
+from pathlib import Path
+import src.video_agent.main
+import web.backend.database
 
-        switch ($profile) {
-            'knowledge' {
-                $knowledgeStartupCode = @'
+site_roots = [Path(root).resolve() for root in site.getsitepackages()]
+for module in (src.video_agent.main, web.backend.database):
+    module_path = Path(module.__file__).resolve()
+    if not any(module_path.is_relative_to(root) for root in site_roots):
+        raise SystemExit(f"Module was not imported from the isolated environment: {module_path}")
+'@
+
+        Push-Location -LiteralPath $profileDirectory
+        try {
+            Invoke-CheckedCommand -Executable $profilePython -c $installedModuleCheck
+
+            switch ($profile) {
+                'knowledge' {
+                    $knowledgeStartupCode = @'
 import os
 from pathlib import Path
 import sentence_transformers
@@ -121,10 +142,10 @@ fts_store = SqliteFTSStore(database_path)
 vector_store.clear()
 fts_store.clear()
 '@
-                Invoke-CheckedCommand -Executable $profilePython -c $knowledgeStartupCode
-            }
-            'agent' {
-                $agentStartupCode = @'
+                    Invoke-CheckedCommand -Executable $profilePython -c $knowledgeStartupCode
+                }
+                'agent' {
+                    $agentStartupCode = @'
 import os
 from pathlib import Path
 import langgraph
@@ -141,10 +162,10 @@ finally:
     checkpointer.close()
     memory_store.close()
 '@
-                Invoke-CheckedCommand -Executable $profilePython -c $agentStartupCode
-            }
-            'web' {
-                $webStartupCode = @'
+                    Invoke-CheckedCommand -Executable $profilePython -c $agentStartupCode
+                }
+                'web' {
+                    $webStartupCode = @'
 import asyncio
 import aiofiles
 import fastapi
@@ -161,15 +182,19 @@ async def verify_startup():
 
 asyncio.run(verify_startup())
 '@
-                Invoke-CheckedCommand -Executable $profilePython -c $webStartupCode
+                    Invoke-CheckedCommand -Executable $profilePython -c $webStartupCode
+                }
+            }
+
+            if ($profile -eq 'core') {
+                $consoleScript = Join-Path $environmentDirectory 'Scripts\video-annotate.exe'
+                Invoke-CheckedCommand -Executable $consoleScript --help | Out-Null
+                Invoke-CheckedCommand -Executable $consoleScript --version | Out-Null
+                Invoke-CheckedCommand -Executable $consoleScript --validate-config | Out-Null
             }
         }
-
-        if ($profile -eq 'core') {
-            $consoleScript = Join-Path $environmentDirectory 'Scripts\video-annotate.exe'
-            Invoke-CheckedCommand -Executable $consoleScript --help | Out-Null
-            Invoke-CheckedCommand -Executable $consoleScript --version | Out-Null
-            Invoke-CheckedCommand -Executable $consoleScript --validate-config | Out-Null
+        finally {
+            Pop-Location
         }
 
         Write-Host "[PASS] $profile package profile"
@@ -178,35 +203,12 @@ asyncio.run(verify_startup())
     Write-Host "[PASS] Built and smoke-tested package artifacts in $distDirectory"
 }
 finally {
-    if ($null -eq $originalPythonPath) {
-        Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-    }
-    else {
-        $env:PYTHONPATH = $originalPythonPath
-    }
-    if ($null -eq $originalDatabasePath) {
-        Remove-Item Env:VA_DB_PATH -ErrorAction SilentlyContinue
-    }
-    else {
-        $env:VA_DB_PATH = $originalDatabasePath
-    }
-    if ($null -eq $originalSecretKeyPath) {
-        Remove-Item Env:VA_SECRET_KEY_FILE -ErrorAction SilentlyContinue
-    }
-    else {
-        $env:VA_SECRET_KEY_FILE = $originalSecretKeyPath
-    }
-    if ($null -eq $originalAgentStatePath) {
-        Remove-Item Env:VA_AGENT_STATE_PATH -ErrorAction SilentlyContinue
-    }
-    else {
-        $env:VA_AGENT_STATE_PATH = $originalAgentStatePath
-    }
-    if ($null -eq $originalMimoApiKey) {
-        Remove-Item Env:MIMO_API_KEY -ErrorAction SilentlyContinue
-    }
-    else {
-        $env:MIMO_API_KEY = $originalMimoApiKey
+    foreach ($variableName in $managedEnvironmentVariables) {
+        [System.Environment]::SetEnvironmentVariable(
+            $variableName,
+            $environmentSnapshot[$variableName],
+            'Process'
+        )
     }
 
     if (-not $KeepWorkDirectory -and (Test-Path -LiteralPath $workDirectory)) {
