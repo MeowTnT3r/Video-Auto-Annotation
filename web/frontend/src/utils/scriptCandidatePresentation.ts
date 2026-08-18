@@ -49,14 +49,17 @@ function recommendationReason(candidate: ScriptMatchCandidate) {
   return `相关度 ${candidate.relevance}；${availability}`
 }
 
-function candidateCard(candidate: ScriptMatchCandidate): ScriptCandidateCard {
+function candidateCard(
+  candidate: ScriptMatchCandidate,
+  hits: ScriptMatchCandidate[] = [candidate],
+): ScriptCandidateCard {
   return {
     result: {
       annotationId: candidate.annotation_id,
       fileName: candidate.file_name,
       relevance: candidate.relevance,
-      sources: [...candidate.sources],
-      hits: [candidate],
+      sources: Array.from(new Set(hits.flatMap((hit) => hit.sources))),
+      hits,
     },
     recommendationReason: recommendationReason(candidate),
   }
@@ -77,13 +80,13 @@ export function buildScriptCandidatePresentations(groups: StoryboardQueryGroup[]
     || left.groupIndex - right.groupIndex
     || left.candidateIndex - right.candidateIndex)
 
-  const featuredByGroup = new Map<number, ScriptCandidateCard[]>()
+  const featuredByGroup = new Map<number, RankedCandidate[]>()
   const featuredGroupByRecord = new Map<number, number>()
   for (const ranked of rankedCandidates) {
     const featured = featuredByGroup.get(ranked.groupIndex) ?? []
     if (featured.length >= FEATURED_CANDIDATE_LIMIT) continue
     if (featuredGroupByRecord.has(ranked.candidate.annotation_id)) continue
-    featured.push(candidateCard(ranked.candidate))
+    featured.push(ranked)
     featuredByGroup.set(ranked.groupIndex, featured)
     featuredGroupByRecord.set(ranked.candidate.annotation_id, ranked.groupIndex)
   }
@@ -104,7 +107,11 @@ export function buildScriptCandidatePresentations(groups: StoryboardQueryGroup[]
       duplicateRecordIds.add(candidate.annotation_id)
     }
     presentations.set(group.query, {
-      featured: featuredByGroup.get(groupIndex) ?? [],
+      featured: (featuredByGroup.get(groupIndex) ?? []).map((ranked) => candidateCard(
+        ranked.candidate,
+        group.results.filter((candidate) =>
+          candidate.annotation_id === ranked.candidate.annotation_id),
+      )),
       duplicates,
     })
   })

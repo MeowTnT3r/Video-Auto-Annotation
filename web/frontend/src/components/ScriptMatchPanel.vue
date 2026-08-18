@@ -50,7 +50,7 @@
         </div>
         <span>结果按查询文本归组</span>
       </div>
-      <article v-for="group in store.groups" :key="group.query" class="storyboard-group" data-testid="storyboard-group">
+      <article v-for="{ group, presentation } in presentedGroups" :key="group.query" class="storyboard-group" data-testid="storyboard-group">
         <header>
           <div>
             <span>分镜查询</span>
@@ -66,7 +66,7 @@
         <p v-else-if="group.results.length === 0" class="storyboard-empty">该分镜暂未找到候选素材。</p>
         <div v-else class="storyboard-candidates">
           <VideoResultCard
-            v-for="candidate in candidatePresentation(group.query).featured"
+            v-for="candidate in presentation.featured"
             :key="candidate.result.annotationId"
             :result="candidate.result"
             :detail="knowledgeStore.annotationDetails[candidate.result.annotationId]"
@@ -76,9 +76,9 @@
             :return-to="route.fullPath"
             @retry-detail="knowledgeStore.retryAnnotationDetail(candidate.result.annotationId)"
           />
-          <ul v-if="candidatePresentation(group.query).duplicates.length" class="storyboard-duplicates">
+          <ul v-if="presentation.duplicates.length" class="storyboard-duplicates">
             <li
-              v-for="candidate in candidatePresentation(group.query).duplicates"
+              v-for="candidate in presentation.duplicates"
               :key="candidate.result.annotationId"
               data-testid="script-duplicate-candidate"
             >
@@ -129,7 +129,6 @@ import {
 } from '@/stores/scriptMatch'
 import {
   buildScriptCandidatePresentations,
-  type ScriptCandidatePresentation,
 } from '@/utils/scriptCandidatePresentation'
 
 const store = useScriptMatchStore()
@@ -165,14 +164,16 @@ function storyboardStatus(status: StoryboardQueryStatus) {
 }
 
 const candidatePresentations = computed(() => buildScriptCandidatePresentations(store.groups))
-
-function candidatePresentation(query: string): ScriptCandidatePresentation {
-  return candidatePresentations.value.get(query) ?? { featured: [], duplicates: [] }
-}
+const presentedGroups = computed(() => store.groups.map((group) => ({
+  group,
+  presentation: candidatePresentations.value.get(group.query) ?? { featured: [], duplicates: [] },
+})))
 
 watch(
-  () => Array.from(candidatePresentations.value.values())
-    .flatMap((presentation) => presentation.featured.map((candidate) => candidate.result.annotationId)),
+  () => store.active
+    ? []
+    : Array.from(candidatePresentations.value.values())
+        .flatMap((presentation) => presentation.featured.map((candidate) => candidate.result.annotationId)),
   (annotationRecordIds) => {
     for (const annotationRecordId of new Set(annotationRecordIds)) {
       void knowledgeStore.loadAnnotationRecordDetail(annotationRecordId)

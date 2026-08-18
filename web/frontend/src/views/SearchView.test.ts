@@ -751,8 +751,11 @@ describe('知识库检索路由流程', () => {
         result: materialResult('城市转场', {
           data: {
             query: '城市转场',
-            total: 1,
-            results: [repeatedCandidate('城市灯光转场', 0.8, 'segment')],
+            total: 2,
+            results: [
+              repeatedCandidate('城市灯光转场', 0.8, 'segment'),
+              { ...repeatedCandidate('城市夜景全貌', 0.7, 'video'), sources: ['fts'] },
+            ],
           },
         }),
       }),
@@ -773,7 +776,8 @@ describe('知识库检索路由流程', () => {
     expect(groupsByQuery['夜间车流']?.text()).toContain('已在「城市转场」分镜重点推荐')
     expect(groupsByQuery['城市转场']?.findAll('.search-result')).toHaveLength(1)
     expect(groupsByQuery['城市转场']?.text()).toContain('分段级命中')
-    expect(groupsByQuery['城市转场']?.text()).not.toContain('视频级命中')
+    expect(groupsByQuery['城市转场']?.text()).toContain('视频级命中')
+    expect(groupsByQuery['城市转场']?.text()).toContain('关键词召回')
     expect(annotationsApi.get).toHaveBeenCalledOnce()
     expect(annotationsApi.get).toHaveBeenCalledWith(42)
   })
@@ -806,6 +810,63 @@ describe('知识库检索路由流程', () => {
     expect(wrapper.text()).not.toContain('candidate-53.mp4')
     expect(annotationsApi.get).toHaveBeenCalledTimes(3)
     expect(annotationsApi.get).not.toHaveBeenCalledWith(53)
+  })
+
+  it('并行工具结果全部结束后才富化最终胜出的候选', async () => {
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })))
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('夜间道路转入城市全景')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    streamController.enqueue(encodeSseEvent(1, 'tool_call_start', {
+      name: 'search_videos',
+      arguments: { query: '夜间道路' },
+    }))
+    streamController.enqueue(encodeSseEvent(2, 'tool_call_result', {
+      name: 'search_videos',
+      result: materialResult('夜间道路', {
+        data: { query: '夜间道路', total: 1, results: [videoHit({ relevance: 0.7 })] },
+      }),
+    }))
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="storyboard-group"]').text()).toContain('street.mp4')
+    expect(annotationsApi.get).not.toHaveBeenCalled()
+
+    streamController.enqueue(encodeSseEvent(3, 'tool_call_start', {
+      name: 'search_videos',
+      arguments: { query: '城市全景' },
+    }))
+    streamController.enqueue(encodeSseEvent(4, 'tool_call_result', {
+      name: 'search_videos',
+      result: materialResult('城市全景', {
+        data: {
+          query: '城市全景',
+          total: 1,
+          results: [videoHit({
+            relevance: 0.9,
+            granularity: 'segment',
+            segment_index: 0,
+            start_seconds: 8,
+            end_seconds: 14.5,
+            segment_description: '城市全景',
+          })],
+        },
+      }),
+    }))
+    streamController.enqueue(encodeSseEvent(5, 'done', {}))
+    streamController.close()
+    await flushPromises()
+
+    expect(annotationsApi.get).toHaveBeenCalledOnce()
+    expect(annotationsApi.get).toHaveBeenCalledWith(42)
   })
 
   it('候选富化局部失败与缺失关键帧不会清空其他分镜结果', async () => {
