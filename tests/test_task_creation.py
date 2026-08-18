@@ -9,6 +9,8 @@ import os
 import sys
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -38,6 +40,69 @@ class TestCreateTaskTotalVideos:
             )
 
         assert db_session.query(Task).count() == 0
+
+    @pytest.mark.parametrize("max_workers", [0, -1, 21, 10**100, True])
+    def test_task_model_rejects_invalid_max_workers(self, db_session, max_workers):
+        with pytest.raises(ValueError, match="max_workers"):
+            db_session.add(
+                Task(
+                    name="invalid-model-workers",
+                    status="pending",
+                    max_workers=max_workers,
+                )
+            )
+
+        assert db_session.query(Task).count() == 0
+
+    def test_database_constraint_rejects_invalid_max_workers(self, db_session):
+        task = Task(name="valid-sql-workers", status="pending", max_workers=5)
+        db_session.add(task)
+        db_session.commit()
+        db_session.refresh(task)
+
+        with pytest.raises(IntegrityError):
+            db_session.execute(
+                text("UPDATE tasks SET max_workers = 0 WHERE id = :task_id"),
+                {"task_id": task.id},
+            )
+            db_session.commit()
+
+        db_session.rollback()
+        db_session.refresh(task)
+        assert task.max_workers == 5
+
+    def test_legacy_database_repairs_and_enforces_max_workers(self, file_db):
+        engine, _factory = file_db
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE TABLE tasks ("
+                    "id INTEGER PRIMARY KEY, "
+                    "name VARCHAR(255) NOT NULL, "
+                    "max_workers INTEGER"
+                    ")"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO tasks (id, name, max_workers) "
+                    "VALUES (1, 'legacy-invalid-workers', 0)"
+                )
+            )
+
+        db_module.init_db()
+
+        with engine.begin() as connection:
+            repaired = connection.execute(
+                text("SELECT max_workers FROM tasks WHERE id = 1")
+            ).scalar_one()
+        assert repaired == 5
+
+        with pytest.raises(IntegrityError):
+            with engine.begin() as connection:
+                connection.execute(
+                    text("UPDATE tasks SET max_workers = 21 WHERE id = 1")
+                )
 
     def test_upload_files_counted_in_total_videos(self, file_db, monkeypatch, tmp_path):
         engine, factory = file_db

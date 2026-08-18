@@ -8,18 +8,31 @@ from sqlalchemy import (
     Text,
     ForeignKey,
     JSON,
+    CheckConstraint,
     text,
 )
-from sqlalchemy.orm import relationship, Mapped, mapped_column
+from sqlalchemy.orm import relationship, Mapped, mapped_column, validates
 from datetime import datetime
 from typing import Optional, List
-from src.video_agent.input_limits import DEFAULT_TASK_MAX_WORKERS
+from src.video_agent.input_limits import (
+    DEFAULT_TASK_MAX_WORKERS,
+    MAX_TASK_MAX_WORKERS,
+    MIN_TASK_MAX_WORKERS,
+    validate_task_max_workers,
+)
 
 from .database import Base
 
 
 class Task(Base):
     __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint(
+            f"max_workers >= {MIN_TASK_MAX_WORKERS} "
+            f"AND max_workers <= {MAX_TASK_MAX_WORKERS}",
+            name="ck_tasks_max_workers_range",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -33,6 +46,10 @@ class Task(Base):
     failed_videos: Mapped[int] = mapped_column(Integer, default=0)
     current_video: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     max_workers: Mapped[int] = mapped_column(Integer, default=DEFAULT_TASK_MAX_WORKERS)
+
+    @validates("max_workers")
+    def validate_max_workers(self, _key: str, value: int) -> int:
+        return validate_task_max_workers(value)
 
     video_annotations: Mapped[List["VideoAnnotationRecord"]] = relationship(
         "VideoAnnotationRecord", back_populates="task", cascade="all, delete-orphan"

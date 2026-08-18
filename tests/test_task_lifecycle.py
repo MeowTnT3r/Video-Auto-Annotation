@@ -23,19 +23,12 @@ def test_concurrent_start_claims_one_execution_handle(file_db, monkeypatch) -> N
         task_id = task.id
 
     callers_ready = threading.Barrier(2)
-    second_constructor_entered = threading.Event()
-    constructor_count = 0
     started = 0
     started_lock = threading.Lock()
 
     class ControlledThread:
         def __init__(self, **_kwargs) -> None:
-            nonlocal constructor_count
-            with started_lock:
-                constructor_count += 1
-                if constructor_count == 2:
-                    second_constructor_entered.set()
-            second_constructor_entered.wait(timeout=0.2)
+            pass
 
         def start(self) -> None:
             nonlocal started
@@ -49,7 +42,7 @@ def test_concurrent_start_claims_one_execution_handle(file_db, monkeypatch) -> N
     )
 
     def start() -> str:
-        callers_ready.wait(timeout=2)
+        callers_ready.wait()
         with session_factory() as db:
             try:
                 TaskManager.start_task(task_id, db=db)

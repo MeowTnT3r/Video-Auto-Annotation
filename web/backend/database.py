@@ -4,6 +4,12 @@ from pathlib import Path
 import logging
 import os
 
+from src.video_agent.input_limits import (
+    DEFAULT_TASK_MAX_WORKERS,
+    MAX_TASK_MAX_WORKERS,
+    MIN_TASK_MAX_WORKERS,
+)
+
 logger = logging.getLogger(__name__)
 
 DB_DIR = Path(__file__).parent.parent.parent / "data"
@@ -58,7 +64,57 @@ def _ensure_schema(target_engine):
     """
     try:
         inspector = inspect(target_engine)
-        if "video_annotations" not in inspector.get_table_names():
+        table_names = inspector.get_table_names()
+        if "tasks" in table_names:
+            task_columns = {c["name"] for c in inspector.get_columns("tasks")}
+            if "max_workers" in task_columns:
+                with target_engine.begin() as conn:
+                    repaired = conn.execute(
+                        text(
+                            "UPDATE tasks SET max_workers = :default_workers "
+                            "WHERE max_workers IS NULL "
+                            "OR max_workers < :min_workers "
+                            "OR max_workers > :max_workers"
+                        ),
+                        {
+                            "default_workers": DEFAULT_TASK_MAX_WORKERS,
+                            "min_workers": MIN_TASK_MAX_WORKERS,
+                            "max_workers": MAX_TASK_MAX_WORKERS,
+                        },
+                    )
+                    conn.execute(
+                        text(
+                            "CREATE TRIGGER IF NOT EXISTS "
+                            "trg_tasks_max_workers_insert "
+                            "BEFORE INSERT ON tasks "
+                            "WHEN NEW.max_workers IS NULL "
+                            f"OR NEW.max_workers < {MIN_TASK_MAX_WORKERS} "
+                            f"OR NEW.max_workers > {MAX_TASK_MAX_WORKERS} "
+                            "BEGIN "
+                            "SELECT RAISE(ABORT, 'invalid max_workers'); "
+                            "END"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "CREATE TRIGGER IF NOT EXISTS "
+                            "trg_tasks_max_workers_update "
+                            "BEFORE UPDATE OF max_workers ON tasks "
+                            "WHEN NEW.max_workers IS NULL "
+                            f"OR NEW.max_workers < {MIN_TASK_MAX_WORKERS} "
+                            f"OR NEW.max_workers > {MAX_TASK_MAX_WORKERS} "
+                            "BEGIN "
+                            "SELECT RAISE(ABORT, 'invalid max_workers'); "
+                            "END"
+                        )
+                    )
+                if repaired.rowcount:
+                    logger.warning(
+                        "Repaired %s task rows with invalid max_workers",
+                        repaired.rowcount,
+                    )
+
+        if "video_annotations" not in table_names:
             return
         columns = {c["name"] for c in inspector.get_columns("video_annotations")}
         if "segments" not in columns:
