@@ -237,3 +237,71 @@ export interface WsProgressData {
   error?: string
   result?: Record<string, unknown>
 }
+
+export interface ChatRequest {
+  message: string
+  run_id: string
+  thread_id?: string
+}
+
+interface ChatEventEnvelope {
+  thread_id: string
+  sequence: number
+}
+
+export interface ChatTextDeltaEvent extends ChatEventEnvelope {
+  type: 'text_delta'
+  delta: string
+}
+
+export interface ChatToolCallStartEvent extends ChatEventEnvelope {
+  type: 'tool_call_start'
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export interface ChatToolCallResultEvent extends ChatEventEnvelope {
+  type: 'tool_call_result'
+  name: string
+  result: Record<string, unknown>
+  completed_during_cancellation?: boolean
+}
+
+export type ChatStreamErrorCode =
+  | 'chat_model_unavailable'
+  | 'tool_failure'
+  | 'internal_stream_error'
+
+export interface ChatErrorEvent extends ChatEventEnvelope {
+  type: 'error'
+  code: ChatStreamErrorCode
+  message: string
+}
+
+export interface ChatFinalAnswerEvent extends ChatEventEnvelope {
+  type: 'final_answer'
+  run_id: string
+  text: string
+}
+
+export interface ChatDoneEvent extends ChatEventEnvelope {
+  type: 'done'
+  reason?: 'cancelled'
+}
+
+export type ChatSseEvent =
+  | ChatTextDeltaEvent
+  | ChatToolCallStartEvent
+  | ChatToolCallResultEvent
+  | ChatErrorEvent
+  | ChatFinalAnswerEvent
+  | ChatDoneEvent
+
+export interface ChatCancelRequest {
+  thread_id: string
+}
+
+export interface ChatCancelResponse {
+  thread_id: string
+  cancelled: boolean
+}

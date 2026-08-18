@@ -45,8 +45,8 @@ const router = createRouter({
     {
       path: '/chat',
       name: 'Chat',
-      component: () => import('@/views/FoundationPlaceholderView.vue'),
-      meta: { title: '对话', section: 'Agent 工作区', capability: 'chat' },
+      component: () => import('@/views/ChatView.vue'),
+      meta: { title: '对话', section: 'Agent 工作区' },
     },
     {
       path: '/tags',
