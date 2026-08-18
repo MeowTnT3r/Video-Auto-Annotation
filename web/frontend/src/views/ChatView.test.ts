@@ -7,6 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import axe from 'axe-core'
 
 import { chatApi, settingsApi, tasksApi } from '@/api'
+import {
+  CHAT_HISTORY_LIMITS,
+  CHAT_HISTORY_STORAGE_KEY,
+  CHAT_HISTORY_VERSION,
+} from '@/services/chatHistory'
 import type { Setting } from '@/types'
 import ChatView from '@/views/ChatView.vue'
 
@@ -79,6 +84,7 @@ function streamResponse(source: string) {
 
 describe('基础流式对话路由流程', () => {
   beforeEach(() => {
+    localStorage.clear()
     vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(TEST_RUN_ID)
     vi.spyOn(settingsApi, 'list').mockResolvedValue({
       data: {
@@ -167,6 +173,229 @@ describe('基础流式对话路由流程', () => {
       message: '第二轮',
       thread_id: TEST_RUN_ID,
     }))
+  })
+
+  it('新建对话清空当前上下文并让下一轮使用新的线程标识', async () => {
+    const nextRunId = '00000000-0000-4000-8000-000000000014'
+    vi.mocked(globalThis.crypto.randomUUID)
+      .mockReturnValueOnce(TEST_RUN_ID)
+      .mockReturnValueOnce(nextRunId)
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
+      .mockResolvedValueOnce(completedResponse(nextRunId))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('第一个主题')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    await wrapper.get('[data-testid="chat-new"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="user-message"]')).toHaveLength(0)
+    expect(wrapper.text()).toContain('开始一轮对话')
+
+    await input.setValue('第二个主题')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+
+    const secondRequest = JSON.parse(String((fetcher.mock.calls[1]?.[1] as RequestInit).body))
+    expect(secondRequest).toEqual(expect.objectContaining({
+      message: '第二个主题',
+      thread_id: nextRunId,
+      run_id: nextRunId,
+    }))
+  })
+
+  it('刷新后恢复当前 transcript 并继续使用原线程', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
+    vi.stubGlobal('fetch', fetcher)
+    const firstMount = await mountChat()
+    const firstInput = firstMount.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await firstInput.setValue('记住这个上下文')
+    await firstInput.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(firstMount.get('[data-testid="chat-send"]').text()).toBe('发送'))
+    firstMount.unmount()
+
+    const restoredMount = await mountChat()
+    expect(restoredMount.get('[data-testid="user-message"]').text()).toContain('记住这个上下文')
+    expect(restoredMount.get('[data-testid="assistant-message"]').text()).toContain('完成')
+    expect(restoredMount.get('[data-testid="chat-history-item"]').text()).toContain('记住这个上下文')
+
+    const restoredInput = restoredMount.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+    await restoredInput.setValue('继续刚才的话题')
+    await restoredInput.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+
+    const continuedRequest = JSON.parse(String((fetcher.mock.calls[1]?.[1] as RequestInit).body))
+    expect(continuedRequest).toEqual(expect.objectContaining({
+      message: '继续刚才的话题',
+      thread_id: TEST_RUN_ID,
+    }))
+  })
+
+  it('刷新时把活跃轮次标记为连接中断并用原 run_id 重放', async () => {
+    let abandonedController!: ReadableStreamDefaultController<Uint8Array>
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            abandonedController = controller
+          },
+        }),
+      } as Response)
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
+    vi.stubGlobal('fetch', fetcher)
+    const firstMount = await mountChat()
+    const input = firstMount.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('恢复未完成回答')
+    await input.trigger('keydown', { key: 'Enter' })
+    abandonedController.enqueue(encodeSseEvent(1, 'text_delta', { delta: '刷新前已收到的文本' }))
+    await vi.waitFor(() => expect(firstMount.get('[data-testid="assistant-message"]').text())
+      .toContain('刷新前已收到的文本'))
+    firstMount.unmount()
+
+    const restoredMount = await mountChat()
+    const restoredAssistant = restoredMount.get('[data-testid="assistant-message"]')
+    expect(restoredAssistant.text()).toContain('刷新前已收到的文本')
+    expect(restoredAssistant.text()).toContain('原回答连接已中断')
+    expect(restoredAssistant.get('[data-testid="chat-error-kind"]').text()).toBe('网络连接失败')
+
+    await restoredAssistant.get('[data-testid="chat-retry"]').trigger('click')
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    const replayRequest = JSON.parse(String((fetcher.mock.calls[1]?.[1] as RequestInit).body))
+    expect(replayRequest).toEqual({
+      message: '恢复未完成回答',
+      run_id: TEST_RUN_ID,
+      thread_id: TEST_RUN_ID,
+    })
+    abandonedController.close()
+  })
+
+  it('可以在近期对话之间切换并清除全部本地历史', async () => {
+    const secondRunId = '00000000-0000-4000-8000-000000000024'
+    vi.mocked(globalThis.crypto.randomUUID)
+      .mockReturnValueOnce(TEST_RUN_ID)
+      .mockReturnValueOnce(secondRunId)
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
+      .mockResolvedValueOnce(completedResponse(secondRunId)))
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('历史主题甲')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+    await wrapper.get('[data-testid="chat-new"]').trigger('click')
+    await input.setValue('历史主题乙')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    const historyItems = wrapper.findAll('[data-testid="chat-history-item"]')
+    expect(historyItems).toHaveLength(2)
+    const firstConversation = historyItems.find((item) => item.text().includes('历史主题甲'))
+    expect(firstConversation).toBeDefined()
+    await firstConversation!.trigger('click')
+    expect(wrapper.get('[data-testid="user-message"]').text()).toContain('历史主题甲')
+    expect(wrapper.get('[data-testid="user-message"]').text()).not.toContain('历史主题乙')
+
+    await wrapper.get('[data-testid="chat-clear-history"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="chat-history-item"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="user-message"]')).toHaveLength(0)
+    expect(localStorage.getItem(CHAT_HISTORY_STORAGE_KEY)).toBeNull()
+  })
+
+  it('按稳定上限淘汰最旧会话与当前会话最旧消息', async () => {
+    const messages = Array.from({ length: CHAT_HISTORY_LIMITS.messagesPerConversation + 2 }, (_, index) => ({
+      id: `bounded-${index}`,
+      role: 'user',
+      text: index === 0 ? 'DROP-OLDEST' : `保留消息 ${index}`,
+      status: 'complete',
+      runId: `run-${index}`,
+    }))
+    const conversations = Array.from({ length: CHAT_HISTORY_LIMITS.conversations + 2 }, (_, index) => ({
+      id: `conversation-${index}`,
+      title: `容量会话 ${index}`,
+      updatedAt: `2026-08-${String(index + 1).padStart(2, '0')}T08:00:00.000Z`,
+      threadId: `thread-${index}`,
+      messages: index === CHAT_HISTORY_LIMITS.conversations + 1
+        ? messages
+        : [{
+            id: `message-${index}`,
+            role: 'user',
+            text: `会话正文 ${index}`,
+            status: 'complete',
+            runId: `run-${index}`,
+          }],
+    }))
+    const currentConversationId = `conversation-${CHAT_HISTORY_LIMITS.conversations + 1}`
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      currentConversationId,
+      conversations,
+    }))
+    vi.stubGlobal('fetch', vi.fn())
+
+    const wrapper = await mountChat()
+
+    const boundedHistory = wrapper.findAll('[data-testid="chat-history-item"]')
+    expect(boundedHistory).toHaveLength(CHAT_HISTORY_LIMITS.conversations)
+    expect(boundedHistory.map((item) => item.text())).not.toContain('容量会话 0')
+    expect(boundedHistory.map((item) => item.text())).not.toContain('容量会话 1')
+    expect(wrapper.findAll('[data-testid="user-message"]'))
+      .toHaveLength(CHAT_HISTORY_LIMITS.messagesPerConversation)
+    expect(wrapper.text()).not.toContain('DROP-OLDEST')
+  })
+
+  it('损坏或旧版本本地数据降级为空对话', async () => {
+    vi.stubGlobal('fetch', vi.fn())
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, '{broken-json')
+    const brokenMount = await mountChat()
+    expect(brokenMount.text()).toContain('开始一轮对话')
+    expect(brokenMount.find('[role="alert"]').exists()).toBe(false)
+    brokenMount.unmount()
+
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION - 1,
+      currentConversationId: 'old',
+      conversations: [],
+    }))
+    const oldVersionMount = await mountChat()
+    expect(oldVersionMount.text()).toContain('开始一轮对话')
+    expect(oldVersionMount.findAll('[data-testid="chat-history-item"]')).toHaveLength(0)
+  })
+
+  it('本地 transcript 不持久化工具参数、密钥或工具结果', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      'event: tool_call_start\n',
+      'data: {"thread_id":"thread-private","sequence":1,"name":"search_videos","arguments":{"query":"安全查询","api_key":"never-persist-key"}}\n\n',
+      'event: tool_call_result\n',
+      'data: {"thread_id":"thread-private","sequence":2,"name":"search_videos","result":{"ok":true,"data":{"token":"never-persist-token","results":[]}}}\n\n',
+      'event: final_answer\n',
+      `data: ${JSON.stringify({ thread_id: 'thread-private', run_id: TEST_RUN_ID, sequence: 3, text: '安全完成' })}\n\n`,
+      'event: done\n',
+      'data: {"thread_id":"thread-private","sequence":4}\n\n',
+    ].join(''))))
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('执行安全检查')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    const stored = localStorage.getItem(CHAT_HISTORY_STORAGE_KEY) ?? ''
+    expect(stored).toContain('安全完成')
+    expect(stored).not.toContain('never-persist-key')
+    expect(stored).not.toContain('never-persist-token')
+    expect(stored).not.toContain('toolCalls')
+    expect(stored).not.toContain('arguments')
+    expect(stored).not.toContain('result')
   })
 
   it('中文输入法组合期间 Enter 不发送，组合结束后可快捷发送', async () => {
