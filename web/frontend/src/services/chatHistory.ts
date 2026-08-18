@@ -1,4 +1,5 @@
 import type { ChatFailureKind, ChatMessage, ChatMessageStatus } from '@/stores/chat'
+import { isSensitiveField } from '@/utils/chatToolPresentation'
 
 export const CHAT_HISTORY_STORAGE_KEY = 'video-auto-annotation.chat-history'
 export const CHAT_HISTORY_VERSION = 1
@@ -79,8 +80,8 @@ export function compareRecentConversations(
 function redactPersistedText(text: string) {
   return text
     .replace(
-      /(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|pwd)\b["']?\s*(?:[:=]\s*["']?|\s+))([^\s,，;；"'}]+)/giu,
-      '$1***',
+      /(\b([A-Za-z][A-Za-z0-9_-]*)["']?\s*[:=]\s*["']?)([^\r\n,，;；}]+)/gu,
+      (match, prefix: string, key: string) => isSensitiveField(key) ? `${prefix}***` : match,
     )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer ***')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, '***')

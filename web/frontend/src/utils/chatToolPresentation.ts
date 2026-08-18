@@ -1,4 +1,4 @@
-function isSensitiveField(key: string): boolean {
+export function isSensitiveField(key: string): boolean {
   const normalized = key.replace(/[^a-z0-9]/gi, '').toLowerCase()
   return /(?:apikey|accesstoken|refreshtoken|token|password|passwd|pwd|secret|secretkey|privatekey|authorization|credential)s?$/.test(normalized)
 }

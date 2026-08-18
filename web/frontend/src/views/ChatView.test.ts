@@ -431,7 +431,14 @@ describe('基础流式对话路由流程', () => {
     const wrapper = await mountChat()
     const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
 
-    await input.setValue('执行安全检查，api_key=never-persist-message')
+    await input.setValue([
+      '执行安全检查',
+      'api_key=never-persist-message',
+      'secret_key=never-persist-secret',
+      'private_key=never-persist-private',
+      'authorization=never-persist-authorization',
+      'credential=never-persist-credential',
+    ].join('，'))
     await input.trigger('keydown', { key: 'Enter' })
     await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
 
@@ -441,6 +448,10 @@ describe('基础流式对话路由流程', () => {
     expect(stored).not.toContain('never-persist-token')
     expect(stored).not.toContain('never-persist-message')
     expect(stored).not.toContain('never-persist-answer')
+    expect(stored).not.toContain('never-persist-secret')
+    expect(stored).not.toContain('never-persist-private')
+    expect(stored).not.toContain('never-persist-authorization')
+    expect(stored).not.toContain('never-persist-credential')
     expect(stored).toContain('***')
     expect(stored).not.toContain('toolCalls')
     expect(stored).not.toContain('arguments')
