@@ -69,8 +69,21 @@ function optionalString(value: unknown) {
   return value === undefined || typeof value === 'string'
 }
 
-function compareRecent(first: { updatedAt: string, id: string }, second: { updatedAt: string, id: string }) {
+export function compareRecentConversations(
+  first: { updatedAt: string, id: string },
+  second: { updatedAt: string, id: string },
+) {
   return second.updatedAt.localeCompare(first.updatedAt) || first.id.localeCompare(second.id)
+}
+
+function redactPersistedText(text: string) {
+  return text
+    .replace(
+      /(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|pwd)\b["']?\s*(?:[:=]\s*["']?|\s+))([^\s,，;；"'}]+)/giu,
+      '$1***',
+    )
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer ***')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, '***')
 }
 
 function parseMessage(value: unknown): ChatMessage | undefined {
@@ -128,19 +141,19 @@ function persistedMessage(message: ChatMessage): PersistedChatMessage {
   return {
     id: message.id,
     role: message.role,
-    text: message.text,
+    text: redactPersistedText(message.text),
     status: message.status,
     runId: message.runId,
     ...(message.threadId ? { threadId: message.threadId } : {}),
-    ...(message.requestText ? { requestText: message.requestText } : {}),
+    ...(message.requestText ? { requestText: redactPersistedText(message.requestText) } : {}),
     ...(message.errorKind ? { errorKind: message.errorKind } : {}),
-    ...(message.error ? { error: message.error } : {}),
+    ...(message.error ? { error: redactPersistedText(message.error) } : {}),
   }
 }
 
 function boundedConversations(conversations: ChatConversation[]) {
   return [...conversations]
-    .sort(compareRecent)
+    .sort(compareRecentConversations)
     .slice(0, CHAT_HISTORY_LIMITS.conversations)
 }
 
@@ -179,7 +192,7 @@ export function saveChatHistory(state: ChatHistoryState, storage: Storage = loca
       version: CHAT_HISTORY_VERSION,
       conversations: conversations.map((conversation) => ({
         id: conversation.id,
-        title: conversation.title,
+        title: redactPersistedText(conversation.title),
         updatedAt: conversation.updatedAt,
         ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
         messages: conversation.messages

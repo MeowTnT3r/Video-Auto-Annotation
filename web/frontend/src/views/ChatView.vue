@@ -6,8 +6,11 @@
         <h2 id="chat-workspace-heading">与素材 Agent 对话</h2>
         <p>询问任务、标注记录与知识库内容，回答会在生成过程中持续显示。</p>
       </div>
-      <div v-if="providerStatus.state === 'ready'" class="chat-header-actions">
-        <span class="chat-ready-status">Provider 已就绪</span>
+      <div
+        v-if="providerStatus.state !== 'idle' && providerStatus.state !== 'loading'"
+        class="chat-header-actions"
+      >
+        <span v-if="providerStatus.state === 'ready'" class="chat-ready-status">Provider 已就绪</span>
         <button
           type="button"
           class="chat-secondary-button"
@@ -53,7 +56,10 @@
       {{ providerStatus.message }}
     </div>
 
-    <div v-else class="chat-workspace">
+    <div
+      v-if="providerStatus.state !== 'idle' && providerStatus.state !== 'loading'"
+      class="chat-workspace"
+    >
       <aside class="chat-history-panel" aria-label="近期对话">
         <div class="chat-history-heading">
           <strong>近期对话</strong>
@@ -102,48 +108,53 @@
             :class="`is-${message.role}`"
             :data-testid="message.role === 'assistant' ? 'assistant-message' : 'user-message'"
           >
-          <span class="chat-message-role">{{ message.role === 'user' ? '你' : 'Agent' }}</span>
-          <ChatToolTrace
-            v-if="message.role === 'assistant' && message.toolCalls.length"
-            :tools="message.toolCalls"
-          />
-          <p v-if="message.role === 'user'" class="chat-user-copy">{{ message.text }}</p>
-          <SafeMarkdown v-else-if="message.text" :source="message.text" />
-          <p v-else-if="message.status === 'streaming'" class="chat-generating-copy">正在生成回答</p>
-          <p v-else-if="message.status === 'complete'" class="chat-empty-answer">本轮没有返回正文。</p>
-          <p v-else class="chat-empty-answer">未收到可显示的回答。</p>
-          <p v-if="message.status === 'incomplete'" class="chat-message-warning">
-            {{ message.error || '本轮回答未完整结束。' }}
-          </p>
-          <p v-if="message.status === 'cancelled'" class="chat-message-stopped">
-            已停止，已保留生成内容。
-          </p>
-          <div v-if="message.status === 'incomplete'" class="chat-message-recovery">
-            <strong data-testid="chat-error-kind">{{ chat.failureLabel(message.errorKind) }}</strong>
-            <router-link
-              v-if="message.errorKind === 'model_unavailable'"
-              class="chat-recovery-action"
-              :to="{ name: 'Settings', hash: '#chat-provider-settings' }"
-            >
-              检查对话 Provider 设置
-            </router-link>
-            <button
-              v-else-if="chat.canRetry(message)"
-              type="button"
-              class="chat-retry-button"
-              data-testid="chat-retry"
-              @click="chat.retry(message.runId)"
-            >
-              重试本轮
-            </button>
-          </div>
+            <span class="chat-message-role">{{ message.role === 'user' ? '你' : 'Agent' }}</span>
+            <ChatToolTrace
+              v-if="message.role === 'assistant' && message.toolCalls.length"
+              :tools="message.toolCalls"
+            />
+            <p v-if="message.role === 'user'" class="chat-user-copy">{{ message.text }}</p>
+            <SafeMarkdown v-else-if="message.text" :source="message.text" />
+            <p v-else-if="message.status === 'streaming'" class="chat-generating-copy">正在生成回答</p>
+            <p v-else-if="message.status === 'complete'" class="chat-empty-answer">本轮没有返回正文。</p>
+            <p v-else class="chat-empty-answer">未收到可显示的回答。</p>
+            <p v-if="message.status === 'incomplete'" class="chat-message-warning">
+              {{ message.error || '本轮回答未完整结束。' }}
+            </p>
+            <p v-if="message.status === 'cancelled'" class="chat-message-stopped">
+              已停止，已保留生成内容。
+            </p>
+            <div v-if="message.status === 'incomplete'" class="chat-message-recovery">
+              <strong data-testid="chat-error-kind">{{ chat.failureLabel(message.errorKind) }}</strong>
+              <router-link
+                v-if="message.errorKind === 'model_unavailable'"
+                class="chat-recovery-action"
+                :to="{ name: 'Settings', hash: '#chat-provider-settings' }"
+              >
+                检查对话 Provider 设置
+              </router-link>
+              <button
+                v-else-if="providerStatus.state === 'ready' && chat.canRetry(message)"
+                type="button"
+                class="chat-retry-button"
+                data-testid="chat-retry"
+                @click="chat.retry(message.runId)"
+              >
+                重试本轮
+              </button>
+            </div>
           </article>
         </div>
 
         <p v-if="chat.visibleError" class="chat-run-error" role="alert">{{ chat.visibleError }}</p>
         <p v-else-if="chat.visibleNotice" class="chat-run-notice" role="status">{{ chat.visibleNotice }}</p>
 
-        <form class="chat-composer" aria-label="发送消息" @submit.prevent="submitMessage">
+        <form
+          v-if="providerStatus.state === 'ready'"
+          class="chat-composer"
+          aria-label="发送消息"
+          @submit.prevent="submitMessage"
+        >
           <label for="chat-message-input">消息</label>
           <textarea
             id="chat-message-input"

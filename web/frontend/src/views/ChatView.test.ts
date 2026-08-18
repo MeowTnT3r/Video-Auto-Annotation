@@ -278,6 +278,52 @@ describe('基础流式对话路由流程', () => {
     abandonedController.close()
   })
 
+  it('中断轮次再次重放失败时仍保留刷新前的已知文本', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      currentConversationId: 'replay-thread',
+      conversations: [{
+        id: 'replay-thread',
+        title: '重放保护',
+        updatedAt: '2026-08-18T08:00:00.000Z',
+        threadId: 'replay-thread',
+        messages: [
+          {
+            id: 'replay-run:user',
+            role: 'user',
+            text: '继续未完成回答',
+            status: 'complete',
+            runId: 'replay-run',
+          },
+          {
+            id: 'replay-run:assistant',
+            role: 'assistant',
+            text: '刷新前保留的正文',
+            status: 'streaming',
+            runId: 'replay-run',
+            threadId: 'replay-thread',
+            requestText: '继续未完成回答',
+          },
+        ],
+      }],
+    }))
+    const fetcher = vi.fn().mockRejectedValue(new TypeError('Failed to fetch again'))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+
+    await wrapper.get('[data-testid="chat-retry"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-error-kind"]').text())
+      .toBe('网络连接失败'))
+
+    expect(wrapper.get('[data-testid="assistant-message"]').text()).toContain('刷新前保留的正文')
+    const retryRequest = JSON.parse(String((fetcher.mock.calls[0]?.[1] as RequestInit).body))
+    expect(retryRequest).toEqual({
+      message: '继续未完成回答',
+      run_id: 'replay-run',
+      thread_id: 'replay-thread',
+    })
+  })
+
   it('可以在近期对话之间切换并清除全部本地历史', async () => {
     const secondRunId = '00000000-0000-4000-8000-000000000024'
     vi.mocked(globalThis.crypto.randomUUID)
@@ -378,14 +424,14 @@ describe('基础流式对话路由流程', () => {
       'event: tool_call_result\n',
       'data: {"thread_id":"thread-private","sequence":2,"name":"search_videos","result":{"ok":true,"data":{"token":"never-persist-token","results":[]}}}\n\n',
       'event: final_answer\n',
-      `data: ${JSON.stringify({ thread_id: 'thread-private', run_id: TEST_RUN_ID, sequence: 3, text: '安全完成' })}\n\n`,
+      `data: ${JSON.stringify({ thread_id: 'thread-private', run_id: TEST_RUN_ID, sequence: 3, text: '安全完成，token=never-persist-answer' })}\n\n`,
       'event: done\n',
       'data: {"thread_id":"thread-private","sequence":4}\n\n',
     ].join(''))))
     const wrapper = await mountChat()
     const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
 
-    await input.setValue('执行安全检查')
+    await input.setValue('执行安全检查，api_key=never-persist-message')
     await input.trigger('keydown', { key: 'Enter' })
     await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
 
@@ -393,6 +439,9 @@ describe('基础流式对话路由流程', () => {
     expect(stored).toContain('安全完成')
     expect(stored).not.toContain('never-persist-key')
     expect(stored).not.toContain('never-persist-token')
+    expect(stored).not.toContain('never-persist-message')
+    expect(stored).not.toContain('never-persist-answer')
+    expect(stored).toContain('***')
     expect(stored).not.toContain('toolCalls')
     expect(stored).not.toContain('arguments')
     expect(stored).not.toContain('result')
@@ -434,6 +483,45 @@ describe('基础流式对话路由流程', () => {
     expect(wrapper.get('[data-testid="configure-chat-provider"]').attributes('href'))
       .toBe('/settings#chat-provider-settings')
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('Provider 缺失时仍可查看并清除本地 transcript', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      currentConversationId: 'offline-thread',
+      conversations: [{
+        id: 'offline-thread',
+        title: '离线可见历史',
+        updatedAt: '2026-08-18T08:00:00.000Z',
+        threadId: 'offline-thread',
+        messages: [{
+          id: 'offline:user',
+          role: 'user',
+          text: 'Provider 异常时也要看到我',
+          status: 'complete',
+          runId: 'offline-run',
+        }],
+      }],
+    }))
+    vi.mocked(settingsApi.list).mockResolvedValue({
+      data: {
+        settings: [
+          setting(1, 'chat_base_url', ''),
+          setting(2, 'chat_model', 'chat-primary'),
+          setting(3, 'chat_api_key', '', true),
+          setting(4, 'chat_timeout_seconds', '60'),
+        ],
+        total: 4,
+      },
+    } as Awaited<ReturnType<typeof settingsApi.list>>)
+    vi.stubGlobal('fetch', vi.fn())
+    const wrapper = await mountChat()
+
+    expect(wrapper.get('[data-testid="chat-history-item"]').text()).toContain('离线可见历史')
+    expect(wrapper.get('[data-testid="user-message"]').text()).toContain('Provider 异常时也要看到我')
+    await wrapper.get('[data-testid="chat-clear-history"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="user-message"]')).toHaveLength(0)
+    expect(localStorage.getItem(CHAT_HISTORY_STORAGE_KEY)).toBeNull()
   })
 
   it('连接中断时保留临时文本并明确标记回答不完整', async () => {
