@@ -8,6 +8,14 @@ import {
   ChatStreamInterruptedError,
   streamChat,
 } from '@/services/chatStream'
+import {
+  CHAT_HISTORY_LIMITS,
+  clearChatHistory,
+  compareRecentConversations,
+  loadChatHistory,
+  saveChatHistory,
+} from '@/services/chatHistory'
+import type { ChatConversation } from '@/services/chatHistory'
 import type { ChatSseEvent } from '@/types'
 import {
   redactSensitiveData,
@@ -96,8 +104,14 @@ function matchingToolCall(
 }
 
 export const useChatStore = defineStore('chat', () => {
-  const threadId = ref<string>()
-  const messages = ref<ChatMessage[]>([])
+  const restoredHistory = loadChatHistory()
+  const conversations = ref<ChatConversation[]>(restoredHistory.conversations)
+  const currentConversationId = ref(restoredHistory.currentConversationId)
+  const restoredConversation = conversations.value.find(
+    (conversation) => conversation.id === currentConversationId.value,
+  )
+  const threadId = ref<string | undefined>(restoredConversation?.threadId)
+  const messages = ref<ChatMessage[]>(restoredConversation?.messages ?? [])
   const activeRunId = ref<string>()
   const visibleError = ref('')
   const visibleNotice = ref('')
@@ -107,12 +121,89 @@ export const useChatStore = defineStore('chat', () => {
     (message) => message.role === 'assistant' && message.runId === activeRunId.value,
   ))
   const canStop = computed(() => Boolean(activeMessage.value?.threadId) && !isStopping.value)
+  const recentConversations = computed(() => [...conversations.value].sort(compareRecentConversations))
+  const replayStates = new Map<string, {
+    preservedText: string
+    receivedDelta: boolean
+    receivedFinal: boolean
+  }>()
+  let lastUpdatedAt = conversations.value.reduce(
+    (latest, conversation) => Math.max(latest, Date.parse(conversation.updatedAt) || 0),
+    0,
+  )
+
+  function nextUpdatedAt() {
+    lastUpdatedAt = Math.max(Date.now(), lastUpdatedAt + 1)
+    return new Date(lastUpdatedAt).toISOString()
+  }
+
+  function saveHistory() {
+    saveChatHistory({
+      currentConversationId: currentConversationId.value,
+      conversations: conversations.value,
+    })
+  }
+
+  function persistCurrentConversation() {
+    const id = currentConversationId.value
+    if (!id) {
+      saveHistory()
+      return
+    }
+    if (messages.value.length > CHAT_HISTORY_LIMITS.messagesPerConversation) {
+      messages.value = messages.value.slice(-CHAT_HISTORY_LIMITS.messagesPerConversation)
+    }
+    const existing = conversations.value.find((conversation) => conversation.id === id)
+    const firstUserMessage = messages.value.find((message) => message.role === 'user')
+    const title = existing?.title || firstUserMessage?.text.trim().slice(0, 40) || '新对话'
+    if (existing) {
+      existing.title = title
+      existing.threadId = threadId.value
+      existing.messages = messages.value
+      existing.updatedAt = nextUpdatedAt()
+    } else {
+      conversations.value.push({
+        id,
+        title,
+        updatedAt: nextUpdatedAt(),
+        threadId: threadId.value,
+        messages: messages.value,
+      })
+    }
+    conversations.value = [...conversations.value]
+      .sort(compareRecentConversations)
+      .slice(0, CHAT_HISTORY_LIMITS.conversations)
+    saveHistory()
+  }
+
+  let recoveredInterruptedRun = false
+  for (const conversation of conversations.value) {
+    for (const message of conversation.messages) {
+      if (message.role !== 'assistant' || message.status !== 'streaming') continue
+      message.status = 'incomplete'
+      message.errorKind = 'network'
+      message.error = '页面刷新后，原回答连接已中断。'
+      recoveredInterruptedRun = true
+    }
+  }
+  if (recoveredInterruptedRun) saveHistory()
 
   function applyEvent(message: ChatMessage, event: ChatSseEvent) {
+    const replayState = replayStates.get(message.runId)
     threadId.value = event.thread_id
     message.threadId = event.thread_id
-    if (event.type === 'text_delta') message.text += event.delta
-    if (event.type === 'final_answer') message.text = event.text
+    if (event.type === 'text_delta') {
+      if (replayState && !replayState.receivedDelta) {
+        message.text = event.delta
+        replayState.receivedDelta = true
+      } else {
+        message.text += event.delta
+      }
+    }
+    if (event.type === 'final_answer') {
+      message.text = event.text
+      if (replayState) replayState.receivedFinal = true
+    }
     if (event.type === 'tool_call_start') {
       const safeArguments = redactSensitiveData(event.arguments) as Record<string, unknown>
       message.toolCalls.push({
@@ -143,6 +234,7 @@ export const useChatStore = defineStore('chat', () => {
           : 'server'
       visibleError.value = event.message
     }
+    if (!replayState || event.type === 'final_answer') persistCurrentConversation()
   }
 
   async function executeRun(currentAssistantMessage: ChatMessage) {
@@ -190,8 +282,16 @@ export const useChatStore = defineStore('chat', () => {
       currentAssistantMessage.error = failure.message
       visibleError.value = currentAssistantMessage.error
     } finally {
+      const replayState = replayStates.get(runId)
+      if (replayState
+        && !replayState.receivedFinal
+        && replayState.preservedText.length > currentAssistantMessage.text.length) {
+        currentAssistantMessage.text = replayState.preservedText
+      }
+      replayStates.delete(runId)
       activeRunId.value = undefined
       isStopping.value = false
+      persistCurrentConversation()
     }
     return true
   }
@@ -203,6 +303,7 @@ export const useChatStore = defineStore('chat', () => {
     const runId = crypto.randomUUID()
     const requestThreadId = threadId.value ?? runId
     threadId.value = requestThreadId
+    currentConversationId.value ??= requestThreadId
     const userMessage: ChatMessage = {
       id: `${runId}:user`,
       role: 'user',
@@ -222,6 +323,7 @@ export const useChatStore = defineStore('chat', () => {
       threadId: requestThreadId,
     }
     messages.value.push(userMessage, assistantMessage)
+    persistCurrentConversation()
     const currentAssistantMessage = messages.value[messages.value.length - 1]
     if (!currentAssistantMessage) return false
     return executeRun(currentAssistantMessage)
@@ -264,12 +366,55 @@ export const useChatStore = defineStore('chat', () => {
     const message = messages.value.find((item) => item.role === 'assistant' && item.runId === runId)
     if (!message || !canRetry(message) || !message.threadId || !message.requestText) return false
 
-    message.text = ''
+    replayStates.set(message.runId, {
+      preservedText: message.text,
+      receivedDelta: false,
+      receivedFinal: false,
+    })
     message.toolCalls = []
     message.status = 'streaming'
     message.error = undefined
     message.errorKind = undefined
+    persistCurrentConversation()
     return executeRun(message)
+  }
+
+  function newConversation() {
+    if (isRunning.value) return false
+    persistCurrentConversation()
+    currentConversationId.value = undefined
+    threadId.value = undefined
+    messages.value = []
+    visibleError.value = ''
+    visibleNotice.value = ''
+    saveHistory()
+    return true
+  }
+
+  function selectConversation(id: string) {
+    if (isRunning.value || id === currentConversationId.value) return false
+    persistCurrentConversation()
+    const conversation = conversations.value.find((item) => item.id === id)
+    if (!conversation) return false
+    currentConversationId.value = conversation.id
+    threadId.value = conversation.threadId
+    messages.value = conversation.messages
+    visibleError.value = ''
+    visibleNotice.value = ''
+    saveHistory()
+    return true
+  }
+
+  function clearLocalHistory() {
+    if (isRunning.value) return false
+    conversations.value = []
+    currentConversationId.value = undefined
+    threadId.value = undefined
+    messages.value = []
+    visibleError.value = ''
+    visibleNotice.value = ''
+    clearChatHistory()
+    return true
   }
 
   function failureLabel(kind?: ChatFailureKind) {
@@ -279,6 +424,8 @@ export const useChatStore = defineStore('chat', () => {
   return {
     threadId,
     messages,
+    recentConversations,
+    currentConversationId,
     activeRunId,
     visibleError,
     visibleNotice,
@@ -288,6 +435,9 @@ export const useChatStore = defineStore('chat', () => {
     send,
     cancelActive,
     retry,
+    newConversation,
+    selectConversation,
+    clearLocalHistory,
     canRetry,
     failureLabel,
   }
