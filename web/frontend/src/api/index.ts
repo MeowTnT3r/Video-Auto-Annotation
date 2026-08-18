@@ -20,6 +20,8 @@ import type {
   KnowledgeSearchCriteria,
   KnowledgeSearchResponse,
   KnowledgeReingestResponse,
+  ChatCancelRequest,
+  ChatCancelResponse,
 } from '@/types'
 
 const http = axios.create({
@@ -109,4 +111,9 @@ export const settingsApi = {
 // Health
 export const healthApi = {
   check: () => http.get<{ status: string; message: string }>('/health'),
+}
+
+// Conversation lifecycle; task cancellation intentionally remains in tasksApi.
+export const chatApi = {
+  cancel: (data: ChatCancelRequest) => http.post<ChatCancelResponse>('/chat/cancel', data),
 }

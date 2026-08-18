@@ -6,7 +6,7 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import axe from 'axe-core'
 
-import { settingsApi } from '@/api'
+import { chatApi, settingsApi, tasksApi } from '@/api'
 import type { Setting } from '@/types'
 import ChatView from '@/views/ChatView.vue'
 
@@ -44,9 +44,9 @@ async function mountChat() {
 
 function encodeSseEvent(id: number, type: string, payload: Record<string, unknown>) {
   return new TextEncoder().encode([
-    `id: thread-basic:run-basic:${id}\n`,
+    `id: ${TEST_RUN_ID}:${TEST_RUN_ID}:${id}\n`,
     `event: ${type}\n`,
-    `data: ${JSON.stringify({ thread_id: 'thread-basic', sequence: id, ...payload })}\n\n`,
+    `data: ${JSON.stringify({ thread_id: TEST_RUN_ID, sequence: id, ...payload })}\n\n`,
   ].join(''))
 }
 
@@ -61,12 +61,16 @@ function completedResponse(threadId = 'thread-basic') {
 }
 
 function streamResponse(source: string) {
+  const normalizedSource = source.replace(
+    /"thread_id":"[^"]+"/g,
+    `"thread_id":"${TEST_RUN_ID}"`,
+  )
   return {
     ok: true,
     status: 200,
     body: new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new TextEncoder().encode(source))
+        controller.enqueue(new TextEncoder().encode(normalizedSource))
         controller.close()
       },
     }),
@@ -143,8 +147,8 @@ describe('基础流式对话路由流程', () => {
 
   it('首轮事件建立 thread_id，后续消息延续同一线程', async () => {
     const fetcher = vi.fn()
-      .mockResolvedValueOnce(completedResponse('thread-continued'))
-      .mockResolvedValueOnce(completedResponse('thread-continued'))
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
     vi.stubGlobal('fetch', fetcher)
     const wrapper = await mountChat()
     const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
@@ -161,7 +165,7 @@ describe('基础流式对话路由流程', () => {
     const secondRequest = fetcher.mock.calls[1]?.[1] as RequestInit
     expect(JSON.parse(String(secondRequest.body))).toEqual(expect.objectContaining({
       message: '第二轮',
-      thread_id: 'thread-continued',
+      thread_id: TEST_RUN_ID,
     }))
   })
 
@@ -233,7 +237,30 @@ describe('基础流式对话路由流程', () => {
     await input.trigger('keydown', { key: 'Enter' })
     await vi.waitFor(() => {
       expect(wrapper.get('[role="alert"]').text()).toContain('SSE 事件类型无法识别')
+      expect(wrapper.get('[data-testid="chat-error-kind"]').text()).toBe('对话协议错误')
       expect(wrapper.get('[data-testid="assistant-message"]').text()).not.toContain('正在生成回答')
+    })
+  })
+
+  it('服务端报告对话 Provider 不可用时区分配置错误并提供设置恢复动作', async () => {
+    const fetcher = vi.fn().mockResolvedValue(streamResponse([
+      'event: error\n',
+      'data: {"thread_id":"thread-model","sequence":1,"code":"chat_model_unavailable","message":"对话 Provider 缺少 API Key"}\n\n',
+      'event: done\n',
+      'data: {"thread_id":"thread-model","sequence":2}\n\n',
+    ].join('')))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('检查服务状态')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => {
+      const assistant = wrapper.get('[data-testid="assistant-message"]')
+      expect(assistant.get('[data-testid="chat-error-kind"]').text()).toBe('对话 Provider 未配置')
+      expect(assistant.get('a[href="/settings#chat-provider-settings"]').text())
+        .toContain('检查对话 Provider 设置')
+      expect(assistant.find('[data-testid="chat-retry"]').exists()).toBe(false)
     })
   })
 
@@ -273,6 +300,284 @@ describe('基础流式对话路由流程', () => {
     await vi.waitFor(() => {
       expect(wrapper.get('[data-testid="assistant-message"]').text()).toContain('本轮回答未完整结束')
     })
+  })
+
+  it('用中文摘要展示工具成功轨迹，并只在展开后显示已再次遮罩的原始数据', async () => {
+    const fetcher = vi.fn().mockResolvedValue(streamResponse([
+      'event: tool_call_start\n',
+      `data: ${JSON.stringify({
+        thread_id: 'thread-tools',
+        sequence: 1,
+        name: 'search_videos',
+        arguments: {
+          query: '雨夜街道',
+          api_key: 'start-secret',
+          nested: { access_token: 'nested-start-secret' },
+        },
+      })}\n\n`,
+      'event: tool_call_result\n',
+      `data: ${JSON.stringify({
+        thread_id: 'thread-tools',
+        sequence: 2,
+        name: 'search_videos',
+        result: {
+          ok: true,
+          data: {
+            total: 2,
+            results: [],
+            password: 'result-secret',
+            pwd: 'short-password-secret',
+          },
+        },
+      })}\n\n`,
+      'event: final_answer\n',
+      `data: ${JSON.stringify({
+        thread_id: 'thread-tools',
+        run_id: TEST_RUN_ID,
+        sequence: 3,
+        text: '找到两条候选素材。',
+      })}\n\n`,
+      'event: done\n',
+      'data: {"thread_id":"thread-tools","sequence":4}\n\n',
+    ].join('')))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('查找雨夜街道')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    const trace = wrapper.get('[data-testid="tool-call"]')
+    expect(trace.text()).toContain('检索视频素材')
+    expect(trace.text()).toContain('查询“雨夜街道”')
+    expect(trace.text()).toContain('已完成，返回 2 项')
+    expect(wrapper.text()).not.toContain('start-secret')
+    expect(wrapper.text()).not.toContain('nested-start-secret')
+    expect(wrapper.text()).not.toContain('result-secret')
+    expect(wrapper.text()).not.toContain('short-password-secret')
+    expect(trace.find('[data-testid="tool-raw-data"]').exists()).toBe(false)
+
+    await trace.get('button[aria-label="展开检索视频素材的原始数据"]').trigger('click')
+
+    const raw = trace.get('[data-testid="tool-raw-data"]').text()
+    expect(raw).toContain('"api_key": "***"')
+    expect(raw).toContain('"access_token": "***"')
+    expect(raw).toContain('"password": "***"')
+    expect(raw).toContain('"pwd": "***"')
+
+    await wrapper.get('button[aria-label="收起工具执行过程"]').trigger('click')
+    expect(wrapper.find('[data-testid="tool-call"]').exists()).toBe(false)
+    await wrapper.get('button[aria-label="展开工具执行过程"]').trigger('click')
+    expect(wrapper.get('[data-testid="tool-call"]').text()).toContain('检索视频素材')
+  })
+
+  it('把工具失败同时显示在对应轨迹与本轮恢复状态中', async () => {
+    const fetcher = vi.fn().mockResolvedValue(streamResponse([
+      'event: tool_call_start\n',
+      'data: {"thread_id":"thread-tool-failure","sequence":1,"name":"retry_task","arguments":{"task_id":41}}\n\n',
+      'event: tool_call_result\n',
+      'data: {"thread_id":"thread-tool-failure","sequence":2,"name":"retry_task","result":{"ok":false,"error":"任务当前不可重试"}}\n\n',
+      'event: error\n',
+      'data: {"thread_id":"thread-tool-failure","sequence":3,"code":"tool_failure","message":"任务当前不可重试"}\n\n',
+      'event: done\n',
+      'data: {"thread_id":"thread-tool-failure","sequence":4}\n\n',
+    ].join('')))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('重试任务 41')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    const trace = wrapper.get('[data-testid="tool-call"]')
+    expect(trace.text()).toContain('重试任务')
+    expect(trace.text()).toContain('执行失败：任务当前不可重试')
+    expect(wrapper.get('[data-testid="chat-error-kind"]').text()).toBe('工具执行失败')
+    expect(wrapper.get('[data-testid="chat-retry"]').text()).toBe('重试本轮')
+  })
+
+  it('把逆序返回的并行同名检索结果配回对应查询轨迹', async () => {
+    const fetcher = vi.fn().mockResolvedValue(streamResponse([
+      'event: tool_call_start\n',
+      'data: {"thread_id":"thread-parallel","sequence":1,"name":"search_videos","arguments":{"query":"雨夜街道"}}\n\n',
+      'event: tool_call_start\n',
+      'data: {"thread_id":"thread-parallel","sequence":2,"name":"search_videos","arguments":{"query":"清晨公园"}}\n\n',
+      'event: tool_call_result\n',
+      'data: {"thread_id":"thread-parallel","sequence":3,"name":"search_videos","result":{"ok":true,"data":{"query":"清晨公园","total":2,"results":[]}}}\n\n',
+      'event: tool_call_result\n',
+      'data: {"thread_id":"thread-parallel","sequence":4,"name":"search_videos","result":{"ok":true,"data":{"query":"雨夜街道","total":1,"results":[]}}}\n\n',
+      'event: final_answer\n',
+      `data: ${JSON.stringify({ thread_id: 'thread-parallel', run_id: TEST_RUN_ID, sequence: 5, text: '检索完成' })}\n\n`,
+      'event: done\n',
+      'data: {"thread_id":"thread-parallel","sequence":6}\n\n',
+    ].join('')))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('并行检索两个场景')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    const traces = wrapper.findAll('[data-testid="tool-call"]')
+    expect(traces[0]?.text()).toContain('查询“雨夜街道”')
+    expect(traces[0]?.text()).toContain('已完成，返回 1 项')
+    expect(traces[1]?.text()).toContain('查询“清晨公园”')
+    expect(traces[1]?.text()).toContain('已完成，返回 2 项')
+  })
+
+  it('只停止当前对话回答，保留已有文本且不触发任务取消', async () => {
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    const fetcher = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller
+        },
+      }),
+    } as Response)
+    vi.stubGlobal('fetch', fetcher)
+    const cancelChat = vi.spyOn(chatApi, 'cancel').mockResolvedValue({
+      data: { thread_id: TEST_RUN_ID, cancelled: true },
+    } as Awaited<ReturnType<typeof chatApi.cancel>>)
+    const cancelTask = vi.spyOn(tasksApi, 'cancel')
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('生成较长回答')
+    await input.trigger('keydown', { key: 'Enter' })
+    streamController.enqueue(encodeSseEvent(1, 'text_delta', { delta: '已经生成的内容' }))
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-stop"]').attributes('disabled')).toBeUndefined())
+
+    await wrapper.get('[data-testid="chat-stop"]').trigger('click')
+    await vi.waitFor(() => expect(cancelChat).toHaveBeenCalledWith({ thread_id: TEST_RUN_ID }))
+    expect(cancelTask).not.toHaveBeenCalled()
+
+    streamController.enqueue(encodeSseEvent(2, 'done', { reason: 'cancelled' }))
+    streamController.close()
+    await vi.waitFor(() => {
+      const assistant = wrapper.get('[data-testid="assistant-message"]')
+      expect(assistant.text()).toContain('已经生成的内容')
+      expect(assistant.text()).toContain('已停止')
+    })
+  })
+
+  it('取消能力返回 false 时提示回答已结束或不再可取消', async () => {
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller
+        },
+      }),
+    } as Response))
+    vi.spyOn(chatApi, 'cancel').mockResolvedValue({
+      data: { thread_id: TEST_RUN_ID, cancelled: false },
+    } as Awaited<ReturnType<typeof chatApi.cancel>>)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('测试失效停止')
+    await input.trigger('keydown', { key: 'Enter' })
+    streamController.enqueue(encodeSseEvent(1, 'text_delta', { delta: '回答仍在继续' }))
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-stop"]').attributes('disabled')).toBeUndefined())
+    await wrapper.get('[data-testid="chat-stop"]').trigger('click')
+
+    await vi.waitFor(() => {
+      expect(wrapper.get('[role="alert"]').text()).toContain('回答已经结束或不再可取消')
+      expect(wrapper.get('[data-testid="assistant-message"]').text()).not.toContain('已停止')
+    })
+    streamController.enqueue(encodeSseEvent(2, 'final_answer', {
+      run_id: TEST_RUN_ID,
+      text: '回答正常完成',
+    }))
+    streamController.enqueue(encodeSseEvent(3, 'done', {}))
+    streamController.close()
+  })
+
+  it('失败轮次用同一 message、thread_id 和 run_id 重放且不重复消息或事件', async () => {
+    const interrupted = [
+      `id: thread-retry:${TEST_RUN_ID}:1\n`,
+      'event: text_delta\n',
+      'data: {"thread_id":"thread-retry","sequence":1,"delta":"临时内容"}\n\n',
+    ].join('')
+    const replay = [
+      `id: thread-retry:${TEST_RUN_ID}:1\n`,
+      'event: text_delta\n',
+      'data: {"thread_id":"thread-retry","sequence":1,"delta":"临时内容"}\n\n',
+      `id: thread-retry:${TEST_RUN_ID}:1\n`,
+      'event: text_delta\n',
+      'data: {"thread_id":"thread-retry","sequence":1,"delta":"临时内容"}\n\n',
+      `id: thread-retry:${TEST_RUN_ID}:2\n`,
+      'event: final_answer\n',
+      `data: ${JSON.stringify({
+        thread_id: 'thread-retry',
+        run_id: TEST_RUN_ID,
+        sequence: 2,
+        text: '权威恢复内容',
+      })}\n\n`,
+      `id: thread-retry:${TEST_RUN_ID}:3\n`,
+      'event: done\n',
+      'data: {"thread_id":"thread-retry","sequence":3}\n\n',
+    ].join('')
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(streamResponse(interrupted))
+      .mockResolvedValueOnce(streamResponse(replay))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('恢复这一轮')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-error-kind"]').text()).toBe('网络连接失败'))
+    await wrapper.get('[data-testid="chat-retry"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(String((fetcher.mock.calls[0]?.[1] as RequestInit).body))).toEqual({
+      message: '恢复这一轮',
+      run_id: TEST_RUN_ID,
+      thread_id: TEST_RUN_ID,
+    })
+    expect(JSON.parse(String((fetcher.mock.calls[1]?.[1] as RequestInit).body))).toEqual({
+      message: '恢复这一轮',
+      run_id: TEST_RUN_ID,
+      thread_id: TEST_RUN_ID,
+    })
+    expect(wrapper.findAll('[data-testid="user-message"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="assistant-message"]')).toHaveLength(1)
+    const assistantText = wrapper.get('[data-testid="assistant-message"]').text()
+    expect(assistantText).toContain('权威恢复内容')
+    expect(assistantText).not.toContain('临时内容')
+  })
+
+  it('首个 SSE 事件前网络失败仍用预先建立的 thread_id 安全重试', async () => {
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(completedResponse(TEST_RUN_ID))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('首事件前失败')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-error-kind"]').text()).toBe('网络连接失败'))
+    await wrapper.get('[data-testid="chat-retry"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    const firstRequest = JSON.parse(String((fetcher.mock.calls[0]?.[1] as RequestInit).body))
+    const retryRequest = JSON.parse(String((fetcher.mock.calls[1]?.[1] as RequestInit).body))
+    expect(firstRequest).toEqual({
+      message: '首事件前失败',
+      run_id: TEST_RUN_ID,
+      thread_id: TEST_RUN_ID,
+    })
+    expect(retryRequest).toEqual(firstRequest)
   })
 
   it('空对话工作区没有明显可访问性违规', async () => {

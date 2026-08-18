@@ -57,6 +57,10 @@
           :data-testid="message.role === 'assistant' ? 'assistant-message' : 'user-message'"
         >
           <span class="chat-message-role">{{ message.role === 'user' ? '你' : 'Agent' }}</span>
+          <ChatToolTrace
+            v-if="message.role === 'assistant' && message.toolCalls.length"
+            :tools="message.toolCalls"
+          />
           <p v-if="message.role === 'user'" class="chat-user-copy">{{ message.text }}</p>
           <SafeMarkdown v-else-if="message.text" :source="message.text" />
           <p v-else-if="message.status === 'streaming'" class="chat-generating-copy">正在生成回答</p>
@@ -65,10 +69,33 @@
           <p v-if="message.status === 'incomplete'" class="chat-message-warning">
             {{ message.error || '本轮回答未完整结束。' }}
           </p>
+          <p v-if="message.status === 'cancelled'" class="chat-message-stopped">
+            已停止，已保留生成内容。
+          </p>
+          <div v-if="message.status === 'incomplete'" class="chat-message-recovery">
+            <strong data-testid="chat-error-kind">{{ chat.failureLabel(message.errorKind) }}</strong>
+            <router-link
+              v-if="message.errorKind === 'model_unavailable'"
+              class="chat-recovery-action"
+              :to="{ name: 'Settings', hash: '#chat-provider-settings' }"
+            >
+              检查对话 Provider 设置
+            </router-link>
+            <button
+              v-else-if="chat.canRetry(message)"
+              type="button"
+              class="chat-retry-button"
+              data-testid="chat-retry"
+              @click="chat.retry(message.runId)"
+            >
+              重试本轮
+            </button>
+          </div>
         </article>
       </div>
 
       <p v-if="chat.visibleError" class="chat-run-error" role="alert">{{ chat.visibleError }}</p>
+      <p v-else-if="chat.visibleNotice" class="chat-run-notice" role="status">{{ chat.visibleNotice }}</p>
 
       <form class="chat-composer" aria-label="发送消息" @submit.prevent="submitMessage">
         <label for="chat-message-input">消息</label>
@@ -84,14 +111,26 @@
         />
         <div class="chat-composer-footer">
           <span>{{ chat.isRunning ? '正在接收回答' : '当前会话内会延续上下文' }}</span>
-          <button
-            type="submit"
-            class="chat-send-button"
-            data-testid="chat-send"
-            :disabled="chat.isRunning || !draft.trim()"
-          >
-            {{ chat.isRunning ? '生成中' : '发送' }}
-          </button>
+          <div class="chat-composer-actions">
+            <button
+              v-if="chat.isRunning"
+              type="button"
+              class="chat-stop-button"
+              data-testid="chat-stop"
+              :disabled="!chat.canStop"
+              @click="chat.cancelActive"
+            >
+              {{ chat.isStopping ? '正在停止' : '停止回答' }}
+            </button>
+            <button
+              type="submit"
+              class="chat-send-button"
+              data-testid="chat-send"
+              :disabled="chat.isRunning || !draft.trim()"
+            >
+              {{ chat.isRunning ? '生成中' : '发送' }}
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -102,6 +141,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import SafeMarkdown from '@/components/SafeMarkdown.vue'
+import ChatToolTrace from '@/components/ChatToolTrace.vue'
 import { useChatProviderStatus } from '@/composables/useChatProviderStatus'
 import { useChatStore } from '@/stores/chat'
 import { CHAT_PROVIDER_FIELD_LABELS } from '@/utils/chatProviderSettings'
