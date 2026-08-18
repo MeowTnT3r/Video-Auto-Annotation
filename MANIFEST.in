@@ -1,0 +1,16 @@
+include README.md
+include requirements.txt
+include scripts/smoke_package.ps1
+
+prune .scratch
+prune tests
+prune web/frontend/node_modules
+
+global-exclude .env
+global-exclude .env.*
+global-exclude *.db
+global-exclude *.sqlite
+global-exclude *.sqlite3
+global-exclude *.py[cod]
+global-exclude __pycache__
+global-exclude .pytest_cache

@@ -81,49 +81,76 @@ Video-Auto-Annotation/
 
 ### 前置要求
 
-- Python 3.8 或更高版本
-- Node.js 18+ 和 npm（Web 界面构建需要）
-- FFmpeg（OpenCV 视频处理需要）
-  - Windows：从 [ffmpeg.org](https://ffmpeg.org/download.html) 下载并添加到 PATH
-  - macOS：`brew install ffmpeg`
-  - Linux：`sudo apt-get install ffmpeg`
+- Python 3.10–3.13。
+- FFmpeg（OpenCV 读取部分视频编码时需要）。安装后先在 PowerShell 验证：
 
-### 安装步骤
-
-1. **克隆或导航到项目目录**：
-```bash
-cd Video-Auto-Annotation
+```powershell
+Get-Command python.exe
+Get-Command ffmpeg.exe
+python.exe --version
+ffmpeg.exe -version
 ```
 
-2. **创建虚拟环境**（推荐）：
-```bash
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+- Node.js 18+ 和 npm 仅在从源码构建 Web 前端时需要。使用前先验证：
+
+```powershell
+Get-Command node.exe
+Get-Command npm.cmd
+node.exe --version
+npm.cmd --version
 ```
 
-3. **安装 Python 依赖**：
-```bash
-pip install -r requirements.txt
+### 安装组合
+
+先在项目根目录创建隔离环境。下面的命令不依赖激活脚本：
+
+```powershell
+python.exe -m venv .venv
+& '.\.venv\Scripts\python.exe' -m pip install --upgrade pip
 ```
 
-4. **安装前端依赖并构建**（Web 界面需要）：
-```bash
-cd web/frontend
-npm install
-npm run build
-cd ../..
+`pyproject.toml` 是唯一的 Python 依赖清单。按实际需要选择安装组合：
+
+| 能力 | 安装命令 | 说明 |
+|---|---|---|
+| 核心 CLI | `& '.\.venv\Scripts\python.exe' -m pip install .` | 视频处理、Provider 降级链、`video-annotate` |
+| 知识库 | `& '.\.venv\Scripts\python.exe' -m pip install '.[knowledge]'` | 在核心上增加本地嵌入与 sqlite-vec |
+| Agent | `& '.\.venv\Scripts\python.exe' -m pip install '.[agent]'` | 自动包含知识库依赖 |
+| Web | `& '.\.venv\Scripts\python.exe' -m pip install '.[web]'` | 当前完整 Web 应用，自动包含 Agent 与知识库依赖 |
+| 完整开发环境 | `& '.\.venv\Scripts\python.exe' -m pip install '.[web,dev]'` | 增加构建、测试、覆盖率和静态检查工具 |
+
+`requirements.txt` 只保留为历史兼容入口，等价于可编辑安装完整开发环境；具体包及版本范围只在 `pyproject.toml` 维护。
+
+从源码构建 Web 前端：
+
+```powershell
+Set-Location -LiteralPath 'web\frontend'
+npm.cmd install
+npm.cmd run build
+Set-Location -LiteralPath '..\..'
 ```
 
-5. **配置环境变量**：
+配置环境变量：
 
 在项目根目录创建 `.env` 文件：
 
-```env
+```text
 # AI Model Configuration (MiMo-V2.5)
 MIMO_API_KEY=your_mimo_api_key_here
 MIMO_BASE_URL=https://api.xiaomimimo.com/v1
 MIMO_MODEL=xiaomi/mimo-v2.5
 ```
+
+安装后可在不调用外部模型服务的情况下验证 CLI：
+
+```powershell
+Get-Command video-annotate.exe
+video-annotate.exe --help
+video-annotate.exe --version
+video-annotate.exe --validate-config
+```
+
+若当前 PowerShell 会话尚未包含 `.venv\Scripts`，可直接运行 `& '.\.venv\Scripts\video-annotate.exe'`。
 
 ## 使用方法
 

@@ -7,7 +7,7 @@ name = "video-auto-annotation"
 version = "1.0.0"
 description = "AI-powered video annotation agent using MiMo-V2.5 vision model"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 authors = [
     {name = "StarRailPro"}
 ]
@@ -18,33 +18,52 @@ keywords = ["video", "annotation", "ai", "mimo"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.14"
 dependencies = [
     "opencv-python>=4.8.0",
-    "ffmpeg-python>=0.2.0",
+    "numpy>=1.24.0",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "cryptography>=41.0.0",
     "tqdm>=4.65.0",
     "python-dotenv>=1.0.0",
-    "langgraph==1.2.11",
-    "langgraph-checkpoint-sqlite==3.1.1",
+    "openai>=1.0.0",
+    "sqlalchemy>=2.0.0",
 ]
 
 [project.optional-dependencies]
+knowledge = [
+    "sentence-transformers==5.7.0",
+    "sqlite-vec==0.1.9",
+]
+agent = [
+    "video-auto-annotation[knowledge]",
+    "langgraph==1.2.11",
+    "langgraph-checkpoint-sqlite==3.1.1",
+]
+web = [
+    "video-auto-annotation[agent]",
+    "fastapi>=0.100.0",
+    "uvicorn[standard]>=0.23.0",
+    "python-multipart>=0.0.6",
+    "aiofiles>=23.0.0",
+    "websockets>=11.0",
+    "typing-extensions>=4.8.0",
+]
 dev = [
+    "build>=1.2.0",
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
     "black>=23.0.0",
     "flake8>=6.0.0",
     "mypy>=1.0.0",
+    "tomli>=2.0.0; python_version < '3.11'",
 ]
 
 [project.urls]
@@ -56,14 +75,17 @@ Issues = "https://github.com/StarRailPro/video-auto-annotation/issues"
 [project.scripts]
 video-annotate = "src.video_agent.main:cli"
 
-[tool.setuptools]
-packages = ["src", "src.video_agent", "src.video_agent.core", "src.video_agent.models", "src.video_agent.utils", "src.video_agent.providers"]
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "web*"]
+exclude = ["tests*", "web.frontend*"]
+namespaces = true
 
 [tool.setuptools.package-data]
 "*" = ["*.json", "*.yaml", "*.yml"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "scripts/test_setup.py"]
+testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
