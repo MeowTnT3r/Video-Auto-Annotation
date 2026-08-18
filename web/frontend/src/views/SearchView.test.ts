@@ -697,9 +697,7 @@ describe('知识库检索路由流程', () => {
               end_seconds: 14.5,
               segment_description: '车辆驶过湿润的夜间路口',
               sources: ['vector', 'fts'],
-              recommendation_reason: '夜间氛围与车流节奏符合分镜意图。',
-            } as Partial<KnowledgeSearchResult>),
-          ],
+            })],
           },
         }),
       }),
@@ -719,12 +717,13 @@ describe('知识库检索路由流程', () => {
     expect(wrapper.get('.storyboard-group').text()).toContain('命中分段时间轴')
     expect(wrapper.get('.storyboard-group').text()).toContain('语义召回')
     expect(wrapper.get('.storyboard-group').text()).toContain('关键词召回')
-    expect(wrapper.get('.storyboard-group').text()).toContain('夜间氛围与车流节奏符合分镜意图。')
+    expect(wrapper.get('.storyboard-group').text())
+      .toContain('相关度 0.031；命中分段 8 秒至 14.5 秒，可直接定位使用')
     expect(wrapper.get('[data-testid="storyboard-query"]').text()).toBe('夜间车流')
     expect(wrapper.get('[data-testid="script-final-summary"]').text()).toContain('夜间车流素材可用于开场')
   })
 
-  it('同一素材只在相关度最高的分镜重点展示并跨分镜复用详情缓存', async () => {
+  it('同一素材按相关度和分段可用性选择重点分镜并复用详情缓存', async () => {
     const repeatedCandidate = (query: string, relevance: number, granularity: 'video' | 'segment') => videoHit({
       file_name: 'shared-night.mp4',
       granularity,
@@ -742,11 +741,8 @@ describe('知识库检索路由流程', () => {
         result: materialResult('夜间车流', {
           data: {
             query: '夜间车流',
-            total: 2,
-            results: [
-              repeatedCandidate('车辆驶过夜间路口', 0.92, 'segment'),
-              repeatedCandidate('夜间城市道路', 0.81, 'video'),
-            ],
+            total: 1,
+            results: [repeatedCandidate('夜间城市道路', 0.8, 'video')],
           },
         }),
       }),
@@ -756,7 +752,7 @@ describe('知识库检索路由流程', () => {
           data: {
             query: '城市转场',
             total: 1,
-            results: [repeatedCandidate('城市灯光转场', 0.74, 'segment')],
+            results: [repeatedCandidate('城市灯光转场', 0.8, 'segment')],
           },
         }),
       }),
@@ -773,13 +769,43 @@ describe('知识库检索路由流程', () => {
       group.get('[data-testid="storyboard-query"]').text(),
       group,
     ]))
-    expect(groupsByQuery['夜间车流']?.findAll('.search-result')).toHaveLength(1)
-    expect(groupsByQuery['夜间车流']?.text()).toContain('视频级命中')
-    expect(groupsByQuery['夜间车流']?.text()).toContain('分段级命中')
-    expect(groupsByQuery['城市转场']?.findAll('.search-result')).toHaveLength(0)
-    expect(groupsByQuery['城市转场']?.text()).toContain('已在「夜间车流」分镜重点推荐')
+    expect(groupsByQuery['夜间车流']?.findAll('.search-result')).toHaveLength(0)
+    expect(groupsByQuery['夜间车流']?.text()).toContain('已在「城市转场」分镜重点推荐')
+    expect(groupsByQuery['城市转场']?.findAll('.search-result')).toHaveLength(1)
+    expect(groupsByQuery['城市转场']?.text()).toContain('分段级命中')
+    expect(groupsByQuery['城市转场']?.text()).not.toContain('视频级命中')
     expect(annotationsApi.get).toHaveBeenCalledOnce()
     expect(annotationsApi.get).toHaveBeenCalledWith(42)
+  })
+
+  it('每个分镜只富化与最终总结一致的前三个重点候选', async () => {
+    const candidates = [50, 51, 52, 53].map((annotationId, index) => videoHit({
+      annotation_id: annotationId,
+      file_name: `candidate-${annotationId}.mp4`,
+      relevance: 0.9 - index * 0.1,
+    }))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse([
+      encodeSseEvent(1, 'tool_call_start', { name: 'search_videos', arguments: { query: '城市夜景' } }),
+      encodeSseEvent(2, 'tool_call_result', {
+        name: 'search_videos',
+        result: materialResult('城市夜景', {
+          data: { query: '城市夜景', total: candidates.length, results: candidates },
+        }),
+      }),
+      encodeSseEvent(3, 'done', {}),
+    ])))
+
+    const { wrapper } = await mountSearch('/search?mode=match')
+    await wrapper.get('textarea[name="script"]').setValue('城市夜景')
+    await wrapper.get('form[aria-label="脚本匹配输入"]').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.findAll('.storyboard-group .search-result')).toHaveLength(3)
+    expect(wrapper.text()).toContain('candidate-50.mp4')
+    expect(wrapper.text()).toContain('candidate-52.mp4')
+    expect(wrapper.text()).not.toContain('candidate-53.mp4')
+    expect(annotationsApi.get).toHaveBeenCalledTimes(3)
+    expect(annotationsApi.get).not.toHaveBeenCalledWith(53)
   })
 
   it('候选富化局部失败与缺失关键帧不会清空其他分镜结果', async () => {

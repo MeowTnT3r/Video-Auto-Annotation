@@ -184,7 +184,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     detailLoading,
     detailErrors,
     search,
-    loadAnnotationDetail,
+    loadAnnotationRecordDetail: loadAnnotationDetail,
     cancel,
     reset,
     retryAnnotationDetail,

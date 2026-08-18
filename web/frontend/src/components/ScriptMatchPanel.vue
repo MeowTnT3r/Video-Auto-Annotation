@@ -125,30 +125,18 @@ import VideoResultCard from '@/components/VideoResultCard.vue'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import {
   useScriptMatchStore,
-  type ScriptMatchCandidate,
   type StoryboardQueryStatus,
 } from '@/stores/scriptMatch'
-import type { GroupedKnowledgeSearchResult } from '@/types'
+import {
+  buildScriptCandidatePresentations,
+  type ScriptCandidatePresentation,
+} from '@/utils/scriptCandidatePresentation'
 
 const store = useScriptMatchStore()
 const knowledgeStore = useKnowledgeStore()
 const route = useRoute()
 const scriptDraft = ref('')
 const scriptError = ref('')
-
-interface CandidateCard {
-  result: GroupedKnowledgeSearchResult
-  recommendationReason?: string
-}
-
-interface DuplicateCandidate extends CandidateCard {
-  featuredQuery: string
-}
-
-interface CandidatePresentation {
-  featured: CandidateCard[]
-  duplicates: DuplicateCandidate[]
-}
 
 const runStatus = computed(() => ({
   idle: '',
@@ -176,65 +164,19 @@ function storyboardStatus(status: StoryboardQueryStatus) {
   }[status]
 }
 
-function groupCandidates(candidates: ScriptMatchCandidate[]): CandidateCard[] {
-  const grouped = new Map<number, CandidateCard>()
-  for (const candidate of candidates) {
-    const existing = grouped.get(candidate.annotation_id)
-    if (!existing) {
-      grouped.set(candidate.annotation_id, {
-        result: {
-          annotationId: candidate.annotation_id,
-          fileName: candidate.file_name,
-          relevance: candidate.relevance,
-          sources: [...candidate.sources],
-          hits: [candidate],
-        },
-        recommendationReason: candidate.recommendation_reason,
-      })
-      continue
-    }
-    existing.result.hits.push(candidate)
-    existing.result.sources = Array.from(new Set([...existing.result.sources, ...candidate.sources]))
-    if (candidate.relevance > existing.result.relevance) {
-      existing.result.relevance = candidate.relevance
-      existing.recommendationReason = candidate.recommendation_reason
-    }
-  }
-  return Array.from(grouped.values()).sort((left, right) => right.result.relevance - left.result.relevance)
-}
+const candidatePresentations = computed(() => buildScriptCandidatePresentations(store.groups))
 
-const candidatePresentations = computed(() => {
-  const featuredQueries = new Map<number, { query: string; relevance: number }>()
-  for (const group of store.groups) {
-    for (const candidate of group.results) {
-      const current = featuredQueries.get(candidate.annotation_id)
-      if (!current || candidate.relevance > current.relevance) {
-        featuredQueries.set(candidate.annotation_id, { query: group.query, relevance: candidate.relevance })
-      }
-    }
-  }
-
-  const presentations = new Map<string, CandidatePresentation>()
-  for (const group of store.groups) {
-    const presentation: CandidatePresentation = { featured: [], duplicates: [] }
-    for (const candidate of groupCandidates(group.results)) {
-      const featuredQuery = featuredQueries.get(candidate.result.annotationId)?.query ?? group.query
-      if (featuredQuery === group.query) presentation.featured.push(candidate)
-      else presentation.duplicates.push({ ...candidate, featuredQuery })
-    }
-    presentations.set(group.query, presentation)
-  }
-  return presentations
-})
-
-function candidatePresentation(query: string): CandidatePresentation {
+function candidatePresentation(query: string): ScriptCandidatePresentation {
   return candidatePresentations.value.get(query) ?? { featured: [], duplicates: [] }
 }
 
 watch(
-  () => store.groups.flatMap((group) => group.results.map((candidate) => candidate.annotation_id)),
-  (annotationIds) => {
-    for (const annotationId of new Set(annotationIds)) void knowledgeStore.loadAnnotationDetail(annotationId)
+  () => Array.from(candidatePresentations.value.values())
+    .flatMap((presentation) => presentation.featured.map((candidate) => candidate.result.annotationId)),
+  (annotationRecordIds) => {
+    for (const annotationRecordId of new Set(annotationRecordIds)) {
+      void knowledgeStore.loadAnnotationRecordDetail(annotationRecordId)
+    }
   },
   { immediate: true },
 )
