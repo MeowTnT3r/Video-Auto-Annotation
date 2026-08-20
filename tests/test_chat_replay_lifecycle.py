@@ -315,6 +315,7 @@ def test_run_output_capacity_returns_bounded_error_replay(agent_client) -> None:
     assert response.status_code == 200
     assert "超过可保留的流式输出上限" in response.text
     assert "event: final_answer" not in response.text
+    assert '"reason":"cancelled"' not in response.text
     assert replay.text == response.text
     assert len(replay.text) < 10_000
 
@@ -341,3 +342,7 @@ def test_run_registry_close_joins_owned_replay_producers() -> None:
 
     assert not closer.is_alive()
     assert finished.is_set()
+    with pytest.raises(RuntimeError, match="registry is closing"):
+        runs.start_worker(lambda: None, "late-producer")
+    with runs.track("late-thread") as cancellation:
+        assert cancellation.is_set()

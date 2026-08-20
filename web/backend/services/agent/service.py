@@ -186,7 +186,10 @@ def bound_model_prompt(prompt: str, limit: int = MAX_MODEL_CONTEXT_CHARS) -> str
     if len(prompt) <= limit:
         return prompt
     prefix = f"{MODEL_PROMPT_TRUNCATION_NOTICE}\n"
-    bounded = prefix + prompt[-max(0, limit - len(prefix)) :]
+    if limit <= len(prefix):
+        bounded = prefix[:limit]
+    else:
+        bounded = prefix + prompt[-(limit - len(prefix)) :]
     logger.info(
         "agent_model_prompt_truncated",
         extra={

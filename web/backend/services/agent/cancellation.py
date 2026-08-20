@@ -167,13 +167,17 @@ class AgentRunRegistry:
         self._lock = Lock()
         self._runs: dict[str, set[Event]] = {}
         self._workers: set[Thread] = set()
+        self._closing = False
         self._pool = _ProviderWorkerPool()
 
     @contextmanager
     def track(self, thread_id: str) -> Iterator[Event]:
         cancellation = _ManagedCancellation(self._pool)
         with self._lock:
-            self._runs.setdefault(thread_id, set()).add(cancellation)
+            if self._closing:
+                cancellation.set()
+            else:
+                self._runs.setdefault(thread_id, set()).add(cancellation)
         try:
             yield cancellation
         finally:
@@ -205,13 +209,16 @@ class AgentRunRegistry:
 
         worker = Thread(target=run, name=name, daemon=True)
         with self._lock:
+            if self._closing:
+                raise RuntimeError("Agent run registry is closing")
             self._workers.add(worker)
-        worker.start()
+            worker.start()
         return worker
 
     def close(self) -> None:
         """Cancel active runs and release queued Provider work during app shutdown."""
         with self._lock:
+            self._closing = True
             runs = tuple(
                 cancellation for thread_runs in self._runs.values() for cancellation in thread_runs
             )

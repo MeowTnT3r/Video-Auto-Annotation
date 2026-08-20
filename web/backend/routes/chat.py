@@ -322,6 +322,7 @@ def chat(
         answer_chars = 0
         successful = True
         completed = False
+        capacity_exhausted = False
 
         try:
             with runs.track(thread_id) as cancellation:
@@ -349,6 +350,7 @@ def chat(
                             or proposed_answer_chars > MAX_CHAT_RUN_ANSWER_CHARS
                             or replay_chars + len(item_event) > MAX_CHAT_RUN_REPLAY_CHARS
                         ):
+                            capacity_exhausted = True
                             cancellation.set()
                             successful = False
                             sequence += 1
@@ -400,7 +402,7 @@ def chat(
                     publish(error_event)
                 except AgentGenerationCancelled:
                     cancellation.set()
-                cancelled = cancellation.is_set()
+                cancelled = cancellation.is_set() and not capacity_exhausted
 
             terminal_events: list[str] = []
             if successful and not cancelled:
@@ -438,7 +440,11 @@ def chat(
             publish(producer_done)
 
     def events() -> Iterator[str]:
-        runs.start_worker(produce_events, name=f"chat-run-{run_id}")
+        try:
+            runs.start_worker(produce_events, name=f"chat-run-{run_id}")
+        except RuntimeError:
+            replays.abandon(thread_id, run_id)
+            raise
         while True:
             event = event_queue.get()
             if event is producer_done:
