@@ -15,6 +15,11 @@ from sqlalchemy.orm import Session
 from typing_extensions import NotRequired
 
 from ..database import get_db
+from ..component_status import (
+    AGENT_RUNTIME_UNAVAILABLE,
+    AGENT_STATE_UNAVAILABLE,
+    ComponentReason,
+)
 from ..schemas import ChatCancelRequest, ChatCancelResponse, ChatRequest
 from ..services.agent import (
     AgentRunRegistry,
@@ -191,24 +196,47 @@ class ChatRunReplayStore:
             self._connection.close()
 
 
+def _require_agent_resource(
+    request: Request,
+    attribute: str,
+    unavailable_reason: ComponentReason,
+) -> object:
+    resource = getattr(request.app.state, attribute, None)
+    if resource is None:
+        raise HTTPException(status_code=503, detail=unavailable_reason)
+    return resource
+
+
 def get_agent_checkpointer(request: Request) -> AgentStateCheckpointer:
     """Return the process-wide checkpointer from the app lifespan state."""
-    return cast(AgentStateCheckpointer, request.app.state.agent_checkpointer)
+    return cast(
+        AgentStateCheckpointer,
+        _require_agent_resource(request, "agent_checkpointer", AGENT_RUNTIME_UNAVAILABLE),
+    )
 
 
 def get_agent_store(request: Request) -> LongTermMemoryStore:
     """Return the process-wide long-term memory store from the app lifespan state."""
-    return cast(LongTermMemoryStore, request.app.state.agent_store)
+    return cast(
+        LongTermMemoryStore,
+        _require_agent_resource(request, "agent_store", AGENT_RUNTIME_UNAVAILABLE),
+    )
 
 
 def get_agent_run_registry(request: Request) -> AgentRunRegistry:
     """Return the process-wide registry shared by chat and cancellation requests."""
-    return cast(AgentRunRegistry, request.app.state.agent_run_registry)
+    return cast(
+        AgentRunRegistry,
+        _require_agent_resource(request, "agent_run_registry", AGENT_RUNTIME_UNAVAILABLE),
+    )
 
 
 def get_chat_run_replay_store(request: Request) -> ChatRunReplayStore:
     """Return the process-wide completed-run replay store."""
-    return cast(ChatRunReplayStore, request.app.state.chat_run_replay_store)
+    return cast(
+        ChatRunReplayStore,
+        _require_agent_resource(request, "chat_run_replay_store", AGENT_STATE_UNAVAILABLE),
+    )
 
 
 def get_agent_service(

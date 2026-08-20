@@ -1,6 +1,7 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,18 +15,36 @@ from .models import Task, VideoAnnotationRecord, Tag, Setting
 from .services.ws_manager import ws_manager
 from .services.keyframe_assets import reconcile_staged_deletions
 from .request_origin import RequestOriginProtectionMiddleware
-from .services.agent import (
-    AgentRunRegistry,
-    create_agent_checkpointer,
-    create_long_term_memory_store,
-    get_agent_state_path,
+from .component_status import (
+    AGENT_DEPENDENCIES_UNAVAILABLE,
+    AGENT_RUNTIME_UNAVAILABLE,
+    AGENT_STATE_UNAVAILABLE,
+    PROVIDER_CONFIGURATION_UNAVAILABLE,
+    ComponentStatuses,
+    component_state,
+    readiness_status,
 )
+from .services.provider_registry import ProviderConfigError, create_fallback_runner
 from .routes.tags import router as tags_router
 from .routes.tasks import router as tasks_router
 from .routes.annotations import router as annotations_router
 from .routes.settings import router as settings_router
 from .routes.knowledge import router as knowledge_router
-from .routes.chat import ChatRunReplayStore, router as chat_router
+
+try:
+    from .services.agent import (
+        AgentRunRegistry,
+        create_agent_checkpointer,
+        create_long_term_memory_store,
+        get_agent_state_path,
+    )
+    from .routes.chat import ChatRunReplayStore, router as chat_router
+except ModuleNotFoundError:
+    from .routes.chat_unavailable import router as chat_router
+
+    _AGENT_IMPORT_AVAILABLE = False
+else:
+    _AGENT_IMPORT_AVAILABLE = True
 
 logger = logging.getLogger(__name__)
 install_sensitive_logging_filter()
@@ -46,11 +65,97 @@ CORS_ALLOWED_ORIGINS = [
 ] or _DEFAULT_CORS_ORIGINS
 
 
+def _close_optional(resource) -> None:
+    if resource is not None:
+        try:
+            resource.close()
+        except Exception:
+            logger.exception("Failed to close an optional Agent resource")
+
+
+def _initialize_optional_agent_components(app: FastAPI) -> None:
+    """Initialize Chat/Agent state without crossing the core startup boundary."""
+    if not _AGENT_IMPORT_AVAILABLE:
+        app.state.agent_checkpointer = None
+        app.state.agent_store = None
+        app.state.agent_run_registry = None
+        app.state.chat_run_replay_store = None
+        app.state.component_statuses["agent"] = component_state(
+            "unavailable", required=False, reason=AGENT_DEPENDENCIES_UNAVAILABLE
+        )
+        app.state.component_statuses["replay"] = component_state(
+            "unavailable", required=False, reason=AGENT_DEPENDENCIES_UNAVAILABLE
+        )
+        logger.warning("Optional Agent dependencies are unavailable; Chat is degraded")
+        return
+
+    checkpointer = None
+    store = None
+    registry = None
+    try:
+        checkpointer = create_agent_checkpointer()
+        checkpointer.saver
+        store = create_long_term_memory_store()
+        store.store
+        registry = AgentRunRegistry()
+    except Exception:
+        logger.exception("Optional Agent runtime initialization failed; Chat is degraded")
+        _close_optional(registry)
+        _close_optional(store)
+        _close_optional(checkpointer)
+        app.state.agent_checkpointer = None
+        app.state.agent_store = None
+        app.state.agent_run_registry = None
+        app.state.component_statuses["agent"] = component_state(
+            "unavailable", required=False, reason=AGENT_RUNTIME_UNAVAILABLE
+        )
+    else:
+        app.state.agent_checkpointer = checkpointer
+        app.state.agent_store = store
+        app.state.agent_run_registry = registry
+        app.state.component_statuses["agent"] = component_state("ready", required=False)
+
+    replay_store = None
+    try:
+        replay_store = ChatRunReplayStore(get_agent_state_path())
+    except Exception:
+        logger.exception("Optional Chat replay initialization failed; Chat is degraded")
+        _close_optional(replay_store)
+        app.state.chat_run_replay_store = None
+        app.state.component_statuses["replay"] = component_state(
+            "unavailable", required=False, reason=AGENT_STATE_UNAVAILABLE
+        )
+    else:
+        app.state.chat_run_replay_store = replay_store
+        app.state.component_statuses["replay"] = component_state("ready", required=False)
+
+
+def _provider_configuration_is_ready() -> bool:
+    """Validate the authoritative visual Provider chain without network traffic."""
+    from .database import SessionLocal as current_session_local
+
+    db = current_session_local()
+    try:
+        create_fallback_runner(db)
+    except ProviderConfigError:
+        return False
+    finally:
+        db.close()
+    return True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     install_sensitive_logging_filter()
-    logger.info("Initializing database...")
+    app.state.component_statuses = {
+        "core_database": component_state("initializing", required=True),
+        "provider_configuration": component_state("initializing", required=True),
+        "agent": component_state("initializing", required=False),
+        "replay": component_state("initializing", required=False),
+    }
+    logger.info("Initializing core database...")
     init_db()
+    app.state.component_statuses["core_database"] = component_state("ready", required=True)
     from .database import SessionLocal as current_session_local
 
     recovery_db = current_session_local()
@@ -62,21 +167,24 @@ async def lifespan(app: FastAPI):
     finally:
         recovery_db.close()
     _init_default_data()
-    agent_checkpointer = create_agent_checkpointer()
-    agent_store = create_long_term_memory_store()
-    app.state.agent_checkpointer = agent_checkpointer
-    app.state.agent_store = agent_store
-    app.state.agent_run_registry = AgentRunRegistry()
-    chat_run_replay_store = ChatRunReplayStore(get_agent_state_path())
-    app.state.chat_run_replay_store = chat_run_replay_store
-    logger.info("Database initialized successfully")
+    if _provider_configuration_is_ready():
+        app.state.component_statuses["provider_configuration"] = component_state(
+            "ready", required=True
+        )
+        logger.info("Core database and Provider configuration initialized successfully")
+    else:
+        app.state.component_statuses["provider_configuration"] = component_state(
+            "unavailable", required=True, reason=PROVIDER_CONFIGURATION_UNAVAILABLE
+        )
+        logger.warning("Provider configuration is unavailable; readiness will reject traffic")
+    _initialize_optional_agent_components(app)
     try:
         yield
     finally:
-        app.state.agent_run_registry.close()
-        agent_checkpointer.close()
-        agent_store.close()
-        chat_run_replay_store.close()
+        _close_optional(app.state.agent_run_registry)
+        _close_optional(app.state.agent_checkpointer)
+        _close_optional(app.state.agent_store)
+        _close_optional(app.state.chat_run_replay_store)
     logger.info("Shutting down...")
 
 
@@ -212,8 +320,27 @@ def _init_default_data():
 
 
 @app.get("/api/health")
-async def health_check():
-    return {"status": "healthy", "message": "Video Annotation API is running"}
+async def health_check(request: Request):
+    return _readiness_response(request.app)
+
+
+@app.get("/api/health/live")
+async def liveness_check():
+    return {"status": "alive"}
+
+
+@app.get("/api/health/ready")
+async def readiness_check(request: Request):
+    return _readiness_response(request.app)
+
+
+def _readiness_response(target_app: FastAPI) -> JSONResponse:
+    components: ComponentStatuses = target_app.state.component_statuses
+    status = readiness_status(components)
+    return JSONResponse(
+        status_code=503 if status == "not_ready" else 200,
+        content={"status": status, "components": components},
+    )
 
 
 @app.get("/api")

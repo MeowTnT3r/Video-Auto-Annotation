@@ -142,3 +142,4 @@ def _ensure_schema(target_engine):
             logger.info("Migrated video_annotations: added 'keyframes' column")
     except Exception as e:
         logger.error(f"Schema migration check failed: {e}")
+        raise
