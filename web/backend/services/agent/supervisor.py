@@ -8,6 +8,7 @@ sub-agents (function-calling loops over thin business-capability wrappers).
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Hashable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, TypedDict, cast
@@ -26,14 +27,19 @@ from .service import (
     messages_to_prompt,
     stream_model_reply,
 )
-from .checkpoint import prune_thread_checkpoints
 from .material_matching import build_material_matching_subgraph
 from .store import recall_memories
 from .task_tools import ToolSpec
 from .tool_execution import execute_tool_with_events
 
+logger = logging.getLogger(__name__)
+
 #: 任务工具循环的安全阀：连续调用超过该次数后直接收束，防止模型空转。
 MAX_TOOL_STEPS = 6
+MAX_MODEL_CONTEXT_CHARS = 32_000
+MAX_TOOL_RESULT_CONTEXT_CHARS = 4_000
+TOOL_RESULT_TRUNCATION_NOTICE = "[工具结果已按上下文预算截断]"
+OLDER_TOOL_RESULTS_TRUNCATION_NOTICE = "[较早工具结果已按上下文预算截断]"
 
 SUPERVISOR_SYSTEM_PROMPT = (
     "你是视频标注系统的消息路由器。判断用户最新消息的意图："
@@ -179,6 +185,47 @@ def _render_tool_result(name: str, result: dict[str, Any]) -> str:
     return f"工具 {name} 调用失败：{error}"
 
 
+def _bounded_tool_prompt(
+    base_prompt: str,
+    tool_results: list[str],
+    rendered_result: str,
+) -> tuple[str, list[str]]:
+    """Retain current intent and the newest tool result inside one prompt budget."""
+    if len(rendered_result) > MAX_TOOL_RESULT_CONTEXT_CHARS:
+        rendered_result = (
+            rendered_result[: MAX_TOOL_RESULT_CONTEXT_CHARS - len(TOOL_RESULT_TRUNCATION_NOTICE)]
+            + TOOL_RESULT_TRUNCATION_NOTICE
+        )
+    retained = [*tool_results, rendered_result]
+    omitted = False
+    while len(retained) > 1:
+        candidate = "\n\n".join([base_prompt, *retained])
+        if len(candidate) <= MAX_MODEL_CONTEXT_CHARS:
+            return candidate, retained
+        retained.pop(0)
+        omitted = True
+
+    parts = [base_prompt]
+    if omitted:
+        parts.append(OLDER_TOOL_RESULTS_TRUNCATION_NOTICE)
+    available = MAX_MODEL_CONTEXT_CHARS - len("\n\n".join(parts)) - 2
+    latest = retained[0]
+    if len(latest) > available:
+        latest = latest[: max(0, available - len(TOOL_RESULT_TRUNCATION_NOTICE))]
+        latest += TOOL_RESULT_TRUNCATION_NOTICE
+    parts.append(latest)
+    prompt = "\n\n".join(parts)
+    if omitted or latest != retained[0]:
+        logger.info(
+            "agent_tool_context_truncated",
+            extra={
+                "retained_tool_result_count": len(retained),
+                "model_context_character_limit": MAX_MODEL_CONTEXT_CHARS,
+            },
+        )
+    return prompt, retained
+
+
 def _render_citations(results: Sequence[dict[str, Any]]) -> str:
     """Deterministic source-citation footer derived from actual search hits."""
     if not results:
@@ -225,6 +272,8 @@ def _run_tool_loop(
     steps = 0
     memory_writes = 0
     results: list[tuple[str, dict[str, Any]]] = []
+    base_prompt = prompt
+    prompt_tool_results: list[str] = []
     while steps < MAX_TOOL_STEPS:
         calls = invoke_chat_model(
             lambda: model.choose_tool(prompt, list(tools.specs), system_prompt)
@@ -252,7 +301,11 @@ def _run_tool_loop(
                 writer=writer,
             )
             results.append((call.name, result))
-            prompt = f"{prompt}\n\n{_render_tool_result(call.name, safe_result)}"
+            prompt, prompt_tool_results = _bounded_tool_prompt(
+                base_prompt,
+                prompt_tool_results,
+                _render_tool_result(call.name, safe_result),
+            )
             if memory_limit_reached:
                 break
         steps += 1
@@ -431,14 +484,4 @@ def build_supervisor_agent_service(
     builder.add_edge("search_agent", END)
     builder.add_edge("material_agent", END)
     builder.add_edge("settings_agent", END)
-    checkpoint_pruner: Callable[[str], None] | None = None
-    if checkpointer is not None:
-
-        def prune_checkpoints(thread_id: str) -> None:
-            prune_thread_checkpoints(checkpointer, thread_id)
-
-        checkpoint_pruner = prune_checkpoints
-    return AgentService(
-        builder.compile(checkpointer=checkpointer),
-        checkpoint_pruner=checkpoint_pruner,
-    )
+    return AgentService(builder.compile(checkpointer=checkpointer), checkpointer=checkpointer)

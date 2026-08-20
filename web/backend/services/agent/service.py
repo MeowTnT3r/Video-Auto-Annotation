@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import logging
 from threading import Event
-from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict
+from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
@@ -57,7 +57,7 @@ def _translate_chat_model_errors() -> Iterator[None]:
 def invoke_chat_model(operation: Callable[[], ModelResult]) -> ModelResult:
     """Run one non-streaming Provider operation under the Agent error contract."""
     with _translate_chat_model_errors():
-        return run_cancellable(operation)
+        return cast(ModelResult, run_cancellable(operation))
     raise AssertionError("unreachable")
 
 
@@ -129,9 +129,9 @@ class ConversationState(TypedDict):
 class AgentService:
     """Runs the conversation graph and exposes its ordered response deltas."""
 
-    def __init__(self, graph, checkpoint_pruner: Callable[[str], None] | None = None) -> None:
+    def __init__(self, graph, checkpointer=None) -> None:
         self._graph = graph
-        self._checkpoint_pruner = checkpoint_pruner
+        self._checkpointer = checkpointer
 
     def stream_reply(
         self,
@@ -148,15 +148,17 @@ class AgentService:
                 stream_mode="custom",
             )
         )
-        while True:
-            with cancellation_scope(cancellation):
-                try:
-                    item = next(stream)
-                except StopIteration:
-                    if self._checkpoint_pruner is not None:
-                        self._checkpoint_pruner(thread_id)
-                    return
-            yield item
+        try:
+            while True:
+                with cancellation_scope(cancellation):
+                    try:
+                        item = next(stream)
+                    except StopIteration:
+                        return
+                yield item
+        finally:
+            if self._checkpointer is not None:
+                prune_thread_checkpoints(self._checkpointer, thread_id)
 
 
 def messages_to_prompt(messages: list[ChatTurn]) -> str:
@@ -213,14 +215,4 @@ def build_agent_service(
     builder.add_node("respond", respond)
     builder.add_edge(START, "respond")
     builder.add_edge("respond", END)
-    checkpoint_pruner: Callable[[str], None] | None = None
-    if checkpointer is not None:
-
-        def prune_checkpoints(thread_id: str) -> None:
-            prune_thread_checkpoints(checkpointer, thread_id)
-
-        checkpoint_pruner = prune_checkpoints
-    return AgentService(
-        builder.compile(checkpointer=checkpointer),
-        checkpoint_pruner=checkpoint_pruner,
-    )
+    return AgentService(builder.compile(checkpointer=checkpointer), checkpointer=checkpointer)

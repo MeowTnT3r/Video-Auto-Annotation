@@ -158,12 +158,14 @@ export async function streamChat(
   request: ChatRequest,
   onEvent: ChatEventHandler,
   fetcher: typeof fetch = fetch,
+  lastEventId?: string,
 ): Promise<ChatStreamResult> {
   const response = await fetcher('/api/chat', {
     method: 'POST',
     headers: {
       Accept: 'text/event-stream',
       'Content-Type': 'application/json',
+      ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
     },
     body: JSON.stringify(request),
   })

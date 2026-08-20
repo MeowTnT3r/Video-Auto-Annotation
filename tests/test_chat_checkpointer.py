@@ -1,11 +1,14 @@
 """Checkpointer persistence and HTTP-visible conversation memory tests."""
 
+import pytest
+
 from web.backend.database import DB_PATH
 from web.backend.services.agent import (
     DEFAULT_AGENT_STATE_PATH,
     MAX_CONVERSATION_CHECKPOINTS_PER_THREAD,
     MAX_CONVERSATION_CONTEXT_CHARS,
     MAX_CONVERSATION_CONTEXT_MESSAGES,
+    ChatModelUnavailableError,
     build_agent_service,
     create_agent_checkpointer,
 )
@@ -59,6 +62,28 @@ def test_checkpointer_creates_database_lazily_on_first_run(tmp_path) -> None:
         }
         assert "checkpoints" in tables_after
         assert "writes" in tables_after
+    finally:
+        checkpointer.close()
+
+
+def test_failed_runs_still_keep_checkpoint_history_bounded(tmp_path) -> None:
+    class FailingModel:
+        def stream(self, prompt: str):
+            raise ConnectionError("provider unavailable")
+            yield
+
+    checkpointer = create_agent_checkpointer(tmp_path / "failed-context.db")
+    try:
+        service = build_agent_service(FailingModel(), checkpointer=checkpointer.saver)
+        for _index in range(MAX_CONVERSATION_CONTEXT_MESSAGES + 4):
+            with pytest.raises(ChatModelUnavailableError):
+                list(service.stream_reply("合法但失败的轮次", "thread-failed"))
+
+        checkpoint_count = checkpointer.saver.conn.execute(
+            "SELECT COUNT(*) FROM checkpoints WHERE thread_id = ?",
+            ("thread-failed",),
+        ).fetchone()[0]
+        assert checkpoint_count <= MAX_CONVERSATION_CHECKPOINTS_PER_THREAD
     finally:
         checkpointer.close()
 

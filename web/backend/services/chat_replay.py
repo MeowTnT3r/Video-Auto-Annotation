@@ -80,7 +80,7 @@ class ChatRunReplayStore:
         clock: Callable[[], float] = time,
     ) -> None:
         self._lock = Lock()
-        self._active: dict[tuple[str, str], str] = {}
+        self._active_message_digests: dict[tuple[str, str], str] = {}
         self._policy = policy or ReplayRetentionPolicy.from_environment()
         self._clock = clock
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -165,21 +165,21 @@ class ChatRunReplayStore:
                 if expired[0] != message_digest:
                     raise ValueError("run_id 已用于另一条消息。")
                 raise ChatReplayExpiredError("此前回放已过期或被清理，请发起新的运行。")
-            if key in self._active:
+            if key in self._active_message_digests:
                 raise ValueError("相同 run_id 的对话运行仍在进行中。")
-            if len(self._active) >= self._policy.max_active_runs:
+            if len(self._active_message_digests) >= self._policy.max_active_runs:
                 logger.warning(
                     "chat_replay_active_capacity_rejected",
-                    extra={"active_run_count": len(self._active)},
+                    extra={"active_run_count": len(self._active_message_digests)},
                 )
                 raise ChatReplayCapacityError("当前对话运行过多，请稍后重试。")
-            self._active[key] = message_digest
+            self._active_message_digests[key] = message_digest
         return None
 
     def complete(self, thread_id: str, run_id: str, message: str, events: list[str]) -> None:
         key = (thread_id, run_id)
         with self._lock:
-            self._active.pop(key, None)
+            self._active_message_digests.pop(key, None)
             self._connection.execute(
                 """
                 INSERT INTO chat_run_replays (
@@ -200,7 +200,7 @@ class ChatRunReplayStore:
 
     def abandon(self, thread_id: str, run_id: str) -> None:
         with self._lock:
-            self._active.pop((thread_id, run_id), None)
+            self._active_message_digests.pop((thread_id, run_id), None)
 
     def cleanup(self) -> int:
         """Idempotently enforce retention without touching in-flight runs."""

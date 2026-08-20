@@ -1,6 +1,7 @@
 """Supervisor graph-boundary tests: intent routing and the tool-calling loop."""
 
 from web.backend.services.agent import (
+    MAX_MODEL_CONTEXT_CHARS,
     ToolCall,
     build_supervisor_agent_service,
     create_agent_checkpointer,
@@ -85,9 +86,7 @@ def test_supervisor_passes_tool_failure_to_result_and_answer() -> None:
         ],
         answers=[["任务 999 不存在，请确认任务编号后重试。"]],
     )
-    tools = StubToolSet(
-        {"get_task": {"ok": False, "error": "任务 999 不存在。"}}
-    )
+    tools = StubToolSet({"get_task": {"ok": False, "error": "任务 999 不存在。"}})
     service = build_supervisor_agent_service(model, tools)
 
     items = list(service.stream_reply("查询任务 999 的状态", "thread-fail"))
@@ -129,6 +128,23 @@ def test_task_agent_bounds_repeated_tool_calls() -> None:
     text_items = [item for item in items if isinstance(item, str)]
     assert text_items == ["抱歉，任务操作连续多次调用工具仍未完成，请稍后重试。"]
     assert len(model.choose_prompts) < len(scripted_calls)
+
+
+def test_tool_results_are_bounded_without_dropping_current_user_intent() -> None:
+    model = ScriptedSupervisorModel(
+        routes=["task"],
+        tool_calls=[[ToolCall("get_task", {"task_id": 1})], []],
+        answers=[["完成"]],
+    )
+    tools = StubToolSet({"get_task": {"ok": True, "data": {"description": "结果" * 50_000}}})
+    service = build_supervisor_agent_service(model, tools)
+
+    list(service.stream_reply("必须保留的当前用户意图", "thread-large-tool"))
+
+    final_prompt = model.stream_prompts[0]
+    assert len(final_prompt) <= MAX_MODEL_CONTEXT_CHARS
+    assert "必须保留的当前用户意图" in final_prompt
+    assert "工具结果已按上下文预算截断" in final_prompt
 
 
 def test_supervisor_chat_injects_long_term_memory(tmp_path) -> None:

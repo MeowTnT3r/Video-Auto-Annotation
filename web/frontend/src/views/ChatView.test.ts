@@ -275,6 +275,9 @@ describe('基础流式对话路由流程', () => {
       run_id: TEST_RUN_ID,
       thread_id: TEST_RUN_ID,
     })
+    expect((fetcher.mock.calls[1]?.[1] as RequestInit).headers).toMatchObject({
+      'Last-Event-ID': `${TEST_RUN_ID}:${TEST_RUN_ID}:0`,
+    })
     abandonedController.close()
   })
 
@@ -321,6 +324,9 @@ describe('基础流式对话路由流程', () => {
       message: '继续未完成回答',
       run_id: 'replay-run',
       thread_id: 'replay-thread',
+    })
+    expect((fetcher.mock.calls[0]?.[1] as RequestInit).headers).toMatchObject({
+      'Last-Event-ID': 'replay-thread:replay-run:0',
     })
   })
 

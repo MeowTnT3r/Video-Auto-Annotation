@@ -50,6 +50,7 @@ from .service import (
 from .settings_tools import SettingsTagToolError, SettingsTagToolSet
 from .supervisor import (
     AgentRoute,
+    MAX_MODEL_CONTEXT_CHARS,
     MAX_TOOL_STEPS,
     SupervisorChatModel,
     ToolCall,
@@ -94,6 +95,7 @@ __all__ = [
     "MAX_MEMORY_TEXT_BYTES",
     "MAX_MEMORY_TEXT_CHARS",
     "MAX_MEMORY_WRITES_PER_TURN",
+    "MAX_MODEL_CONTEXT_CHARS",
     "MAX_RECALLED_MEMORY_BYTES",
     "MAX_RECALLED_MEMORY_ITEMS",
     "MAX_THREAD_ID_CHARS",

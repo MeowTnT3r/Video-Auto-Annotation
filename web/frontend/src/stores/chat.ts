@@ -244,6 +244,7 @@ export const useChatStore = defineStore('chat', () => {
     const text = currentAssistantMessage.requestText
     const runId = currentAssistantMessage.runId
     const requestThreadId = currentAssistantMessage.threadId
+    const replayState = replayStates.get(runId)
     let receivedFinalAnswer = false
     activeRunId.value = runId
     visibleError.value = ''
@@ -260,6 +261,8 @@ export const useChatStore = defineStore('chat', () => {
           if (event.type === 'final_answer') receivedFinalAnswer = true
           applyEvent(currentAssistantMessage, event)
         },
+        globalThis.fetch,
+        replayState ? `${requestThreadId}:${runId}:0` : undefined,
       )
       threadId.value = result.threadId
       if (result.reason === 'cancelled') {

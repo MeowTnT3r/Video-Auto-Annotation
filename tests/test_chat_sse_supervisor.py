@@ -1,6 +1,7 @@
 """Supervisor-backed SSE contract tests at the FastAPI TestClient seam."""
 
 import asyncio
+import time
 from threading import Event, Thread
 from unittest.mock import ANY
 
@@ -311,8 +312,13 @@ def test_client_disconnect_during_real_task_tool_commit_closes_owned_session(
     service = build_supervisor_agent_service(model, TaskToolSet(session_factory=factory))
     runs = chat_route.AgentRunRegistry()
     replays = chat_route.ChatRunReplayStore(tmp_path / "tool-disconnect.db")
+    run_id = "55555555-5555-4555-8555-555555555555"
     response = chat_route.chat(
-        ChatRequest(message="创建后断开", thread_id="thread-tool-disconnect"),
+        ChatRequest(
+            message="创建后断开",
+            thread_id="thread-tool-disconnect",
+            run_id=run_id,
+        ),
         service=service,
         runs=runs,
         replays=replays,
@@ -346,6 +352,21 @@ def test_client_disconnect_during_real_task_tool_commit_closes_owned_session(
     try:
         asyncio.run(disconnect_after_tool_enters_commit())
         assert AtomicCommitSession.closed.is_set()
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                replay = replays.claim(
+                    "thread-tool-disconnect",
+                    run_id,
+                    "创建后断开",
+                )
+            except ValueError:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("disconnected run did not persist its replay in time")
+                time.sleep(0.01)
+                continue
+            break
+        assert replay is not None
     finally:
         AtomicCommitSession.release.set()
         replays.close()

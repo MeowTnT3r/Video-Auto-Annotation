@@ -136,6 +136,30 @@ describe('SSE 协议解析器', () => {
     expect(result).toEqual({ threadId: 'thread-1', reason: 'completed' })
   })
 
+  it('恢复请求发送 Last-Event-ID 而不改变请求正文', async () => {
+    const source = [
+      'id: thread-1:run-1:2\n',
+      'event: done\n',
+      'data: {"thread_id":"thread-1","sequence":2}\n\n',
+    ].join('')
+    const fetcher = vi.fn().mockResolvedValue(new Response(
+      byteStream(new TextEncoder().encode(source), []),
+      { status: 200 },
+    ))
+
+    await streamChat(
+      { message: '恢复', run_id: 'run-1', thread_id: 'thread-1' },
+      () => undefined,
+      fetcher,
+      'thread-1:run-1:1',
+    )
+
+    expect(fetcher).toHaveBeenCalledWith('/api/chat', expect.objectContaining({
+      headers: expect.objectContaining({ 'Last-Event-ID': 'thread-1:run-1:1' }),
+      body: JSON.stringify({ message: '恢复', run_id: 'run-1', thread_id: 'thread-1' }),
+    }))
+  })
+
   it('未知事件进入协议错误而不是被静默忽略', async () => {
     const source = [
       'event: mystery_event\n',

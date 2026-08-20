@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from threading import Thread
 
 import pytest
+import web.backend.routes.chat as chat_route
 
 from tests.chat_fakes import ScriptedStreamingChatModel
 from web.backend.routes.chat import (
@@ -14,6 +16,8 @@ from web.backend.routes.chat import (
     ReplayRetentionPolicy,
     get_chat_run_replay_store,
 )
+from web.backend.schemas import ChatRequest
+from web.backend.services.agent import AgentRunRegistry
 from web.backend.app import app
 from web.backend.services.agent import build_agent_service
 
@@ -181,3 +185,97 @@ def test_http_returns_gone_when_requested_replay_was_cleaned(
         assert "回放已过期或被清理" in expired.json()["detail"]
     finally:
         replay_store.close()
+
+
+def test_recovery_cursor_is_gone_even_after_its_tombstone_rotates(tmp_path, agent_client) -> None:
+    model = ScriptedStreamingChatModel(["完成"] * 3)
+    service = build_agent_service(model)
+    replay_store = ChatRunReplayStore(
+        tmp_path / "rotated.db",
+        policy=ReplayRetentionPolicy(
+            max_runs_per_thread=1,
+            max_total_runs=1,
+            max_age_seconds=3600,
+            max_tombstones=1,
+            max_active_runs=2,
+        ),
+    )
+    requests = [
+        {
+            "message": f"第 {index} 轮",
+            "thread_id": "thread-rotated",
+            "run_id": run_id,
+        }
+        for index, run_id in enumerate(
+            [
+                "11111111-1111-4111-8111-111111111111",
+                "22222222-2222-4222-8222-222222222222",
+                "33333333-3333-4333-8333-333333333333",
+            ]
+        )
+    ]
+    try:
+        app.dependency_overrides[get_chat_run_replay_store] = lambda: replay_store
+        try:
+            with agent_client(service) as client:
+                for request in requests:
+                    assert client.post("/api/chat", json=request).status_code == 200
+                expired = client.post(
+                    "/api/chat",
+                    json=requests[0],
+                    headers={
+                        "Last-Event-ID": ("thread-rotated:11111111-1111-4111-8111-111111111111:0")
+                    },
+                )
+        finally:
+            app.dependency_overrides.pop(get_chat_run_replay_store, None)
+
+        assert expired.status_code == 410
+        assert len(model.prompts) == 3
+    finally:
+        replay_store.close()
+
+
+def test_client_disconnect_finishes_same_run_for_later_replay(tmp_path, monkeypatch) -> None:
+    captured = {}
+
+    class CapturingStreamingResponse:
+        def __init__(self, content, **_kwargs):
+            captured["iterator"] = content
+
+    monkeypatch.setattr(chat_route, "StreamingResponse", CapturingStreamingResponse)
+    model = ScriptedStreamingChatModel(["甲", "乙"])
+    service = build_agent_service(model)
+    store = ChatRunReplayStore(tmp_path / "disconnect.db")
+    runs = AgentRunRegistry()
+    payload = ChatRequest(
+        message="断线恢复",
+        thread_id="thread-disconnect",
+        run_id="44444444-4444-4444-8444-444444444444",
+    )
+    try:
+        chat_route.chat(payload, service, runs, store, None)
+        iterator = captured["iterator"]
+        assert "甲" in next(iterator)
+        iterator.close()
+
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                replay = store.claim(
+                    "thread-disconnect",
+                    "44444444-4444-4444-8444-444444444444",
+                    "断线恢复",
+                )
+            except ValueError:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("disconnected run did not persist its replay in time")
+                time.sleep(0.01)
+                continue
+            break
+        assert replay is not None
+        assert any('"text":"甲乙"' in event for event in replay)
+        assert len(model.prompts) == 1
+    finally:
+        runs.close()
+        store.close()

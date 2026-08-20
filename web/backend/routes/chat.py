@@ -2,8 +2,10 @@
 
 import json
 from collections.abc import Iterator
-from threading import Event
-from typing import Literal, TypedDict, cast
+from dataclasses import dataclass
+from queue import Queue
+from threading import Event, Thread
+from typing import Annotated, Literal, TypedDict, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -196,29 +198,42 @@ def _sse(event: SSEEventName, payload: SSEPayload, event_id: str) -> str:
     return f"id: {event_id}\nevent: {event}\ndata: {data}\n\n"
 
 
+@dataclass(frozen=True)
+class ReplayCursor:
+    thread_id: str
+    run_id: str
+    sequence: int
+
+    @classmethod
+    def parse(cls, value: str, thread_id: str, run_id: str) -> "ReplayCursor":
+        prefix = f"{thread_id}:{run_id}:"
+        if not value.startswith(prefix):
+            raise ValueError("Last-Event-ID 不属于当前对话运行。")
+        try:
+            sequence = int(value[len(prefix) :])
+        except ValueError as error:
+            raise ValueError("Last-Event-ID 格式无效。") from error
+        if sequence < 0:
+            raise ValueError("Last-Event-ID 格式无效。")
+        return cls(thread_id=thread_id, run_id=run_id, sequence=sequence)
+
+
 def _events_after_cursor(
     replay: tuple[str, ...], last_event_id: str | None, thread_id: str, run_id: str
 ) -> tuple[str, ...]:
     if last_event_id is None:
         return replay
-    prefix = f"{thread_id}:{run_id}:"
-    if not last_event_id.startswith(prefix):
-        raise ValueError("Last-Event-ID 不属于当前对话运行。")
-    try:
-        sequence = int(last_event_id[len(prefix) :])
-    except ValueError as error:
-        raise ValueError("Last-Event-ID 格式无效。") from error
-    if sequence < 0:
-        raise ValueError("Last-Event-ID 格式无效。")
+    cursor = ReplayCursor.parse(last_event_id, thread_id, run_id)
+    prefix = f"{cursor.thread_id}:{cursor.run_id}:"
     available_sequences = [
         int(event.split("\n", 1)[0].removeprefix("id: ").removeprefix(prefix)) for event in replay
     ]
-    if available_sequences and sequence > available_sequences[-1]:
+    if available_sequences and cursor.sequence > available_sequences[-1]:
         raise ValueError("Last-Event-ID 超出当前回放范围。")
     return tuple(
         event
         for event, event_sequence in zip(replay, available_sequences)
-        if event_sequence > sequence
+        if event_sequence > cursor.sequence
     )
 
 
@@ -228,7 +243,7 @@ def chat(
     service: AgentService | UnavailableAgentService = Depends(get_agent_service),
     runs: AgentRunRegistry = Depends(get_agent_run_registry),
     replays: ChatRunReplayStore = Depends(get_chat_run_replay_store),
-    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ):
     """Stream one graph reply as replayable, ordered SSE events."""
     thread_id = request.thread_id or str(uuid4())
@@ -242,6 +257,12 @@ def chat(
         raise HTTPException(status_code=429, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    if replay is None and last_event_id is not None:
+        replays.abandon(thread_id, run_id)
+        raise HTTPException(
+            status_code=410,
+            detail="此前回放已过期、被清理或未能完成，请发起新的运行。",
+        )
     if replay is not None:
         try:
             replay = _events_after_cursor(replay, last_event_id, thread_id, run_id)
@@ -256,12 +277,16 @@ def chat(
     def event_id(sequence: int) -> str:
         return f"{thread_id}:{run_id}:{sequence}"
 
-    def events() -> Iterator[str]:
+    event_queue: Queue[object] = Queue()
+    producer_done = object()
+
+    def produce_events() -> None:
         sequence = 0
         answer_parts: list[str] = []
         emitted: list[str] = []
         successful = True
         completed = False
+
         try:
             with runs.track(thread_id) as cancellation:
                 try:
@@ -281,7 +306,7 @@ def chat(
                         )
                         successful = successful and item_successful
                         emitted.append(item_event)
-                        yield item_event
+                        event_queue.put(item_event)
                 except (ChatProviderConfigError, ChatModelUnavailableError) as error:
                     successful = False
                     sequence += 1
@@ -296,12 +321,9 @@ def chat(
                         event_id(sequence),
                     )
                     emitted.append(error_event)
-                    yield error_event
+                    event_queue.put(error_event)
                 except AgentGenerationCancelled:
                     cancellation.set()
-                except GeneratorExit:
-                    cancellation.set()
-                    raise
                 cancelled = cancellation.is_set()
 
             terminal_events: list[str] = []
@@ -330,10 +352,30 @@ def chat(
             emitted.extend(terminal_events)
             replays.complete(thread_id, run_id, request.message, emitted)
             completed = True
-            yield from terminal_events
+            for terminal_event in terminal_events:
+                event_queue.put(terminal_event)
+        except BaseException as error:
+            event_queue.put(error)
         finally:
             if not completed:
                 replays.abandon(thread_id, run_id)
+            event_queue.put(producer_done)
+
+    producer = Thread(
+        target=produce_events,
+        name=f"chat-run-{run_id}",
+        daemon=True,
+    )
+
+    def events() -> Iterator[str]:
+        producer.start()
+        while True:
+            event = event_queue.get()
+            if event is producer_done:
+                return
+            if isinstance(event, BaseException):
+                raise event
+            yield cast(str, event)
 
     return StreamingResponse(
         events(),
