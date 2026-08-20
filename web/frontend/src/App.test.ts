@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import App from './App.vue'
 import { healthApi } from '@/api'
+import { createRouteLoadFeedback, routeLoadFeedbackKey } from '@/router/routeLoadFeedback'
 
 const routeView = (title: string) =>
   defineComponent({
@@ -23,6 +24,38 @@ function deferred<T>() {
 }
 
 describe('产品外壳导航', () => {
+  it('首次打开深链时立即显示页面加载反馈', async () => {
+    vi.spyOn(healthApi, 'check').mockResolvedValue({
+      data: { status: 'ok', message: 'ready' },
+    } as Awaited<ReturnType<typeof healthApi.check>>)
+    const knowledgePage = deferred<ReturnType<typeof routeView>>()
+    const history = createMemoryHistory()
+    history.push('/search')
+    const router = createRouter({
+      history,
+      routes: [
+        { path: '/search', name: 'Search', component: () => knowledgePage.promise, meta: { title: '知识库' } },
+      ],
+    })
+    const routeLoadFeedback = createRouteLoadFeedback(router)
+
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), router],
+        provide: { [routeLoadFeedbackKey as symbol]: routeLoadFeedback },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="route-loading"]').text()).toContain('正在加载页面')
+
+    knowledgePage.resolve(routeView('知识库'))
+    await router.isReady()
+    await flushPromises()
+    expect(wrapper.text()).toContain('知识库内容')
+  })
+
   it('用户可从任务页进入知识库且当前页面标题与导航同步更新', async () => {
     vi.spyOn(healthApi, 'check').mockResolvedValue({
       data: { status: 'ok', message: 'ready' },
@@ -153,5 +186,42 @@ describe('产品外壳导航', () => {
     expect(attempts).toBe(2)
     expect(router.currentRoute.value.path).toBe('/chat')
     expect(wrapper.text()).toContain('对话内容')
+  })
+
+  it('页面持续加载失败时可重新加载应用获取新产物', async () => {
+    vi.spyOn(healthApi, 'check').mockResolvedValue({
+      data: { status: 'ok', message: 'ready' },
+    } as Awaited<ReturnType<typeof healthApi.check>>)
+    const reloadApplication = vi.fn()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/tasks', name: 'Tasks', component: routeView('任务'), meta: { title: '任务' } },
+        { path: '/annotations', name: 'Annotations', component: routeView('标注记录'), meta: { title: '标注记录' } },
+        { path: '/search', name: 'Search', component: routeView('知识库'), meta: { title: '知识库' } },
+        { path: '/chat', name: 'Chat', component: () => Promise.reject(new Error('stale chunk')), meta: { title: '对话' } },
+        { path: '/tags', name: 'Tags', component: routeView('标签'), meta: { title: '标签' } },
+        { path: '/settings', name: 'Settings', component: routeView('设置'), meta: { title: '设置' } },
+      ],
+    })
+    await router.push('/tasks')
+    await router.isReady()
+    const routeLoadFeedback = createRouteLoadFeedback(router, reloadApplication)
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), router],
+        provide: { [routeLoadFeedbackKey as symbol]: routeLoadFeedback },
+      },
+    })
+
+    await wrapper.findAll('button').find((item) => item.text().includes('对话'))!.trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="retry-route"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('页面加载失败')
+
+    await wrapper.get('[data-testid="reload-application"]').trigger('click')
+    expect(reloadApplication).toHaveBeenCalledOnce()
   })
 })

@@ -179,6 +179,12 @@ div.route-load-feedback {
   justify-content: space-between;
   gap: 16px;
 }
+
+.route-load-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .mobile-menu-control {
   display: none;
   width: 40px;
