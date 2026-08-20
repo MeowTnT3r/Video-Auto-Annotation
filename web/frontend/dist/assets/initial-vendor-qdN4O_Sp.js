@@ -62,15 +62,15 @@ import{t as e}from"./rolldown-runtime-DK3Fl9T5.js";function t(e){let t=Object.cr
  border-radius: var(--n-scrollbar-border-radius);
  right: 0;
  `)])]),U(`horizontal--top`,`
- top: var(--n-scrollbar-rail-top-horizontal-top); 
- right: var(--n-scrollbar-rail-right-horizontal-top); 
- bottom: var(--n-scrollbar-rail-bottom-horizontal-top); 
- left: var(--n-scrollbar-rail-left-horizontal-top); 
+ top: var(--n-scrollbar-rail-top-horizontal-top);
+ right: var(--n-scrollbar-rail-right-horizontal-top);
+ bottom: var(--n-scrollbar-rail-bottom-horizontal-top);
+ left: var(--n-scrollbar-rail-left-horizontal-top);
  `),U(`horizontal--bottom`,`
- top: var(--n-scrollbar-rail-top-horizontal-bottom); 
- right: var(--n-scrollbar-rail-right-horizontal-bottom); 
- bottom: var(--n-scrollbar-rail-bottom-horizontal-bottom); 
- left: var(--n-scrollbar-rail-left-horizontal-bottom); 
+ top: var(--n-scrollbar-rail-top-horizontal-bottom);
+ right: var(--n-scrollbar-rail-right-horizontal-bottom);
+ bottom: var(--n-scrollbar-rail-bottom-horizontal-bottom);
+ left: var(--n-scrollbar-rail-left-horizontal-bottom);
  `),U(`vertical`,`
  width: var(--n-scrollbar-width);
  `,[B(`>`,[H(`scrollbar`,`
@@ -78,15 +78,15 @@ import{t as e}from"./rolldown-runtime-DK3Fl9T5.js";function t(e){let t=Object.cr
  border-radius: var(--n-scrollbar-border-radius);
  bottom: 0;
  `)])]),U(`vertical--left`,`
- top: var(--n-scrollbar-rail-top-vertical-left); 
- right: var(--n-scrollbar-rail-right-vertical-left); 
- bottom: var(--n-scrollbar-rail-bottom-vertical-left); 
- left: var(--n-scrollbar-rail-left-vertical-left); 
+ top: var(--n-scrollbar-rail-top-vertical-left);
+ right: var(--n-scrollbar-rail-right-vertical-left);
+ bottom: var(--n-scrollbar-rail-bottom-vertical-left);
+ left: var(--n-scrollbar-rail-left-vertical-left);
  `),U(`vertical--right`,`
- top: var(--n-scrollbar-rail-top-vertical-right); 
- right: var(--n-scrollbar-rail-right-vertical-right); 
- bottom: var(--n-scrollbar-rail-bottom-vertical-right); 
- left: var(--n-scrollbar-rail-left-vertical-right); 
+ top: var(--n-scrollbar-rail-top-vertical-right);
+ right: var(--n-scrollbar-rail-right-vertical-right);
+ bottom: var(--n-scrollbar-rail-bottom-vertical-right);
+ left: var(--n-scrollbar-rail-left-vertical-right);
  `),U(`disabled`,[B(`>`,[H(`scrollbar`,`pointer-events: none;`)])]),B(`>`,[H(`scrollbar`,`
  z-index: 1;
  position: absolute;
@@ -360,7 +360,7 @@ import{t as e}from"./rolldown-runtime-DK3Fl9T5.js";function t(e){let t=Object.cr
  background-color: var(--n-color);
  color: var(--n-text-color);
  word-break: break-word;
- transition: 
+ transition:
  color .3s var(--n-bezier),
  background-color .3s var(--n-bezier),
  box-shadow .3s var(--n-bezier),
@@ -485,7 +485,7 @@ import{t as e}from"./rolldown-runtime-DK3Fl9T5.js";function t(e){let t=Object.cr
  margin: auto;
  border-radius: var(--n-border-radius);
  padding: var(--n-padding);
- transition: 
+ transition:
  border-color .3s var(--n-bezier),
  background-color .3s var(--n-bezier),
  color .3s var(--n-bezier);
@@ -798,7 +798,7 @@ import{t as e}from"./rolldown-runtime-DK3Fl9T5.js";function t(e){let t=Object.cr
  color: var(--n-icon-color);
  `)]),U(`show-avatar`,[V(`notification-main`,`
  margin-left: 40px;
- width: calc(100% - 40px); 
+ width: calc(100% - 40px);
  `)]),U(`closable`,[V(`notification-main`,[B(`> *:first-child`,`
  padding-right: 20px;
  `)]),H(`close`,`
@@ -877,7 +877,7 @@ import{t as e}from"./rolldown-runtime-DK3Fl9T5.js";function t(e){let t=Object.cr
  color: var(--n-text-color);
  box-sizing: border-box;
  `,[gw(),pw(),yw(),uw(),U(`unselectable`,`
- user-select: none; 
+ user-select: none;
  -webkit-user-select: none;
  `),U(`native-scrollbar`,[V(`drawer-content-wrapper`,`
  overflow: auto;

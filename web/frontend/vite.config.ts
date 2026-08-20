@@ -1,9 +1,23 @@
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
+import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 
+function trimCssTemplateLineEndings(): Plugin {
+  return {
+    name: 'trim-css-template-line-endings',
+    enforce: 'post',
+    renderChunk(code) {
+      return {
+        code: code.replace(/([;:])[ \t]+(?=\r?\n)/g, '$1'),
+        map: null,
+      }
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), trimCssTemplateLineEndings()],
   resolve: {
     alias: {
       '@': resolve(import.meta.dirname, 'src'),
