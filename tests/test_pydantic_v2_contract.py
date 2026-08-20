@@ -21,31 +21,18 @@ from web.backend.schemas import (
 )
 
 
-def test_web_schema_import_has_no_pydantic_v2_deprecation_warnings() -> None:
+@pytest.mark.parametrize(
+    "module_name",
+    ["web.backend.schemas", "src.video_agent.models.schemas"],
+)
+def test_schema_import_has_no_pydantic_v2_deprecation_warnings(module_name: str) -> None:
     result = subprocess.run(
         [
             sys.executable,
             "-W",
             "error::pydantic.warnings.PydanticDeprecatedSince20",
             "-c",
-            "import web.backend.schemas",
-        ],
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-
-
-def test_domain_schema_import_has_no_pydantic_v2_deprecation_warnings() -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-W",
-            "error::pydantic.warnings.PydanticDeprecatedSince20",
-            "-c",
-            "import src.video_agent.models.schemas",
+            f"import {module_name}",
         ],
         capture_output=True,
         check=False,
@@ -102,6 +89,32 @@ def test_annotation_result_preserves_cross_field_count_correction() -> None:
 
     assert result.successful_annotations == 1
     assert result.failed_annotations == 0
+
+
+def test_abnormal_annotation_rejects_non_abnormal_tag() -> None:
+    with pytest.raises(ValidationError) as invalid:
+        VideoAnnotation.model_validate(
+            _valid_annotation(is_abnormal=True, tags=[TagEnum.DAILY_ACTIVITY])
+        )
+
+    assert invalid.value.errors()[0]["loc"] == ()
+    assert "only allowed tag is 'abnormal_video'" in invalid.value.errors()[0]["msg"]
+
+
+def test_annotation_result_rejects_more_successes_than_total() -> None:
+    with pytest.raises(ValidationError) as invalid:
+        AnnotationResult.model_validate(
+            {
+                "total_videos_processed": 0,
+                "successful_annotations": 0,
+                "failed_annotations": 0,
+                "annotations": [_valid_annotation()],
+                "processing_start_time": datetime(2026, 8, 20, 10, 0, 0),
+            }
+        )
+
+    assert invalid.value.errors()[0]["loc"] == ()
+    assert "exceeds total_videos_processed" in invalid.value.errors()[0]["msg"]
 
 
 def test_response_models_read_orm_attributes_and_keep_json_shape(db_session) -> None:

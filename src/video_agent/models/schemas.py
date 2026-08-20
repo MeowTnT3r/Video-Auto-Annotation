@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Optional, Dict, Any
 from enum import Enum
 import datetime
@@ -81,32 +81,23 @@ class VideoAnnotation(BaseModel):
 
     @field_validator("segments", mode="before")
     @classmethod
-    def coerce_segments(cls, v):
+    def coerce_segments(cls, segments):
         # 旧记录（无分段字段或字段缺失）按空分段处理，不崩溃
-        return v if v else []
-
-    @field_validator("tags")
-    @classmethod
-    def validate_tags(cls, v, info: ValidationInfo):
-        # Ensure 'abnormal_video' is the only tag if is_abnormal is True
-        if info.data.get("is_abnormal", False):
-            if v != [TagEnum.ABNORMAL_VIDEO]:
-                raise ValueError("If video is abnormal, the only allowed tag is 'abnormal_video'.")
-        return v
+        return segments if segments else []
 
     @field_validator("description")
     @classmethod
-    def validate_description_length_words(cls, v):
+    def validate_description_length_words(cls, description):
         # Basic check for word count (can be more sophisticated)
-        word_count = len(v.split())
+        word_count = len(description.split())
         if word_count > 50:  # Max 50 words as per requirement
             # We can truncate or raise an error. For now, let's warn.
             # In a real scenario, the AI model should adhere to this.
             # For Pydantic, we'll just store it, but log a warning elsewhere.
             print(
-                f"Warning: Description for video {v[:50]}... has {word_count} words, exceeding the 50-word limit."
+                f"Warning: Description for video {description[:50]}... has {word_count} words, exceeding the 50-word limit."
             )
-        return v
+        return description
 
     @model_validator(mode="after")
     def validate_domain_content(self):
@@ -119,6 +110,8 @@ class VideoAnnotation(BaseModel):
         self.description = description
         self.tags = [TagEnum(tag) for tag in tags]
         self.segments = segments
+        if self.is_abnormal and self.tags != [TagEnum.ABNORMAL_VIDEO]:
+            raise ValueError("If video is abnormal, the only allowed tag is 'abnormal_video'.")
         return self
 
 
@@ -149,43 +142,27 @@ class AnnotationResult(BaseModel):
         description="Optional metadata about the execution (e.g., OpenAI model used, version).",
     )
 
-    @field_validator("annotations")
-    @classmethod
-    def validate_annotation_counts(cls, v, info: ValidationInfo):
-        total = info.data.get("total_videos_processed", 0)
+    @model_validator(mode="after")
+    def validate_annotation_counts(self):
+        total = self.total_videos_processed
         # Count successful annotations (those not marked as abnormal due to AI failure)
         successful_count = sum(
             1
-            for ann in v
+            for annotation in self.annotations
             if not (
-                ann.is_abnormal
-                and ann.abnormality_reason
-                and "AI Analysis" in ann.abnormality_reason
+                annotation.is_abnormal
+                and annotation.abnormality_reason
+                and "AI Analysis" in annotation.abnormality_reason
             )
         )
+        if successful_count > total:
+            raise ValueError("Number of successful annotations exceeds total_videos_processed.")
         failed_count = total - successful_count
 
-        # Only validate if counts are provided (not auto-calculated)
-        if (
-            "successful_annotations" in info.data
-            and info.data.get("successful_annotations", 0) != successful_count
-        ):
-            # Allow auto-correction for better UX
-            info.data["successful_annotations"] = successful_count
-            info.data["failed_annotations"] = failed_count
-        elif (
-            "failed_annotations" in info.data
-            and info.data.get("failed_annotations", 0) != failed_count
-        ):
-            # Allow auto-correction
-            info.data["successful_annotations"] = successful_count
-            info.data["failed_annotations"] = failed_count
-
-        if successful_count + failed_count != total:
-            raise ValueError(
-                "Sum of successful and failed annotations does not equal total_videos_processed."
-            )
-        return v
+        # Allow auto-correction for better UX.
+        self.successful_annotations = successful_count
+        self.failed_annotations = failed_count
+        return self
 
 
 class APIRequestPayload(BaseModel):
