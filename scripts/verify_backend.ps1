@@ -9,6 +9,25 @@ $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $previousPythonPath = $env:PYTHONPATH
 $previousPipNoCache = $env:PIP_NO_CACHE_DIR
 
+$versionOutput = & $pythonCommand.Source --version 2>&1
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to read the Python version from $($pythonCommand.Source)."
+}
+
+$versionText = $versionOutput -join ""
+if ($versionText -notmatch '^Python (?<major>\d+)\.(?<minor>\d+)') {
+    throw "Unexpected Python version output: $versionText"
+}
+
+$pythonVersion = [Version]::new(
+    [int]$Matches.major,
+    [int]$Matches.minor
+)
+if ($pythonVersion -lt [Version]::new(3, 10) -or $pythonVersion -ge [Version]::new(3, 14)) {
+    throw "Python $pythonVersion is unsupported; expected >=3.10,<3.14."
+}
+Write-Output $versionText
+
 function Invoke-PythonCheck {
     param(
         [Parameter(Mandatory = $true)]
