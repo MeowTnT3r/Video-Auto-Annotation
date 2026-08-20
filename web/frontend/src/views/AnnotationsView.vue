@@ -75,6 +75,7 @@
 </template>
 
 <script setup lang="ts">
+import { NButton, NSelect } from 'naive-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { annotationsApi, tasksApi } from '@/api'

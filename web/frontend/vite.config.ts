@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
+      '@': resolve(import.meta.dirname, 'src'),
     },
   },
   server: {
@@ -21,6 +21,25 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     assetsDir: 'assets',
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'initial-vendor',
+              test: /node_modules[\\/]/,
+              tags: ['$initial'],
+              priority: 20,
+            },
+            {
+              name: 'markdown',
+              test: /node_modules[\\/](?:markdown-it|linkify-it|mdurl|uc\.micro)[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
   },
   test: {
     environment: 'happy-dom',

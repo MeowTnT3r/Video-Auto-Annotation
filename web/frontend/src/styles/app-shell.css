@@ -160,6 +160,25 @@
   overflow: auto;
   scrollbar-gutter: stable;
 }
+
+.route-load-feedback {
+  margin-bottom: 16px;
+}
+
+div.route-load-feedback {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-text-secondary);
+}
+
+.route-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
 .mobile-menu-control {
   display: none;
   width: 40px;

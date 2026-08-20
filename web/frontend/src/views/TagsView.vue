@@ -276,7 +276,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, reactive } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
-import { useMessage } from 'naive-ui'
+import {
+  NAlert,
+  NButton,
+  NForm,
+  NFormItem,
+  NIcon,
+  NInput,
+  NModal,
+  NSkeleton,
+  NSwitch,
+  useMessage,
+} from 'naive-ui'
 import type { FormInst, FormRules } from 'naive-ui'
 import {
   AddOutline,

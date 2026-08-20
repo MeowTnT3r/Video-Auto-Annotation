@@ -292,6 +292,7 @@
 </template>
 
 <script setup lang="ts">
+import { NIcon, NSpin } from 'naive-ui'
 import { onMounted } from 'vue'
 import {
   AddOutline,

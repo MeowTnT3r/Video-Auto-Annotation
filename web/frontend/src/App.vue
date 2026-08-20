@@ -67,6 +67,30 @@
               </header>
 
               <main id="main-content" class="workspace-content" tabindex="-1">
+                <div
+                  v-if="routeLoading"
+                  class="route-load-feedback"
+                  data-testid="route-loading"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <n-spin size="small" aria-hidden="true" />
+                  <span>正在加载页面…</span>
+                </div>
+
+                <n-alert
+                  v-else-if="routeLoadError"
+                  class="route-load-feedback"
+                  type="error"
+                  title="页面加载失败"
+                  role="alert"
+                >
+                  <div class="route-load-error">
+                    <span>请检查网络后重试，当前页面仍保持可用。</span>
+                    <n-button data-testid="retry-route" size="small" @click="retryNavigation">重试</n-button>
+                  </div>
+                </n-alert>
+
                 <router-view />
               </main>
             </section>
@@ -98,7 +122,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { darkTheme, dateZhCN, zhCN } from 'naive-ui'
+import {
+  NAlert,
+  NButton,
+  NConfigProvider,
+  NDialogProvider,
+  NDrawer,
+  NDrawerContent,
+  NIcon,
+  NMessageProvider,
+  NNotificationProvider,
+  NSpin,
+  darkTheme,
+  dateZhCN,
+  zhCN,
+} from 'naive-ui'
 import type { Component } from 'vue'
 import {
   ChatbubbleEllipsesOutline,
@@ -144,9 +182,30 @@ const navigationCollapsed = ref(true)
 const mobileNavigationOpen = ref(false)
 const connectionState = ref<ConnectionState>('checking')
 const ambientField = shallowRef<HTMLElement>()
+const routeLoading = ref(false)
+const routeLoadError = ref<Error>()
+const pendingRoute = ref<string>()
 let healthTimer: ReturnType<typeof setInterval> | undefined
 let pointerFrame: number | undefined
 let removePointerListener: (() => void) | undefined
+
+const removeBeforeGuard = router.beforeEach((to) => {
+  pendingRoute.value = to.fullPath
+  routeLoadError.value = undefined
+  routeLoading.value = true
+})
+const removeAfterHook = router.afterEach((_to, _from, failure) => {
+  routeLoading.value = false
+  if (!failure) {
+    routeLoadError.value = undefined
+    pendingRoute.value = undefined
+  }
+})
+const removeErrorHandler = router.onError((error, to) => {
+  routeLoading.value = false
+  routeLoadError.value = error
+  pendingRoute.value = to.fullPath
+})
 
 const activeKey = computed(() => {
   const currentPath = route.path
@@ -177,7 +236,13 @@ async function checkBackend() {
 
 function navigateTo(routeName: string, closeDrawer = false) {
   if (closeDrawer) mobileNavigationOpen.value = false
-  void router.push({ name: routeName })
+  void router.push({ name: routeName }).catch(() => undefined)
+}
+
+function retryNavigation() {
+  if (!pendingRoute.value) return
+  routeLoadError.value = undefined
+  void router.replace(pendingRoute.value).catch(() => undefined)
 }
 
 function enableAmbientPointer() {
@@ -209,6 +274,9 @@ onBeforeUnmount(() => {
   if (healthTimer !== undefined) clearInterval(healthTimer)
   if (pointerFrame !== undefined) cancelAnimationFrame(pointerFrame)
   removePointerListener?.()
+  removeBeforeGuard()
+  removeAfterHook()
+  removeErrorHandler()
 })
 </script>
 

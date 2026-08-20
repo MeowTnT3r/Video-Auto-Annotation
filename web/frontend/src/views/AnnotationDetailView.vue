@@ -158,6 +158,7 @@
 </template>
 
 <script setup lang="ts">
+import { NButton, NInput, NInputNumber } from 'naive-ui'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationRaw } from 'vue-router'
 import { annotationsApi } from '@/api'
