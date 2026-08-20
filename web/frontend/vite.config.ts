@@ -3,13 +3,23 @@ import { resolve } from 'path'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 
-function trimCssTemplateLineEndings(): Plugin {
+export function normalizeNaiveUiCssSource(code: string, id: string): string | null {
+  const normalizedId = id.replaceAll('\\', '/')
+  if (!normalizedId.includes('/node_modules/naive-ui/') || !normalizedId.includes('.cssr.')) {
+    return null
+  }
+  return code.replace(/([;:])[ \t]+(?=\r?\n)/g, '$1')
+}
+
+function normalizeNaiveUiCssTemplates(): Plugin {
   return {
-    name: 'trim-css-template-line-endings',
+    name: 'normalize-naive-ui-css-templates',
     enforce: 'post',
-    renderChunk(code) {
+    transform(code, id) {
+      const normalizedCode = normalizeNaiveUiCssSource(code, id)
+      if (normalizedCode === null) return null
       return {
-        code: code.replace(/([;:])[ \t]+(?=\r?\n)/g, '$1'),
+        code: normalizedCode,
         map: null,
       }
     },
@@ -17,7 +27,7 @@ function trimCssTemplateLineEndings(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [vue(), trimCssTemplateLineEndings()],
+  plugins: [vue(), normalizeNaiveUiCssTemplates()],
   resolve: {
     alias: {
       '@': resolve(import.meta.dirname, 'src'),
