@@ -31,8 +31,14 @@ from tests.test_knowledge_ingest_search import (
     FakeFTSStore,
     FakeVectorStore,
 )
+from tests.test_knowledge_query_contract import (
+    INVALID_QUERY_CASES,
+    VALID_QUERY_CASES,
+    constructor_arguments,
+)
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.services.knowledge.fts_store import FTSError
+from web.backend.services.knowledge.query import KnowledgeQuery
 from web.backend.services.knowledge.service import (
     INGEST_INDEXED,
     RRF_K,
@@ -109,7 +115,7 @@ def _ingest(factory, service, **overrides) -> int:
 def _search(factory, service, query, **kwargs) -> list:
     db = factory()
     try:
-        return service.search(db, query, **kwargs)
+        return service.search(db, KnowledgeQuery.create(query=query, **kwargs))
     finally:
         db.close()
 
@@ -124,6 +130,37 @@ def service():
 
 
 class TestHybridFusion:
+    def test_service_search_uses_shared_query_contract(self, memory_db, service):
+        record_id = _ingest(memory_db, service, description="车辆经过", tags=[])
+        db = memory_db()
+        try:
+            results = service.search(db, KnowledgeQuery.create(query="  车辆经过  "))
+        finally:
+            db.close()
+
+        assert [result.annotation_id for result in results] == [record_id]
+
+    @pytest.mark.parametrize(("arguments", "expected"), VALID_QUERY_CASES)
+    def test_service_accepts_shared_success_matrix(self, memory_db, service, arguments, expected):
+        db = memory_db()
+        try:
+            results = service.search(db, KnowledgeQuery(**constructor_arguments(arguments)))
+        finally:
+            db.close()
+
+        assert results == []
+
+    @pytest.mark.parametrize(("arguments", "_code", "message"), INVALID_QUERY_CASES)
+    def test_service_rejects_shared_failure_matrix(
+        self, memory_db, service, arguments, _code, message
+    ):
+        db = memory_db()
+        try:
+            with pytest.raises(DomainInputValidationError, match=message):
+                service.search(db, KnowledgeQuery(**constructor_arguments(arguments)))
+        finally:
+            db.close()
+
     def test_hit_by_both_routes_marks_sources_and_fusion_score(self, memory_db, service):
         record_id = _ingest(memory_db, service, description="车辆经过", tags=[])
         results = _search(memory_db, service, "车辆经过")
@@ -393,6 +430,40 @@ def web_client(file_db):
 
 
 class TestSearchEndpointContract:
+    @pytest.mark.parametrize(
+        ("arguments", "_code", "message"),
+        INVALID_QUERY_CASES,
+    )
+    def test_invalid_query_matrix_uses_shared_domain_errors(
+        self, web_client, arguments, _code, message
+    ):
+        client, _ = web_client
+        params = dict(arguments)
+        params["q"] = params.pop("query")
+
+        response = client.get("/api/search", params=params)
+
+        assert response.status_code == 422
+        assert response.json() == {"detail": message}
+
+    @pytest.mark.parametrize(("arguments", "_expected"), VALID_QUERY_CASES)
+    def test_valid_query_matrix_uses_shared_boundaries(self, web_client, arguments, _expected):
+        client, _ = web_client
+        params = dict(arguments)
+        params["q"] = params.pop("query")
+
+        response = client.get("/api/search", params=params)
+
+        assert response.status_code == 200
+
+    def test_response_keeps_original_query_text_for_backward_compatibility(self, web_client):
+        client, _ = web_client
+
+        response = client.get("/api/search", params={"q": "  车辆  "})
+
+        assert response.status_code == 200
+        assert response.json()["query"] == "  车辆  "
+
     def test_response_includes_sources_and_segment_fields(self, file_db, web_client):
         client, _ = web_client
         record_id = _seed_record(

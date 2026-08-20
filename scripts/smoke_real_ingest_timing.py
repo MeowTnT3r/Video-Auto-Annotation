@@ -42,6 +42,7 @@ from web.backend.services.knowledge.embedder import (
     SentenceTransformerEmbedder,
 )
 from web.backend.services.knowledge.fts_store import SqliteFTSStore
+from web.backend.services.knowledge.query import KnowledgeQuery
 from web.backend.services.knowledge.service import KnowledgeService
 from web.backend.services.knowledge.vector_store import SqliteVecVectorStore
 
@@ -103,7 +104,7 @@ def main() -> None:
     # 检索往返验证：语义查询应能命中合成记录
     probe = "夜间监控画面有车辆经过"
     t0 = time.perf_counter()
-    results = service.search(db, probe, limit=5)
+    results = service.search(db, KnowledgeQuery.create(query=probe, limit=5))
     probe_ms = (time.perf_counter() - t0) * 1000.0
 
     print("\n========== 真实模型冒烟结果 ==========")

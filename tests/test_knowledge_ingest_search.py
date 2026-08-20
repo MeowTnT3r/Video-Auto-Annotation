@@ -41,6 +41,7 @@ from web.backend.services.knowledge.service import (
     KnowledgeService,
     build_video_summary_text,
 )
+from web.backend.services.knowledge.query import KnowledgeQuery
 from web.backend.services.knowledge.vector_store import (
     GRANULARITY_VIDEO,
     BaseVectorStore,
@@ -373,7 +374,7 @@ class TestVectorSearch:
 
         db = memory_db()
         try:
-            results = service.search(db, "有车辆经过", limit=10)
+            results = service.search(db, KnowledgeQuery.create(query="有车辆经过", limit=10))
         finally:
             db.close()
         assert [r.annotation_id for r in results] == [car_id, person_id]
@@ -389,7 +390,7 @@ class TestVectorSearch:
             )
         db = memory_db()
         try:
-            results = service.search(db, "车辆", limit=2)
+            results = service.search(db, KnowledgeQuery.create(query="车辆", limit=2))
         finally:
             db.close()
         assert len(results) == 2
@@ -397,7 +398,7 @@ class TestVectorSearch:
     def test_search_empty_store_returns_empty(self, memory_db, service):
         db = memory_db()
         try:
-            assert service.search(db, "车辆", limit=10) == []
+            assert service.search(db, KnowledgeQuery.create(query="车辆", limit=10)) == []
         finally:
             db.close()
 
@@ -406,7 +407,7 @@ class TestVectorSearch:
         db = memory_db()
         try:
             with pytest.raises(DomainInputValidationError, match="检索文本"):
-                service.search(db, "   ", limit=10)
+                service.search(db, KnowledgeQuery.create(query="   ", limit=10))
         finally:
             db.close()
 
@@ -416,7 +417,7 @@ class TestVectorSearch:
         service._vector_store.add([VectorRecord(9999, GRANULARITY_VIDEO, None, [1.0, 0.0, 0.0])])
         db = memory_db()
         try:
-            results = service.search(db, "车辆", limit=10)
+            results = service.search(db, KnowledgeQuery.create(query="车辆", limit=10))
         finally:
             db.close()
         assert [r.annotation_id for r in results] == [record_id]
@@ -446,7 +447,7 @@ class TestRealVectorStoreTracer:
             record = db.get(VideoAnnotationRecord, record_id)
             outcome = real_service.ingest_annotation(db, record)
             assert outcome.status == INGEST_INDEXED
-            results = real_service.search(db, "车辆", limit=5)
+            results = real_service.search(db, KnowledgeQuery.create(query="车辆", limit=5))
         finally:
             db.close()
         assert len(results) == 1
@@ -457,7 +458,7 @@ class TestRealVectorStoreTracer:
     def test_search_empty_real_store_returns_empty(self, memory_db, real_service):
         db = memory_db()
         try:
-            assert real_service.search(db, "车辆", limit=5) == []
+            assert real_service.search(db, KnowledgeQuery.create(query="车辆", limit=5)) == []
         finally:
             db.close()
 
@@ -468,7 +469,7 @@ class TestRealVectorStoreTracer:
             record = db.get(VideoAnnotationRecord, record_id)
             real_service.ingest_annotation(db, record)
             real_service.ingest_annotation(db, record)
-            results = real_service.search(db, "人员", limit=10)
+            results = real_service.search(db, KnowledgeQuery.create(query="人员", limit=10))
         finally:
             db.close()
         assert len(results) == 1

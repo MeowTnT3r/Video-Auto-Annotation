@@ -3,8 +3,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+import pytest
 from sqlalchemy.orm import sessionmaker
 
+from tests.test_knowledge_query_contract import INVALID_QUERY_CASES, VALID_QUERY_CASES
 from web.backend.models import Task, VideoAnnotationRecord
 from web.backend.services.agent import RetrievalToolSet
 from web.backend.services.knowledge.fts_store import FTSError
@@ -27,25 +29,16 @@ class FakeKnowledgeService:
         self.search_calls = []
         self.ingested_ids = []
 
-    def search(
-        self,
-        db,
-        query,
-        limit=10,
-        tags=None,
-        min_duration=None,
-        max_duration=None,
-        granularity=None,
-    ):
+    def search(self, db, query):
         self.search_calls.append(
             {
                 "db": db,
-                "query": query,
-                "limit": limit,
-                "tags": tags,
-                "min_duration": min_duration,
-                "max_duration": max_duration,
-                "granularity": granularity,
+                "query": query.text,
+                "limit": query.limit,
+                "tags": list(query.tags),
+                "min_duration": query.min_duration,
+                "max_duration": query.max_duration,
+                "granularity": query.granularity,
             }
         )
         return list(self._results)
@@ -134,8 +127,8 @@ def test_search_videos_uses_independent_sessions_for_parallel_calls(db_session) 
     barrier = Barrier(2)
 
     class ConcurrentKnowledgeService(FakeKnowledgeService):
-        def search(self, db, query, limit=10, **filters):
-            self.search_calls.append({"db": db, "query": query})
+        def search(self, db, query):
+            self.search_calls.append({"db": db, "query": query.text})
             barrier.wait(timeout=1)
             return []
 
@@ -166,7 +159,7 @@ def test_search_videos_blank_query_is_chinese(db_session) -> None:
 
     result = toolset.execute("search_videos", {"query": "  "})
 
-    assert result == {"ok": False, "error": "检索需要提供 query（查询文本）。"}
+    assert result == {"ok": False, "error": "检索文本不能为空或只包含空白字符。"}
 
 
 def test_search_videos_invalid_limit_is_chinese(db_session) -> None:
@@ -174,17 +167,39 @@ def test_search_videos_invalid_limit_is_chinese(db_session) -> None:
 
     result = toolset.execute("search_videos", {"query": "夜间车流", "limit": 0})
 
-    assert result == {"ok": False, "error": "limit 必须是 1 到 20 之间的整数。"}
+    assert result == {"ok": False, "error": "limit 必须是 1 到 100 之间的整数。"}
+
+
+@pytest.mark.parametrize(("arguments", "_code", "message"), INVALID_QUERY_CASES)
+def test_search_videos_reuses_shared_query_validation(
+    db_session, arguments, _code, message
+) -> None:
+    toolset = RetrievalToolSet(db_session, knowledge_service=FakeKnowledgeService())
+
+    assert toolset.execute("search_videos", arguments) == {
+        "ok": False,
+        "error": message,
+    }
+
+
+@pytest.mark.parametrize(("arguments", "expected"), VALID_QUERY_CASES)
+def test_search_videos_reuses_shared_success_boundaries(db_session, arguments, expected) -> None:
+    fake = FakeKnowledgeService()
+    toolset = RetrievalToolSet(db_session, knowledge_service=fake)
+
+    result = toolset.execute("search_videos", arguments)
+
+    assert result["ok"] is True
+    for field, value in expected.items():
+        assert fake.search_calls[0][field] == value
 
 
 def test_search_videos_knowledge_unavailable_is_chinese(db_session) -> None:
     class BrokenKnowledgeService(FakeKnowledgeService):
-        def search(self, db, query, limit=10, **filters):
+        def search(self, db, query):
             raise FTSError("fts boom")
 
-    toolset = RetrievalToolSet(
-        db_session, knowledge_service=BrokenKnowledgeService()
-    )
+    toolset = RetrievalToolSet(db_session, knowledge_service=BrokenKnowledgeService())
 
     result = toolset.execute("search_videos", {"query": "夜间车流"})
 
@@ -217,9 +232,7 @@ def test_reingest_annotation_matches_rest_entry(db_session) -> None:
     fake = FakeKnowledgeService()
     toolset = RetrievalToolSet(db_session, knowledge_service=fake)
 
-    result = toolset.execute(
-        "reingest_annotation", {"annotation_id": record.id}
-    )
+    result = toolset.execute("reingest_annotation", {"annotation_id": record.id})
 
     assert result["ok"] is True
     assert result["data"] == {

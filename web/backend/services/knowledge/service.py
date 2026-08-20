@@ -33,13 +33,13 @@ from sqlalchemy.orm import Session
 from src.video_agent.input_limits import (
     DomainInputValidationError,
     validate_annotation_record_content,
-    validate_search_query,
 )
 
 from ...database import DB_PATH
 from ...models import VideoAnnotationRecord
 from .embedder import BaseEmbedder, EmbedderError, get_embedder
 from .fts_store import BaseFTSStore, FtsRecord, SqliteFTSStore
+from .query import KnowledgeQuery
 from .vector_store import (
     GRANULARITY_SEGMENT,
     GRANULARITY_VIDEO,
@@ -378,50 +378,29 @@ class KnowledgeService:
     def search(
         self,
         db: Session,
-        query: str,
-        limit: int = 10,
-        tags: Optional[List[str]] = None,
-        min_duration: Optional[float] = None,
-        max_duration: Optional[float] = None,
-        granularity: Optional[str] = None,
+        query: KnowledgeQuery,
     ) -> List[SearchResult]:
         """返回检索命中；需要展示降级状态的调用方使用 search_with_diagnostics。"""
-        return self.search_with_diagnostics(
-            db,
-            query,
-            limit,
-            tags=tags,
-            min_duration=min_duration,
-            max_duration=max_duration,
-            granularity=granularity,
-        ).results
+        return self.search_with_diagnostics(db, query).results
 
     def search_with_diagnostics(
         self,
         db: Session,
-        query: str,
-        limit: int = 10,
-        tags: Optional[List[str]] = None,
-        min_duration: Optional[float] = None,
-        max_duration: Optional[float] = None,
-        granularity: Optional[str] = None,
+        query: KnowledgeQuery,
     ) -> SearchOutcome:
         """混合检索：向量语义召回 + FTS5 关键词召回，RRF（k=60）融合排序。
 
         标签、时长区间与排除异常作为结构化过滤收敛两路召回（非独立
         召回路）；granularity 为粒度偏好（video/segment，缺省不限）。
         嵌入器未就绪时向量路降级为空召回，关键词路仍可用并记录告警。
-        空库/空查询返回空列表而非报错。
+        空库返回空列表；查询参数已由共享领域契约规范化与校验。
         """
-        if limit <= 0:
-            return SearchOutcome(results=[])
-        text = validate_search_query(query)
-        recall_k = limit * _RECALL_MULTIPLIER
+        text = query.text
+        recall_k = query.limit * _RECALL_MULTIPLIER
 
         vector_hits, vector_degraded = self._vector_recall(text, recall_k)
         vector_keys = [
-            _hit_key(hit.annotation_id, hit.granularity, hit.segment_index)
-            for hit in vector_hits
+            _hit_key(hit.annotation_id, hit.granularity, hit.segment_index) for hit in vector_hits
         ]
         fts_keys = [
             _hit_key(hit.annotation_id, hit.granularity, hit.segment_index)
@@ -439,9 +418,14 @@ class KnowledgeService:
             if record is None:
                 logger.warning(f"Orphan index hit for annotation {hit_key.annotation_id} ignored")
                 return False
-            if granularity is not None and hit_key.granularity != granularity:
+            if query.granularity is not None and hit_key.granularity != query.granularity:
                 return False
-            return self._passes_metadata_filter(record, tags, min_duration, max_duration)
+            return self._passes_metadata_filter(
+                record,
+                query.tags,
+                query.min_duration,
+                query.max_duration,
+            )
 
         # 过滤收敛后的两路有序命中（入库保证同一路内命中键唯一）
         vector_filtered = [key for key in vector_keys if passes(key)]
@@ -465,7 +449,7 @@ class KnowledgeService:
                 item[0].granularity,
                 -1 if item[0].segment_index is None else item[0].segment_index,
             ),
-        )[:limit]
+        )[: query.limit]
 
         results: List[SearchResult] = []
         for key, score in ordered:
@@ -500,7 +484,7 @@ class KnowledgeService:
     @staticmethod
     def _passes_metadata_filter(
         record: VideoAnnotationRecord,
-        tags: Optional[List[str]],
+        tags: Tuple[str, ...],
         min_duration: Optional[float],
         max_duration: Optional[float],
     ) -> bool:

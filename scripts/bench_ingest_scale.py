@@ -41,6 +41,7 @@ from web.backend.database import DB_PATH
 from web.backend.models import Base, Task, VideoAnnotationRecord
 from web.backend.services.knowledge.embedder import BaseEmbedder
 from web.backend.services.knowledge.fts_store import FTS_TABLE, SqliteFTSStore
+from web.backend.services.knowledge.query import KnowledgeQuery
 from web.backend.services.knowledge.service import (
     INGEST_FAILED,
     INGEST_INDEXED,
@@ -247,7 +248,7 @@ def search_latency_probe(service: KnowledgeService, db: Session) -> float:
     probes = ["夜间有车辆经过", "素材编号 00042", "行人横穿马路"]
     start = time.perf_counter()
     for query in probes:
-        service.search(db, query, limit=10)
+        service.search(db, KnowledgeQuery.create(query=query, limit=10))
     return (time.perf_counter() - start) * 1000.0 / len(probes)
 
 

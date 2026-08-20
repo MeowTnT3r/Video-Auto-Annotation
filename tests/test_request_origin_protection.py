@@ -65,7 +65,7 @@ def test_trusted_browser_origin_can_change_tasks_settings_tags_reingest_and_canc
 
     class EmptyReingestService:
         def reingest_all(self, _db):
-            return SimpleNamespace(total=0, indexed=0, skipped=0, failed=0)
+            return SimpleNamespace(total=0, indexed=0, skipped=0, failed=0, failures=())
 
     client.app.dependency_overrides[get_reingest_service] = EmptyReingestService
 

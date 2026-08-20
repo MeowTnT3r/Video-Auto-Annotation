@@ -22,21 +22,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.video_agent.input_limits import (
-    MAX_SEARCH_QUERY_CHARS,
-    DomainInputValidationError,
-)
+from src.video_agent.input_limits import DomainInputValidationError
 
 from ..database import get_db
 from ..models import VideoAnnotationRecord
 from ..schemas import (
     IngestResponse,
     ReingestAllResponse,
+    ReingestFailureItem,
     SearchResponse,
     SearchResultItem,
 )
 from ..services.knowledge.embedder import EmbedderError
 from ..services.knowledge.fts_store import FTSError
+from ..services.knowledge.query import DEFAULT_SEARCH_LIMIT, KnowledgeQuery
 from ..services.knowledge.service import KnowledgeService, build_knowledge_service
 from ..services.knowledge.vector_store import VectorStoreError
 
@@ -113,12 +112,12 @@ def reingest_all(
         skipped=summary.skipped,
         failed=summary.failed,
         failures=[
-            {
-                "annotation_id": failure.annotation_id,
-                "file_name": failure.file_name,
-                "reason": failure.reason,
-            }
-            for failure in getattr(summary, "failures", ())
+            ReingestFailureItem(
+                annotation_id=failure.annotation_id,
+                file_name=failure.file_name,
+                reason=failure.reason,
+            )
+            for failure in summary.failures
         ],
     )
 
@@ -127,40 +126,37 @@ def reingest_all(
 def search_knowledge(
     q: str = Query(
         ...,
-        min_length=1,
-        max_length=MAX_SEARCH_QUERY_CHARS,
         description="自然语言查询文本",
     ),
-    limit: int = Query(default=10, ge=1, le=100, description="结果条数"),
+    limit: int = Query(default=DEFAULT_SEARCH_LIMIT, description="结果条数"),
     tags: Optional[List[str]] = Query(default=None, description="标签过滤（命中任一即通过）"),
-    min_duration: Optional[float] = Query(default=None, ge=0, description="时长下限（秒，闭区间）"),
-    max_duration: Optional[float] = Query(default=None, ge=0, description="时长上限（秒，闭区间）"),
-    granularity: Optional[str] = Query(
-        default=None, pattern="^(video|segment)$", description="粒度偏好（缺省不限）"
-    ),
+    min_duration: Optional[float] = Query(default=None, description="时长下限（秒，闭区间）"),
+    max_duration: Optional[float] = Query(default=None, description="时长上限（秒，闭区间）"),
+    granularity: Optional[str] = Query(default=None, description="粒度偏好（缺省不限）"),
     db: Session = Depends(get_db),
     service: KnowledgeService = Depends(get_knowledge_service),
 ):
     """混合检索：向量 + FTS5 双路召回经 RRF 融合；空库返回明确空结果而非报错。"""
-    library_empty = db.execute(
-        select(VideoAnnotationRecord.id)
-        .where(VideoAnnotationRecord.indexed.is_(True))
-        .limit(1)
-    ).scalar_one_or_none() is None
     try:
-        outcome = service.search_with_diagnostics(
-            db,
-            q,
-            limit,
+        query = KnowledgeQuery.create(
+            query=q,
+            limit=limit,
             tags=tags,
             min_duration=min_duration,
             max_duration=max_duration,
             granularity=granularity,
         )
+        outcome = service.search_with_diagnostics(db, query)
     except DomainInputValidationError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except (EmbedderError, VectorStoreError, FTSError) as e:
         raise _knowledge_unavailable(e) from e
+    library_empty = (
+        db.execute(
+            select(VideoAnnotationRecord.id).where(VideoAnnotationRecord.indexed.is_(True)).limit(1)
+        ).scalar_one_or_none()
+        is None
+    )
     results = outcome.results
     return SearchResponse(
         query=q,

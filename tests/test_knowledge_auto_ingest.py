@@ -43,6 +43,7 @@ from web.backend.services.knowledge.service import (
     KnowledgeService,
     build_segment_texts,
 )
+from web.backend.services.knowledge.query import KnowledgeQuery
 from web.backend.services.knowledge.vector_store import (
     GRANULARITY_SEGMENT,
     GRANULARITY_VIDEO,
@@ -384,7 +385,7 @@ class TestRealFtsAndVectorIntegration:
             live = db.get(VideoAnnotationRecord, record.id)
             outcome = service.ingest_annotation(db, live)
             assert outcome.status == INGEST_INDEXED
-            results = service.search(db, "车辆", limit=5)
+            results = service.search(db, KnowledgeQuery.create(query="车辆", limit=5))
         finally:
             db.close()
         # 分段级命中与视频级命中同列表返回，分段级携带分段序号

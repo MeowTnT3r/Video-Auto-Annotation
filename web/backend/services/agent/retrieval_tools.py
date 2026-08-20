@@ -18,15 +18,20 @@ from typing import Any, Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.video_agent.input_limits import (
-    MAX_SEARCH_QUERY_CHARS,
-    DomainInputValidationError,
-    validate_search_query,
-)
+from src.video_agent.input_limits import MAX_SEARCH_QUERY_CHARS
 
 from ...models import VideoAnnotationRecord
 from ..knowledge.embedder import EmbedderError
 from ..knowledge.fts_store import FTSError
+from ..knowledge.query import (
+    DEFAULT_SEARCH_LIMIT,
+    MAX_SEARCH_LIMIT,
+    MIN_SEARCH_DURATION,
+    MIN_SEARCH_LIMIT,
+    SEARCH_GRANULARITIES,
+    KnowledgeQuery,
+    KnowledgeQueryValidationError,
+)
 from ..knowledge.service import (
     KnowledgeService,
     SearchResult,
@@ -62,9 +67,10 @@ RETRIEVAL_TOOL_SPECS: tuple[ToolSpec, ...] = (
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "maximum": 20,
-                    "description": "结果条数（默认 5）",
+                    "minimum": MIN_SEARCH_LIMIT,
+                    "maximum": MAX_SEARCH_LIMIT,
+                    "default": DEFAULT_SEARCH_LIMIT,
+                    "description": "结果条数（默认 10）",
                 },
                 "tags": {
                     "type": "array",
@@ -73,17 +79,17 @@ RETRIEVAL_TOOL_SPECS: tuple[ToolSpec, ...] = (
                 },
                 "min_duration": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": MIN_SEARCH_DURATION,
                     "description": "可选，时长下限（秒，闭区间）",
                 },
                 "max_duration": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": MIN_SEARCH_DURATION,
                     "description": "可选，时长上限（秒，闭区间）",
                 },
                 "granularity": {
                     "type": "string",
-                    "enum": ["video", "segment"],
+                    "enum": list(SEARCH_GRANULARITIES),
                     "description": "可选，粒度偏好（video/segment，缺省不限）",
                 },
             },
@@ -103,38 +109,6 @@ RETRIEVAL_TOOL_SPECS: tuple[ToolSpec, ...] = (
         },
     ),
 )
-
-
-def _parse_limit(arguments: dict[str, Any]) -> int:
-    limit = arguments.get("limit", 5)
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
-        raise RetrievalToolError("limit 必须是 1 到 20 之间的整数。")
-    return limit
-
-
-def _parse_tags(arguments: dict[str, Any]) -> list[str] | None:
-    tags = arguments.get("tags")
-    if tags is None:
-        return None
-    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
-        raise RetrievalToolError("tags 必须是标签名列表。")
-    return tags
-
-
-def _parse_number(arguments: dict[str, Any], key: str, label: str) -> float | None:
-    value = arguments.get(key)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise RetrievalToolError(f"{key} 必须是数字（{label}）。")
-    return float(value)
-
-
-def _parse_granularity(arguments: dict[str, Any]) -> str | None:
-    granularity = arguments.get("granularity")
-    if granularity is not None and granularity not in {"video", "segment"}:
-        raise RetrievalToolError("granularity 只能是 video 或 segment。")
-    return granularity
 
 
 def _parse_annotation_id(arguments: dict[str, Any]) -> int:
@@ -163,31 +137,21 @@ def _format_result(citation: int, result: SearchResult) -> dict[str, Any]:
 def _handle_search(
     db: Session, service: KnowledgeService, arguments: dict[str, Any]
 ) -> dict[str, Any]:
-    query = arguments.get("query")
     try:
-        query = validate_search_query(query)
-    except DomainInputValidationError as error:
-        if not isinstance(query, str) or not query.strip():
-            raise RetrievalToolError("检索需要提供 query（查询文本）。") from error
+        query = KnowledgeQuery.create(
+            query=arguments.get("query"),
+            limit=arguments.get("limit", DEFAULT_SEARCH_LIMIT),
+            tags=arguments.get("tags"),
+            min_duration=arguments.get("min_duration"),
+            max_duration=arguments.get("max_duration"),
+            granularity=arguments.get("granularity"),
+        )
+    except KnowledgeQueryValidationError as error:
         raise RetrievalToolError(str(error)) from error
 
-    limit = _parse_limit(arguments)
-    tags = _parse_tags(arguments)
-    min_duration = _parse_number(arguments, "min_duration", "秒")
-    max_duration = _parse_number(arguments, "max_duration", "秒")
-    granularity = _parse_granularity(arguments)
-
-    results = service.search(
-        db,
-        query,
-        limit,
-        tags=tags,
-        min_duration=min_duration,
-        max_duration=max_duration,
-        granularity=granularity,
-    )
+    results = service.search(db, query)
     return {
-        "query": query,
+        "query": query.text,
         "total": len(results),
         "results": [_format_result(index, result) for index, result in enumerate(results, start=1)],
     }

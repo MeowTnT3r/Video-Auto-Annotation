@@ -32,6 +32,7 @@ from web.backend.services.knowledge.service import (
     INGEST_INDEXED,
     build_knowledge_service,
 )
+from web.backend.services.knowledge.query import KnowledgeQuery
 from web.backend.services.knowledge.vector_store import (
     GRANULARITY_VIDEO,
     SqliteVecVectorStore,
@@ -105,7 +106,7 @@ def _ingest(factory, record_id) -> None:
 def _search(factory, query):
     db = factory()
     try:
-        return build_knowledge_service(db).search(db, query)
+        return build_knowledge_service(db).search(db, KnowledgeQuery.create(query=query))
     finally:
         db.close()
 

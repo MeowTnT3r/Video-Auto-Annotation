@@ -40,6 +40,7 @@ from web.backend.services.knowledge.service import (
     KnowledgeService,
     ReingestSummary,
 )
+from web.backend.services.knowledge.query import KnowledgeQuery
 from web.backend.services.knowledge.vector_store import (
     GRANULARITY_VIDEO,
     SqliteVecVectorStore,
@@ -169,7 +170,7 @@ class TestInvalidation:
         try:
             live = db.get(VideoAnnotationRecord, record_id)
             service.invalidate_annotation(db, live)
-            results = service.search(db, "车辆", limit=5)
+            results = service.search(db, KnowledgeQuery.create(query="车辆", limit=5))
         finally:
             db.close()
         assert _get_record(memory_db, record_id).indexed is False
@@ -215,7 +216,7 @@ class TestInvalidation:
             service.invalidate_annotation(db, live)
             outcome = service.ingest_annotation(db, live)
             assert outcome.status == INGEST_INDEXED
-            results = service.search(db, "车辆", limit=5)
+            results = service.search(db, KnowledgeQuery.create(query="车辆", limit=5))
         finally:
             db.close()
         assert _get_record(memory_db, record_id).indexed is True
@@ -359,7 +360,7 @@ class TestRealStoreInvalidationAndRebuild:
             live = db.get(VideoAnnotationRecord, record.id)
             assert service.ingest_annotation(db, live).status == INGEST_INDEXED
             service.invalidate_annotation(db, live)
-            results = service.search(db, "车辆", limit=5)
+            results = service.search(db, KnowledgeQuery.create(query="车辆", limit=5))
         finally:
             db.close()
         assert results == []
@@ -418,7 +419,7 @@ class TestRealStoreInvalidationAndRebuild:
             )
             summary = service4.reingest_all(db)
             assert summary.indexed == 1
-            results = service4.search(db, "车辆", limit=5)
+            results = service4.search(db, KnowledgeQuery.create(query="车辆", limit=5))
         finally:
             db.close()
         assert results != [] and results[0].annotation_id == record.id
