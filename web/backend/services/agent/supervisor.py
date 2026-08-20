@@ -26,6 +26,7 @@ from .service import (
     messages_to_prompt,
     stream_model_reply,
 )
+from .checkpoint import prune_thread_checkpoints
 from .material_matching import build_material_matching_subgraph
 from .store import recall_memories
 from .task_tools import ToolSpec
@@ -430,4 +431,14 @@ def build_supervisor_agent_service(
     builder.add_edge("search_agent", END)
     builder.add_edge("material_agent", END)
     builder.add_edge("settings_agent", END)
-    return AgentService(builder.compile(checkpointer=checkpointer))
+    checkpoint_pruner: Callable[[str], None] | None = None
+    if checkpointer is not None:
+
+        def prune_checkpoints(thread_id: str) -> None:
+            prune_thread_checkpoints(checkpointer, thread_id)
+
+        checkpoint_pruner = prune_checkpoints
+    return AgentService(
+        builder.compile(checkpointer=checkpointer),
+        checkpoint_pruner=checkpoint_pruner,
+    )

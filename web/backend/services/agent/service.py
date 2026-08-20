@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from operator import add
+import logging
 from threading import Event
 from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict
 
@@ -17,7 +17,14 @@ from .cancellation import (
     iterate_cancellable,
     run_cancellable,
 )
+from .checkpoint import prune_thread_checkpoints
 from .store import recall_memories
+
+logger = logging.getLogger(__name__)
+
+MAX_CONVERSATION_CONTEXT_MESSAGES = 24
+MAX_CONVERSATION_CONTEXT_CHARS = 24_000
+CONTEXT_TRUNCATION_NOTICE = "[较早对话已因上下文预算被截断]"
 
 
 class StreamingChatModel(Protocol):
@@ -67,17 +74,64 @@ class ChatTurn(TypedDict):
     content: str
 
 
+def merge_bounded_conversation_messages(
+    current: list[ChatTurn], updates: list[ChatTurn]
+) -> list[ChatTurn]:
+    """Append turns while keeping a deterministic, visible recent-history window."""
+    was_truncated = any(turn["content"] == CONTEXT_TRUNCATION_NOTICE for turn in current)
+    combined = [
+        turn for turn in [*current, *updates] if turn["content"] != CONTEXT_TRUNCATION_NOTICE
+    ]
+    rendered_cost = sum(len(turn["content"]) + 6 for turn in combined) + 4
+    if (
+        not was_truncated
+        and len(combined) <= MAX_CONVERSATION_CONTEXT_MESSAGES
+        and rendered_cost <= MAX_CONVERSATION_CONTEXT_CHARS
+    ):
+        return combined
+
+    kept_reversed: list[ChatTurn] = []
+    remaining_chars = MAX_CONVERSATION_CONTEXT_CHARS - len(CONTEXT_TRUNCATION_NOTICE) - 16
+    for turn in reversed(combined):
+        turn_cost = len(turn["content"]) + 6
+        if len(kept_reversed) >= MAX_CONVERSATION_CONTEXT_MESSAGES - 1:
+            break
+        if kept_reversed and turn_cost > remaining_chars:
+            break
+        kept_reversed.append(turn)
+        remaining_chars -= turn_cost
+
+    kept = list(reversed(kept_reversed))
+    if len(kept) > 1 and kept[0]["role"] == "assistant":
+        kept.pop(0)
+    dropped = len(combined) - len(kept)
+    if dropped:
+        logger.info(
+            "conversation_context_truncated",
+            extra={
+                "dropped_message_count": dropped,
+                "retained_message_count": len(kept),
+                "context_character_limit": MAX_CONVERSATION_CONTEXT_CHARS,
+            },
+        )
+    return [
+        {"role": "assistant", "content": CONTEXT_TRUNCATION_NOTICE},
+        *kept,
+    ]
+
+
 class ConversationState(TypedDict):
     """Public input/output state of the conversation graph."""
 
-    messages: Annotated[list[ChatTurn], add]
+    messages: Annotated[list[ChatTurn], merge_bounded_conversation_messages]
 
 
 class AgentService:
     """Runs the conversation graph and exposes its ordered response deltas."""
 
-    def __init__(self, graph) -> None:
+    def __init__(self, graph, checkpoint_pruner: Callable[[str], None] | None = None) -> None:
         self._graph = graph
+        self._checkpoint_pruner = checkpoint_pruner
 
     def stream_reply(
         self,
@@ -99,6 +153,8 @@ class AgentService:
                 try:
                     item = next(stream)
                 except StopIteration:
+                    if self._checkpoint_pruner is not None:
+                        self._checkpoint_pruner(thread_id)
                     return
             yield item
 
@@ -157,4 +213,14 @@ def build_agent_service(
     builder.add_node("respond", respond)
     builder.add_edge(START, "respond")
     builder.add_edge("respond", END)
-    return AgentService(builder.compile(checkpointer=checkpointer))
+    checkpoint_pruner: Callable[[str], None] | None = None
+    if checkpointer is not None:
+
+        def prune_checkpoints(thread_id: str) -> None:
+            prune_thread_checkpoints(checkpointer, thread_id)
+
+        checkpoint_pruner = prune_checkpoints
+    return AgentService(
+        builder.compile(checkpointer=checkpointer),
+        checkpoint_pruner=checkpoint_pruner,
+    )

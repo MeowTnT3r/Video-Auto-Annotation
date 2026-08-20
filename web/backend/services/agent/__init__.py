@@ -18,6 +18,7 @@ from ...input_limits import (
 from .checkpoint import (
     AgentStateCheckpointer,
     DEFAULT_AGENT_STATE_PATH,
+    MAX_CONVERSATION_CHECKPOINTS_PER_THREAD,
     create_agent_checkpointer,
     get_agent_state_path,
 )
@@ -41,6 +42,8 @@ from .service import (
     ChatModelUnavailableError,
     ChatTurn,
     ConversationState,
+    MAX_CONVERSATION_CONTEXT_CHARS,
+    MAX_CONVERSATION_CONTEXT_MESSAGES,
     StreamingChatModel,
     build_agent_service,
 )
@@ -82,6 +85,9 @@ __all__ = [
     "MAX_TOOL_STEPS",
     "MAX_CHAT_MESSAGE_BYTES",
     "MAX_CHAT_MESSAGE_CHARS",
+    "MAX_CONVERSATION_CONTEXT_CHARS",
+    "MAX_CONVERSATION_CONTEXT_MESSAGES",
+    "MAX_CONVERSATION_CHECKPOINTS_PER_THREAD",
     "MAX_MEMORY_KEY_CHARS",
     "MAX_MEMORY_ITEMS_PER_NAMESPACE",
     "MAX_MEMORY_NAMESPACE_SEGMENT_CHARS",

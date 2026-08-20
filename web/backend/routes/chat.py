@@ -1,15 +1,12 @@
 """SSE conversation endpoint; task progress remains on the WebSocket route."""
 
-import hashlib
 import json
-import sqlite3
 from collections.abc import Iterator
-from pathlib import Path
-from threading import Event, Lock
+from threading import Event
 from typing import Literal, TypedDict, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from typing_extensions import NotRequired
@@ -39,6 +36,12 @@ from ..services.agent import (
     build_supervisor_agent_service,
 )
 from ..services.chat_provider_config import ChatProviderConfigError, get_chat_provider_config
+from ..services.chat_replay import (
+    ChatReplayCapacityError,
+    ChatReplayExpiredError,
+    ChatRunReplayStore,
+    ReplayRetentionPolicy,
+)
 from ..services.secret_store import redact_sensitive_fields
 
 router = APIRouter(tags=["Chat"])
@@ -120,82 +123,6 @@ class UnavailableAgentService:
         yield  # pragma: no cover - makes this method an iterator
 
 
-class ChatRunReplayStore:
-    """Durable replay for completed idempotent chat runs."""
-
-    def __init__(self, path: Path) -> None:
-        self._lock = Lock()
-        self._active: dict[tuple[str, str], str] = {}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = sqlite3.connect(str(path), check_same_thread=False)
-        self._connection.execute("""
-            CREATE TABLE IF NOT EXISTS chat_run_replays (
-                thread_id TEXT NOT NULL,
-                run_id TEXT NOT NULL,
-                message_digest TEXT NOT NULL,
-                events_json TEXT NOT NULL,
-                PRIMARY KEY (thread_id, run_id)
-            )
-            """)
-        self._connection.commit()
-
-    @staticmethod
-    def _message_digest(message: str) -> str:
-        return hashlib.sha256(message.encode("utf-8")).hexdigest()
-
-    def claim(self, thread_id: str, run_id: str, message: str) -> tuple[str, ...] | None:
-        """Claim a new run or return its exact completed SSE replay."""
-        key = (thread_id, run_id)
-        message_digest = self._message_digest(message)
-        with self._lock:
-            completed = self._connection.execute(
-                """
-                SELECT message_digest, events_json
-                FROM chat_run_replays
-                WHERE thread_id = ? AND run_id = ?
-                """,
-                key,
-            ).fetchone()
-            if completed is not None:
-                original_digest, events_json = completed
-                if original_digest != message_digest:
-                    raise ValueError("run_id 已用于另一条消息。")
-                return tuple(json.loads(events_json))
-            if key in self._active:
-                raise ValueError("相同 run_id 的对话运行仍在进行中。")
-            self._active[key] = message_digest
-        return None
-
-    def complete(self, thread_id: str, run_id: str, message: str, events: list[str]) -> None:
-        key = (thread_id, run_id)
-        with self._lock:
-            self._active.pop(key, None)
-            self._connection.execute(
-                """
-                INSERT INTO chat_run_replays (
-                    thread_id, run_id, message_digest, events_json
-                ) VALUES (?, ?, ?, ?)
-                ON CONFLICT(thread_id, run_id) DO NOTHING
-                """,
-                (
-                    thread_id,
-                    run_id,
-                    self._message_digest(message),
-                    json.dumps(events, ensure_ascii=False),
-                ),
-            )
-            self._connection.commit()
-
-    def abandon(self, thread_id: str, run_id: str) -> None:
-        """Release a run that ended before it produced terminal events."""
-        with self._lock:
-            self._active.pop((thread_id, run_id), None)
-
-    def close(self) -> None:
-        with self._lock:
-            self._connection.close()
-
-
 def _require_agent_resource(
     request: Request,
     attribute: str,
@@ -269,12 +196,39 @@ def _sse(event: SSEEventName, payload: SSEPayload, event_id: str) -> str:
     return f"id: {event_id}\nevent: {event}\ndata: {data}\n\n"
 
 
+def _events_after_cursor(
+    replay: tuple[str, ...], last_event_id: str | None, thread_id: str, run_id: str
+) -> tuple[str, ...]:
+    if last_event_id is None:
+        return replay
+    prefix = f"{thread_id}:{run_id}:"
+    if not last_event_id.startswith(prefix):
+        raise ValueError("Last-Event-ID 不属于当前对话运行。")
+    try:
+        sequence = int(last_event_id[len(prefix) :])
+    except ValueError as error:
+        raise ValueError("Last-Event-ID 格式无效。") from error
+    if sequence < 0:
+        raise ValueError("Last-Event-ID 格式无效。")
+    available_sequences = [
+        int(event.split("\n", 1)[0].removeprefix("id: ").removeprefix(prefix)) for event in replay
+    ]
+    if available_sequences and sequence > available_sequences[-1]:
+        raise ValueError("Last-Event-ID 超出当前回放范围。")
+    return tuple(
+        event
+        for event, event_sequence in zip(replay, available_sequences)
+        if event_sequence > sequence
+    )
+
+
 @router.post("/api/chat")
 def chat(
     request: ChatRequest,
     service: AgentService | UnavailableAgentService = Depends(get_agent_service),
     runs: AgentRunRegistry = Depends(get_agent_run_registry),
     replays: ChatRunReplayStore = Depends(get_chat_run_replay_store),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
 ):
     """Stream one graph reply as replayable, ordered SSE events."""
     thread_id = request.thread_id or str(uuid4())
@@ -282,9 +236,17 @@ def chat(
 
     try:
         replay = replays.claim(thread_id, run_id, request.message)
+    except ChatReplayExpiredError as error:
+        raise HTTPException(status_code=410, detail=str(error)) from error
+    except ChatReplayCapacityError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if replay is not None:
+        try:
+            replay = _events_after_cursor(replay, last_event_id, thread_id, run_id)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         return StreamingResponse(
             iter(replay),
             media_type="text/event-stream",
@@ -378,6 +340,14 @@ def chat(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+__all__ = [
+    "ChatReplayExpiredError",
+    "ChatRunReplayStore",
+    "ReplayRetentionPolicy",
+    "router",
+]
 
 
 @router.post("/api/chat/cancel", response_model=ChatCancelResponse)

@@ -3,6 +3,9 @@
 from web.backend.database import DB_PATH
 from web.backend.services.agent import (
     DEFAULT_AGENT_STATE_PATH,
+    MAX_CONVERSATION_CHECKPOINTS_PER_THREAD,
+    MAX_CONVERSATION_CONTEXT_CHARS,
+    MAX_CONVERSATION_CONTEXT_MESSAGES,
     build_agent_service,
     create_agent_checkpointer,
 )
@@ -147,3 +150,29 @@ def test_chat_http_uses_thread_memory_across_requests(tmp_path, agent_client, pa
     assert second_events[1][1]["text"] == "HTTP 第二次回答"
     assert "HTTP 第一次提问" in second_model.prompts[0]
     assert "HTTP 第一次回答" in second_model.prompts[0]
+
+
+def test_long_conversation_bounds_the_next_model_prompt_without_losing_current_intent(
+    tmp_path,
+) -> None:
+    checkpointer = create_agent_checkpointer(tmp_path / "bounded-context.db")
+    try:
+        model = RecordingStreamingChatModel("回答" * 300)
+        service = build_agent_service(model, checkpointer=checkpointer.saver)
+
+        for index in range(MAX_CONVERSATION_CONTEXT_MESSAGES + 4):
+            question = f"第 {index} 轮：" + (str(index) * 900)
+            list(service.stream_reply(question, "thread-bounded"))
+
+        prompt = model.prompts[-1]
+        assert f"第 {MAX_CONVERSATION_CONTEXT_MESSAGES + 3} 轮" in prompt
+        assert "第 0 轮" not in prompt
+        assert "较早对话已因上下文预算被截断" in prompt
+        assert len(prompt) <= MAX_CONVERSATION_CONTEXT_CHARS + 64
+        checkpoint_count = checkpointer.saver.conn.execute(
+            "SELECT COUNT(*) FROM checkpoints WHERE thread_id = ?",
+            ("thread-bounded",),
+        ).fetchone()[0]
+        assert checkpoint_count <= MAX_CONVERSATION_CHECKPOINTS_PER_THREAD
+    finally:
+        checkpointer.close()
