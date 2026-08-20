@@ -1,6 +1,5 @@
 import json
 import logging
-from datetime import datetime
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +11,7 @@ from src.video_agent.input_limits import (
     DomainInputValidationError,
     validate_annotation_record_content,
 )
+from src.video_agent.time_utils import utc_now
 
 from ..database import get_db
 from ..models import Task, VideoAnnotationRecord
@@ -71,7 +71,7 @@ def get_task_annotation_summary(
         annotations=annotation_responses,
         processing_start_time=task.started_at,
         processing_end_time=task.completed_at,
-        export_timestamp=datetime.utcnow(),
+        export_timestamp=utc_now(),
     )
 
 

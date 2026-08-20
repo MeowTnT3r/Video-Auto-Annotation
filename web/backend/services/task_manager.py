@@ -2,7 +2,6 @@ import os
 import shutil
 import logging
 import threading
-from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Callable, Dict, Any, cast
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,6 +16,7 @@ from src.video_agent.input_limits import (
     validate_task_max_workers,
     validate_task_name,
 )
+from src.video_agent.time_utils import utc_now
 
 from ..models import Task, VideoAnnotationRecord, Tag
 from ..database import SessionLocal
@@ -229,7 +229,7 @@ class TaskManager:
                 previous_started_at = task.started_at
                 previous_completed_at = task.completed_at
                 task.status = "processing"
-                task.started_at = datetime.utcnow()
+                task.started_at = utc_now()
                 task.completed_at = None
                 try:
                     task_db.commit()
@@ -337,7 +337,7 @@ class TaskManager:
                 return
 
             task.status = "processing"
-            task.started_at = datetime.utcnow()
+            task.started_at = utc_now()
             db.commit()
 
             _notify(
@@ -441,7 +441,7 @@ class TaskManager:
                     task.status = "failed"
                 else:
                     task.status = "completed"
-                task.completed_at = datetime.utcnow()
+                task.completed_at = utc_now()
                 db.commit()
 
             # 入库在任务状态落定之后执行（P1 工单 03）；失败只记日志。
@@ -466,7 +466,7 @@ class TaskManager:
                 task = TaskManager.get_task(db, task_id)
                 if task:
                     task.status = "failed"
-                    task.completed_at = datetime.utcnow()
+                    task.completed_at = utc_now()
                     db.commit()
             except Exception:
                 pass
@@ -595,7 +595,7 @@ class TaskManager:
                         segments=segments,
                         keyframes=persisted_keyframes,
                         provider_name=result_data.get("provider_name"),
-                        processing_timestamp=datetime.utcnow(),
+                        processing_timestamp=utc_now(),
                     )
                 ),
             )
@@ -624,7 +624,7 @@ class TaskManager:
             .values(
                 status="failed",
                 error_message=error_message,
-                processing_timestamp=datetime.utcnow(),
+                processing_timestamp=utc_now(),
             )
         )
         db.commit()

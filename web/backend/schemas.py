@@ -1,6 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any
-from datetime import datetime
 from enum import Enum
 from uuid import UUID
 
@@ -23,6 +22,7 @@ from src.video_agent.input_limits import (
     validate_tag_value,
     validate_task_name,
 )
+from src.video_agent.time_utils import UTCAwareDateTime, utc_now
 
 from .input_limits import (
     MAX_CHAT_MESSAGE_CHARS,
@@ -106,7 +106,7 @@ class VideoAnnotationResponse(BaseModel):
     keyframes: List[KeyframeResponse] = Field(default_factory=list)
     provider_name: Optional[str] = None
     indexed: bool = False
-    processing_timestamp: Optional[datetime] = None
+    processing_timestamp: Optional[UTCAwareDateTime] = None
     error_message: Optional[str] = None
 
     @field_validator("segments", mode="before")
@@ -120,16 +120,15 @@ class VideoAnnotationResponse(BaseModel):
     def coerce_keyframes(cls, value):
         return value if value else []
 
-
 class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     name: str
     status: TaskStatus
-    created_at: datetime
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
+    created_at: UTCAwareDateTime
+    started_at: Optional[UTCAwareDateTime] = None
+    completed_at: Optional[UTCAwareDateTime] = None
     total_videos: int = 0
     processed_videos: int = 0
     successful_videos: int = 0
@@ -225,8 +224,8 @@ class TagResponse(BaseModel):
     description: Optional[str] = None
     is_system: bool = False
     is_active: bool = True
-    created_at: datetime
-    updated_at: datetime
+    created_at: UTCAwareDateTime
+    updated_at: UTCAwareDateTime
 
 
 class TagListResponse(BaseModel):
@@ -250,7 +249,7 @@ class SettingResponse(BaseModel):
     key: str
     value: Optional[str] = Field(None, description="Decrypted value for display")
     encrypted: bool = False
-    updated_at: datetime
+    updated_at: UTCAwareDateTime
 
 
 class SettingListResponse(BaseModel):
@@ -350,9 +349,9 @@ class AnnotationExportResponse(BaseModel):
     successful_annotations: int
     failed_annotations: int
     annotations: List[VideoAnnotationResponse]
-    processing_start_time: Optional[datetime] = None
-    processing_end_time: Optional[datetime] = None
-    export_timestamp: datetime = Field(default_factory=datetime.utcnow)
+    processing_start_time: Optional[UTCAwareDateTime] = None
+    processing_end_time: Optional[UTCAwareDateTime] = None
+    export_timestamp: UTCAwareDateTime = Field(default_factory=utc_now)
 
 
 class IngestResponse(BaseModel):

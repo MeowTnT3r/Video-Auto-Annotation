@@ -1,12 +1,12 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Optional, Dict, Any
 from enum import Enum
-import datetime
 
 from ..input_limits import (
     MAX_ANNOTATION_RECORD_DESCRIPTION_CHARS,
     validate_annotation_record_content,
 )
+from ..time_utils import UTCAwareDateTime, utc_now
 
 
 class TagEnum(str, Enum):
@@ -61,8 +61,8 @@ class VideoAnnotation(BaseModel):
         None,
         description="Reason why the video is marked as abnormal (e.g., 'Duration < 3s', 'Decoding failed').",
     )
-    processing_timestamp: datetime.datetime = Field(
-        default_factory=datetime.datetime.utcnow,
+    processing_timestamp: UTCAwareDateTime = Field(
+        default_factory=utc_now,
         description="Timestamp when the annotation was processed.",
     )
     confidence_scores: Optional[Dict[str, float]] = Field(
@@ -131,10 +131,10 @@ class AnnotationResult(BaseModel):
     annotations: List[VideoAnnotation] = Field(
         ..., description="A list of annotation results for each video."
     )
-    processing_start_time: datetime.datetime = Field(
+    processing_start_time: UTCAwareDateTime = Field(
         ..., description="Timestamp when the batch processing started."
     )
-    processing_end_time: Optional[datetime.datetime] = Field(
+    processing_end_time: Optional[UTCAwareDateTime] = Field(
         None, description="Timestamp when the batch processing finished."
     )
     execution_metadata: Optional[Dict[str, Any]] = Field(
@@ -213,8 +213,8 @@ class APIResponsePayload(BaseModel):
 #     "successful_annotations": 1,
 #     "failed_annotations": 0,
 #     "annotations": [annotation_data], # Assuming annotation_data is valid
-#     "processing_start_time": datetime.datetime.utcnow(),
-#     "processing_end_time": datetime.datetime.utcnow(),
+#     "processing_start_time": utc_now(),
+#     "processing_end_time": utc_now(),
 # }
 #
 # try:

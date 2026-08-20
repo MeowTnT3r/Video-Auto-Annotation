@@ -4,7 +4,6 @@ from sqlalchemy import (
     String,
     Float,
     Boolean,
-    DateTime,
     Text,
     ForeignKey,
     JSON,
@@ -20,8 +19,10 @@ from src.video_agent.input_limits import (
     MIN_TASK_MAX_WORKERS,
     validate_task_max_workers,
 )
+from src.video_agent.time_utils import utc_now
 
 from .database import Base
+from .utc_datetime import UTCDateTime
 
 
 class Task(Base):
@@ -37,9 +38,9 @@ class Task(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="pending")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    started_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime(), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime(), nullable=True)
     total_videos: Mapped[int] = mapped_column(Integer, default=0)
     processed_videos: Mapped[int] = mapped_column(Integer, default=0)
     successful_videos: Mapped[int] = mapped_column(Integer, default=0)
@@ -81,7 +82,7 @@ class VideoAnnotationRecord(Base):
     provider_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     # 知识库入库标记（P1 工单 02）：入库成功置 True；旧记录按未入库处理
     indexed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
-    processing_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    processing_timestamp: Mapped[Optional[datetime]] = mapped_column(UTCDateTime(), nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     task: Mapped["Task"] = relationship("Task", back_populates="video_annotations")
@@ -96,9 +97,9 @@ class Tag(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+        UTCDateTime(), default=utc_now, onupdate=utc_now
     )
 
 
@@ -110,5 +111,5 @@ class Setting(Base):
     value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     encrypted: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+        UTCDateTime(), default=utc_now, onupdate=utc_now
     )

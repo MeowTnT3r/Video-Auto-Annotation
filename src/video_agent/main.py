@@ -1,5 +1,4 @@
 import argparse
-import datetime
 import json
 import logging
 import os
@@ -19,6 +18,7 @@ from src.video_agent.core.fallback_runner import FallbackCallback, FallbackRunne
 from src.video_agent.core.video_processor import find_video_files, process_video_file
 from src.video_agent.input_limits import validate_task_max_workers
 from src.video_agent.models.schemas import AnnotationResult, TagEnum, VideoAnnotation
+from src.video_agent.time_utils import utc_now
 from src.video_agent.utils.security_utils import SensitiveDataFilter
 
 
@@ -297,7 +297,7 @@ def main(
         CLI 入口负责装配 runner；调用方不应从环境变量另行创建 Provider。
     """
     max_workers = validate_task_max_workers(max_workers)
-    start_time = datetime.datetime.utcnow()
+    start_time = utc_now()
 
     logger.info(f"Starting Video Annotation Agent")
     logger.info(f"Input Directory: {input_directory}")
@@ -360,7 +360,7 @@ def main(
                     pbar.update(1)
 
     # Step 3: Aggregate results into AnnotationResult
-    end_time = datetime.datetime.utcnow()
+    end_time = utc_now()
 
     try:
         final_result = AnnotationResult(
@@ -385,7 +385,7 @@ def main(
 
         # Step 4: Save to JSON
         if output_json_path is None:
-            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            timestamp = utc_now().strftime("%Y%m%d_%H%M%S")
             output_json_path = os.path.join(
                 settings.output_json_directory, f"annotation_results_{timestamp}.json"
             )
