@@ -2,6 +2,7 @@
 
 from web.backend.services.agent import (
     DEFAULT_MEMORY_NAMESPACE,
+    MAX_MODEL_CONTEXT_CHARS,
     build_agent_service,
     create_agent_checkpointer,
     create_long_term_memory_store,
@@ -113,3 +114,18 @@ def test_graph_without_memory_leaves_prompt_unchanged() -> None:
     list(service.stream_reply("你好", "thread-no-memory"))
 
     assert model.prompts == ["你好"]
+
+
+def test_memory_injected_prompt_keeps_current_intent_within_model_budget(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "web.backend.services.agent.service.recall_memories",
+        lambda _store: ["旧记忆" * 20_000],
+    )
+    model = ScriptedStreamingChatModel(["回答"])
+    service = build_agent_service(model, store=object())
+
+    list(service.stream_reply("必须保留的当前意图", "thread-large-memory"))
+
+    assert len(model.prompts[0]) <= MAX_MODEL_CONTEXT_CHARS
+    assert "必须保留的当前意图" in model.prompts[0]
+    assert "较早提示内容已因模型上下文预算被截断" in model.prompts[0]

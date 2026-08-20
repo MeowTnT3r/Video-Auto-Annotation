@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import logging
 from threading import Event
-from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict, cast
+from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import StreamWriter
@@ -24,7 +24,9 @@ logger = logging.getLogger(__name__)
 
 MAX_CONVERSATION_CONTEXT_MESSAGES = 24
 MAX_CONVERSATION_CONTEXT_CHARS = 24_000
+MAX_MODEL_CONTEXT_CHARS = 32_000
 CONTEXT_TRUNCATION_NOTICE = "[较早对话已因上下文预算被截断]"
+MODEL_PROMPT_TRUNCATION_NOTICE = "[较早提示内容已因模型上下文预算被截断]"
 
 
 class StreamingChatModel(Protocol):
@@ -57,7 +59,7 @@ def _translate_chat_model_errors() -> Iterator[None]:
 def invoke_chat_model(operation: Callable[[], ModelResult]) -> ModelResult:
     """Run one non-streaming Provider operation under the Agent error contract."""
     with _translate_chat_model_errors():
-        return cast(ModelResult, run_cancellable(operation))
+        return run_cancellable(operation)
     raise AssertionError("unreachable")
 
 
@@ -179,6 +181,22 @@ def messages_to_prompt(messages: list[ChatTurn]) -> str:
     return "\n".join(lines)
 
 
+def bound_model_prompt(prompt: str, limit: int = MAX_MODEL_CONTEXT_CHARS) -> str:
+    """Keep the newest intent visible while enforcing an exact prompt boundary."""
+    if len(prompt) <= limit:
+        return prompt
+    prefix = f"{MODEL_PROMPT_TRUNCATION_NOTICE}\n"
+    bounded = prefix + prompt[-max(0, limit - len(prefix)) :]
+    logger.info(
+        "agent_model_prompt_truncated",
+        extra={
+            "dropped_character_count": len(prompt) - len(bounded),
+            "model_context_character_limit": limit,
+        },
+    )
+    return bounded
+
+
 def inject_memories(prompt: str, memories: list[str]) -> str:
     """Prefix recalled long-term memories so the model can use them."""
     if not memories:
@@ -205,6 +223,7 @@ def build_agent_service(
         prompt = messages_to_prompt(state["messages"])
         if store is not None:
             prompt = inject_memories(prompt, recall_memories(store))
+        prompt = bound_model_prompt(prompt)
         deltas: list[str] = []
         for delta in stream_model_reply(model, prompt):
             deltas.append(delta)

@@ -22,6 +22,8 @@ from .service import (
     AgentService,
     ChatTurn,
     ConversationState,
+    MAX_MODEL_CONTEXT_CHARS,
+    bound_model_prompt,
     inject_memories,
     invoke_chat_model,
     messages_to_prompt,
@@ -36,7 +38,6 @@ logger = logging.getLogger(__name__)
 
 #: 任务工具循环的安全阀：连续调用超过该次数后直接收束，防止模型空转。
 MAX_TOOL_STEPS = 6
-MAX_MODEL_CONTEXT_CHARS = 32_000
 MAX_TOOL_RESULT_CONTEXT_CHARS = 4_000
 TOOL_RESULT_TRUNCATION_NOTICE = "[工具结果已按上下文预算截断]"
 OLDER_TOOL_RESULTS_TRUNCATION_NOTICE = "[较早工具结果已按上下文预算截断]"
@@ -174,7 +175,7 @@ def _base_prompt(messages: Sequence[ChatTurn], store) -> str:
     prompt = messages_to_prompt(list(messages))
     if store is not None:
         prompt = inject_memories(prompt, recall_memories(store))
-    return prompt
+    return bound_model_prompt(prompt)
 
 
 def _render_tool_result(name: str, result: dict[str, Any]) -> str:
@@ -205,14 +206,15 @@ def _bounded_tool_prompt(
         retained.pop(0)
         omitted = True
 
-    parts = [base_prompt]
-    if omitted:
-        parts.append(OLDER_TOOL_RESULTS_TRUNCATION_NOTICE)
-    available = MAX_MODEL_CONTEXT_CHARS - len("\n\n".join(parts)) - 2
     latest = retained[0]
-    if len(latest) > available:
-        latest = latest[: max(0, available - len(TOOL_RESULT_TRUNCATION_NOTICE))]
-        latest += TOOL_RESULT_TRUNCATION_NOTICE
+    notice = OLDER_TOOL_RESULTS_TRUNCATION_NOTICE if omitted else ""
+    reserved = len(latest) + 2
+    if notice:
+        reserved += len(notice) + 2
+    base_prompt = bound_model_prompt(base_prompt, MAX_MODEL_CONTEXT_CHARS - reserved)
+    parts = [base_prompt]
+    if notice:
+        parts.append(notice)
     parts.append(latest)
     prompt = "\n\n".join(parts)
     if omitted or latest != retained[0]:

@@ -6,7 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from queue import Empty, Full, Queue
-from threading import Event, Lock
+from threading import Event, Lock, Thread, current_thread
 from typing import TypeVar, cast
 
 
@@ -166,6 +166,7 @@ class AgentRunRegistry:
     def __init__(self) -> None:
         self._lock = Lock()
         self._runs: dict[str, set[Event]] = {}
+        self._workers: set[Thread] = set()
         self._pool = _ProviderWorkerPool()
 
     @contextmanager
@@ -191,13 +192,33 @@ class AgentRunRegistry:
             cancellation.set()
         return bool(runs)
 
+    def start_worker(self, operation: Callable[[], None], name: str) -> Thread:
+        """Start a run producer owned and joined by this registry."""
+        worker: Thread
+
+        def run() -> None:
+            try:
+                operation()
+            finally:
+                with self._lock:
+                    self._workers.discard(worker)
+
+        worker = Thread(target=run, name=name, daemon=True)
+        with self._lock:
+            self._workers.add(worker)
+        worker.start()
+        return worker
+
     def close(self) -> None:
         """Cancel active runs and release queued Provider work during app shutdown."""
         with self._lock:
             runs = tuple(
                 cancellation for thread_runs in self._runs.values() for cancellation in thread_runs
             )
-            self._runs.clear()
+            workers = tuple(self._workers)
         for cancellation in runs:
             cancellation.set()
+        for worker in workers:
+            if worker is not current_thread():
+                worker.join()
         self._pool.close()

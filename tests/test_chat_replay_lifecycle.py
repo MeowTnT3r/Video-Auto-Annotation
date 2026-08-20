@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import time
-from threading import Thread
+import asyncio
+from threading import Event, Thread
 
 import pytest
 import web.backend.routes.chat as chat_route
 
-from tests.chat_fakes import ScriptedStreamingChatModel
+from tests.chat_fakes import ScriptedStreamingChatModel, wait_for_completed_replay
 from web.backend.routes.chat import (
     ChatReplayCapacityError,
     ChatReplayExpiredError,
@@ -236,15 +236,19 @@ def test_recovery_cursor_is_gone_even_after_its_tombstone_rotates(tmp_path, agen
         replay_store.close()
 
 
-def test_client_disconnect_finishes_same_run_for_later_replay(tmp_path, monkeypatch) -> None:
-    captured = {}
+def test_client_disconnect_finishes_same_run_for_later_replay(tmp_path) -> None:
+    started = Event()
+    release = Event()
 
-    class CapturingStreamingResponse:
-        def __init__(self, content, **_kwargs):
-            captured["iterator"] = content
+    class PausingModel(ScriptedStreamingChatModel):
+        def stream(self, prompt: str):
+            self.prompts.append(prompt)
+            started.set()
+            yield "甲"
+            assert release.wait(5)
+            yield "乙"
 
-    monkeypatch.setattr(chat_route, "StreamingResponse", CapturingStreamingResponse)
-    model = ScriptedStreamingChatModel(["甲", "乙"])
+    model = PausingModel([])
     service = build_agent_service(model)
     store = ChatRunReplayStore(tmp_path / "disconnect.db")
     runs = AgentRunRegistry()
@@ -254,28 +258,86 @@ def test_client_disconnect_finishes_same_run_for_later_replay(tmp_path, monkeypa
         run_id="44444444-4444-4444-8444-444444444444",
     )
     try:
-        chat_route.chat(payload, service, runs, store, None)
-        iterator = captured["iterator"]
-        assert "甲" in next(iterator)
-        iterator.close()
+        response = chat_route.chat(payload, service, runs, store, None)
 
-        deadline = time.monotonic() + 5
-        while True:
+        async def disconnect_after_first_event() -> None:
+            async def receive():
+                assert await asyncio.to_thread(started.wait, 5)
+                return {"type": "http.disconnect"}
+
+            async def send(_message):
+                return None
+
+            async def release_model() -> None:
+                assert await asyncio.to_thread(started.wait, 5)
+                await asyncio.sleep(0.05)
+                release.set()
+
+            release_task = asyncio.create_task(release_model())
             try:
-                replay = store.claim(
-                    "thread-disconnect",
-                    "44444444-4444-4444-8444-444444444444",
-                    "断线恢复",
+                await response(
+                    {"type": "http", "asgi": {"spec_version": "2.3"}},
+                    receive,
+                    send,
                 )
-            except ValueError:
-                if time.monotonic() >= deadline:
-                    raise AssertionError("disconnected run did not persist its replay in time")
-                time.sleep(0.01)
-                continue
-            break
-        assert replay is not None
+            finally:
+                await release_task
+
+        asyncio.run(disconnect_after_first_event())
+
+        replay = wait_for_completed_replay(
+            store,
+            "thread-disconnect",
+            "44444444-4444-4444-8444-444444444444",
+            "断线恢复",
+        )
         assert any('"text":"甲乙"' in event for event in replay)
         assert len(model.prompts) == 1
     finally:
+        release.set()
         runs.close()
         store.close()
+
+
+def test_run_output_capacity_returns_bounded_error_replay(agent_client) -> None:
+    model = ScriptedStreamingChatModel(["超" * 300_000])
+    service = build_agent_service(model)
+    payload = {
+        "message": "生成超长回复",
+        "thread_id": "thread-output-limit",
+        "run_id": "66666666-6666-4666-8666-666666666666",
+    }
+
+    with agent_client(service) as client:
+        response = client.post("/api/chat", json=payload)
+        replay = client.post("/api/chat", json=payload)
+
+    assert response.status_code == 200
+    assert "超过可保留的流式输出上限" in response.text
+    assert "event: final_answer" not in response.text
+    assert replay.text == response.text
+    assert len(replay.text) < 10_000
+
+
+def test_run_registry_close_joins_owned_replay_producers() -> None:
+    runs = AgentRunRegistry()
+    started = Event()
+    release = Event()
+    finished = Event()
+
+    def operation() -> None:
+        started.set()
+        assert release.wait(5)
+        finished.set()
+
+    runs.start_worker(operation, "owned-test-producer")
+    assert started.wait(5)
+    closer = Thread(target=runs.close)
+    closer.start()
+    assert closer.is_alive()
+
+    release.set()
+    closer.join(5)
+
+    assert not closer.is_alive()
+    assert finished.is_set()

@@ -1,5 +1,31 @@
 """Deterministic conversation fakes shared by public-boundary tests."""
 
+import time
+from typing import Any
+
+
+def wait_for_completed_replay(
+    store: Any,
+    thread_id: str,
+    run_id: str,
+    message: str,
+    timeout: float = 5,
+) -> tuple[str, ...]:
+    """Wait until a background chat producer has persisted its replay."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            replay = store.claim(thread_id, run_id, message)
+        except ValueError as error:
+            if "正在进行" not in str(error):
+                raise
+            if time.monotonic() >= deadline:
+                raise AssertionError("disconnected run did not persist its replay in time")
+            time.sleep(0.01)
+            continue
+        assert replay is not None
+        return replay
+
 
 class ScriptedStreamingChatModel:
     """Yield scripted chunks without performing network I/O."""

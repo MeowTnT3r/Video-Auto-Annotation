@@ -1,15 +1,17 @@
 """SSE conversation endpoint; task progress remains on the WebSocket route."""
 
 import json
+import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
-from queue import Queue
-from threading import Event, Thread
+from queue import Full, Queue
+from threading import Event
 from typing import Annotated, Literal, TypedDict, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from starlette.types import Send
 from sqlalchemy.orm import Session
 from typing_extensions import NotRequired
 
@@ -47,6 +49,11 @@ from ..services.chat_replay import (
 from ..services.secret_store import redact_sensitive_fields
 
 router = APIRouter(tags=["Chat"])
+logger = logging.getLogger(__name__)
+
+MAX_CHAT_RUN_EVENTS = 2_048
+MAX_CHAT_RUN_ANSWER_CHARS = 256_000
+MAX_CHAT_RUN_REPLAY_CHARS = 768_000
 
 SSEEventName = Literal[
     "text_delta",
@@ -123,6 +130,20 @@ class UnavailableAgentService:
     ) -> Iterator[str]:
         raise self._error
         yield  # pragma: no cover - makes this method an iterator
+
+
+class DisconnectAwareStreamingResponse(StreamingResponse):
+    """Signal a detached run producer whenever delivery ends or disconnects."""
+
+    def __init__(self, *args, disconnected: Event, **kwargs) -> None:
+        self._disconnected = disconnected
+        super().__init__(*args, **kwargs)
+
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            self._disconnected.set()
 
 
 def _require_agent_resource(
@@ -204,6 +225,13 @@ class ReplayCursor:
     run_id: str
     sequence: int
 
+    def format(self) -> str:
+        return f"{self.thread_id}:{self.run_id}:{self.sequence}"
+
+    def sequence_from_event(self, event: str) -> int:
+        event_id = event.split("\n", 1)[0].removeprefix("id: ")
+        return self.parse(event_id, self.thread_id, self.run_id).sequence
+
     @classmethod
     def parse(cls, value: str, thread_id: str, run_id: str) -> "ReplayCursor":
         prefix = f"{thread_id}:{run_id}:"
@@ -224,10 +252,7 @@ def _events_after_cursor(
     if last_event_id is None:
         return replay
     cursor = ReplayCursor.parse(last_event_id, thread_id, run_id)
-    prefix = f"{cursor.thread_id}:{cursor.run_id}:"
-    available_sequences = [
-        int(event.split("\n", 1)[0].removeprefix("id: ").removeprefix(prefix)) for event in replay
-    ]
+    available_sequences = [cursor.sequence_from_event(event) for event in replay]
     if available_sequences and cursor.sequence > available_sequences[-1]:
         raise ValueError("Last-Event-ID 超出当前回放范围。")
     return tuple(
@@ -275,15 +300,26 @@ def chat(
         )
 
     def event_id(sequence: int) -> str:
-        return f"{thread_id}:{run_id}:{sequence}"
+        return ReplayCursor(thread_id, run_id, sequence).format()
 
-    event_queue: Queue[object] = Queue()
+    event_queue: Queue[object] = Queue(maxsize=64)
     producer_done = object()
+    consumer_disconnected = Event()
+
+    def publish(event: object) -> None:
+        while not consumer_disconnected.is_set():
+            try:
+                event_queue.put(event, timeout=0.02)
+                return
+            except Full:
+                continue
 
     def produce_events() -> None:
         sequence = 0
         answer_parts: list[str] = []
         emitted: list[str] = []
+        replay_chars = 0
+        answer_chars = 0
         successful = True
         completed = False
 
@@ -298,15 +334,54 @@ def chat(
                         }
                         if cancellation.is_set() and not observable_tool_event:
                             break
+                        proposed_sequence = sequence + 1
+                        item_event, item_successful = _stream_item_sse(
+                            item,
+                            thread_id,
+                            proposed_sequence,
+                            event_id(proposed_sequence),
+                        )
+                        proposed_answer_chars = answer_chars + (
+                            len(item) if isinstance(item, str) else 0
+                        )
+                        if (
+                            len(emitted) >= MAX_CHAT_RUN_EVENTS - 2
+                            or proposed_answer_chars > MAX_CHAT_RUN_ANSWER_CHARS
+                            or replay_chars + len(item_event) > MAX_CHAT_RUN_REPLAY_CHARS
+                        ):
+                            cancellation.set()
+                            successful = False
+                            sequence += 1
+                            limit_event = _sse(
+                                "error",
+                                {
+                                    "thread_id": thread_id,
+                                    "sequence": sequence,
+                                    "code": INTERNAL_STREAM_ERROR_CODE,
+                                    "message": "本次回复超过可保留的流式输出上限，请缩小请求范围后重试。",
+                                },
+                                event_id(sequence),
+                            )
+                            emitted.append(limit_event)
+                            replay_chars += len(limit_event)
+                            publish(limit_event)
+                            logger.warning(
+                                "chat_run_output_capacity_rejected",
+                                extra={
+                                    "event_count": len(emitted),
+                                    "answer_character_count": proposed_answer_chars,
+                                    "replay_character_count": replay_chars,
+                                },
+                            )
+                            break
+                        sequence = proposed_sequence
                         if isinstance(item, str):
                             answer_parts.append(item)
-                        sequence += 1
-                        item_event, item_successful = _stream_item_sse(
-                            item, thread_id, sequence, event_id(sequence)
-                        )
+                            answer_chars = proposed_answer_chars
                         successful = successful and item_successful
                         emitted.append(item_event)
-                        event_queue.put(item_event)
+                        replay_chars += len(item_event)
+                        publish(item_event)
                 except (ChatProviderConfigError, ChatModelUnavailableError) as error:
                     successful = False
                     sequence += 1
@@ -321,7 +396,8 @@ def chat(
                         event_id(sequence),
                     )
                     emitted.append(error_event)
-                    event_queue.put(error_event)
+                    replay_chars += len(error_event)
+                    publish(error_event)
                 except AgentGenerationCancelled:
                     cancellation.set()
                 cancelled = cancellation.is_set()
@@ -353,22 +429,16 @@ def chat(
             replays.complete(thread_id, run_id, request.message, emitted)
             completed = True
             for terminal_event in terminal_events:
-                event_queue.put(terminal_event)
+                publish(terminal_event)
         except BaseException as error:
-            event_queue.put(error)
+            publish(error)
         finally:
             if not completed:
                 replays.abandon(thread_id, run_id)
-            event_queue.put(producer_done)
-
-    producer = Thread(
-        target=produce_events,
-        name=f"chat-run-{run_id}",
-        daemon=True,
-    )
+            publish(producer_done)
 
     def events() -> Iterator[str]:
-        producer.start()
+        runs.start_worker(produce_events, name=f"chat-run-{run_id}")
         while True:
             event = event_queue.get()
             if event is producer_done:
@@ -377,8 +447,9 @@ def chat(
                 raise event
             yield cast(str, event)
 
-    return StreamingResponse(
+    return DisconnectAwareStreamingResponse(
         events(),
+        disconnected=consumer_disconnected,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
