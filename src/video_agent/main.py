@@ -254,6 +254,7 @@ def process_single_video(video_path: str, runner: FallbackRunner) -> VideoAnnota
             is_abnormal=True,
             abnormality_reason=f"AI Analysis Error: {safe_error}",
             confidence_scores=None,
+            provider_name=None,
         )
     finally:
         # 清理临时文件
