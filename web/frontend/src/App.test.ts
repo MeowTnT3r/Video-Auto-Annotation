@@ -1,12 +1,16 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { defineComponent } from 'vue'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, type RouteRecordRaw, type Router } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
 
 import App from './App.vue'
 import { healthApi } from '@/api'
-import { createRouteLoadFeedback, routeLoadFeedbackKey } from '@/router/routeLoadFeedback'
+import {
+  createRouteLoadFeedback,
+  routeLoadFeedbackKey,
+  type RouteLoadFeedback,
+} from '@/router/routeLoadFeedback'
 
 const routeView = (title: string) =>
   defineComponent({
@@ -15,37 +19,60 @@ const routeView = (title: string) =>
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+  const promise = new Promise<T>((resolvePromise) => {
     resolve = resolvePromise
-    reject = rejectPromise
   })
-  return { promise, resolve, reject }
+  return { promise, resolve }
+}
+
+function mockHealthyBackend() {
+  vi.spyOn(healthApi, 'check').mockResolvedValue({
+    data: { status: 'ok', message: 'ready' },
+  } as Awaited<ReturnType<typeof healthApi.check>>)
+}
+
+function appRoutes(overrides: Partial<Record<'Search' | 'Chat', RouteRecordRaw['component']>> = {}): RouteRecordRaw[] {
+  return [
+    { path: '/tasks', name: 'Tasks', component: routeView('任务'), meta: { title: '任务' } },
+    { path: '/annotations', name: 'Annotations', component: routeView('标注记录'), meta: { title: '标注记录' } },
+    { path: '/search', name: 'Search', component: overrides.Search ?? routeView('知识库'), meta: { title: '知识库' } },
+    { path: '/chat', name: 'Chat', component: overrides.Chat ?? routeView('对话'), meta: { title: '对话' } },
+    { path: '/tags', name: 'Tags', component: routeView('标签'), meta: { title: '标签' } },
+    { path: '/settings', name: 'Settings', component: routeView('设置'), meta: { title: '设置' } },
+  ]
+}
+
+async function readyRouter(overrides?: Parameters<typeof appRoutes>[0]) {
+  const router = createRouter({ history: createMemoryHistory(), routes: appRoutes(overrides) })
+  await router.push('/tasks')
+  await router.isReady()
+  return router
+}
+
+function mountApp(router: Router, routeLoadFeedback?: RouteLoadFeedback) {
+  return mount(App, {
+    attachTo: document.body,
+    global: {
+      plugins: [createPinia(), router],
+      ...(routeLoadFeedback
+        ? { provide: { [routeLoadFeedbackKey as symbol]: routeLoadFeedback } }
+        : {}),
+    },
+  })
 }
 
 describe('产品外壳导航', () => {
   it('首次打开深链时立即显示页面加载反馈', async () => {
-    vi.spyOn(healthApi, 'check').mockResolvedValue({
-      data: { status: 'ok', message: 'ready' },
-    } as Awaited<ReturnType<typeof healthApi.check>>)
+    mockHealthyBackend()
     const knowledgePage = deferred<ReturnType<typeof routeView>>()
     const history = createMemoryHistory()
     history.push('/search')
     const router = createRouter({
       history,
-      routes: [
-        { path: '/search', name: 'Search', component: () => knowledgePage.promise, meta: { title: '知识库' } },
-      ],
+      routes: appRoutes({ Search: () => knowledgePage.promise }),
     })
     const routeLoadFeedback = createRouteLoadFeedback(router)
-
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: {
-        plugins: [createPinia(), router],
-        provide: { [routeLoadFeedbackKey as symbol]: routeLoadFeedback },
-      },
-    })
+    const wrapper = mountApp(router, routeLoadFeedback)
     await flushPromises()
 
     expect(wrapper.get('[data-testid="route-loading"]').text()).toContain('正在加载页面')
@@ -57,28 +84,9 @@ describe('产品外壳导航', () => {
   })
 
   it('用户可从任务页进入知识库且当前页面标题与导航同步更新', async () => {
-    vi.spyOn(healthApi, 'check').mockResolvedValue({
-      data: { status: 'ok', message: 'ready' },
-    } as Awaited<ReturnType<typeof healthApi.check>>)
-
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/tasks', name: 'Tasks', component: routeView('任务'), meta: { title: '任务' } },
-        { path: '/annotations', name: 'Annotations', component: routeView('标注记录'), meta: { title: '标注记录' } },
-        { path: '/search', name: 'Search', component: routeView('知识库'), meta: { title: '知识库' } },
-        { path: '/chat', name: 'Chat', component: routeView('对话'), meta: { title: '对话' } },
-        { path: '/tags', name: 'Tags', component: routeView('标签'), meta: { title: '标签' } },
-        { path: '/settings', name: 'Settings', component: routeView('设置'), meta: { title: '设置' } },
-      ],
-    })
-    await router.push('/tasks')
-    await router.isReady()
-
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: { plugins: [createPinia(), router] },
-    })
+    mockHealthyBackend()
+    const router = await readyRouter()
+    const wrapper = mountApp(router)
     await flushPromises()
 
     expect(wrapper.text()).toContain('后端已连接')
@@ -98,27 +106,13 @@ describe('产品外壳导航', () => {
   })
 
   it('延迟加载页面时给出反馈，并在多页面导航后保持导航状态', async () => {
-    vi.spyOn(healthApi, 'check').mockResolvedValue({
-      data: { status: 'ok', message: 'ready' },
-    } as Awaited<ReturnType<typeof healthApi.check>>)
+    mockHealthyBackend()
     const knowledgePage = deferred<ReturnType<typeof routeView>>()
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/tasks', name: 'Tasks', component: routeView('任务'), meta: { title: '任务' } },
-        { path: '/annotations', name: 'Annotations', component: routeView('标注记录'), meta: { title: '标注记录' } },
-        { path: '/search', name: 'Search', component: () => knowledgePage.promise, meta: { title: '知识库' } },
-        { path: '/chat', name: 'Chat', component: () => Promise.resolve(routeView('对话')), meta: { title: '对话' } },
-        { path: '/tags', name: 'Tags', component: routeView('标签'), meta: { title: '标签' } },
-        { path: '/settings', name: 'Settings', component: routeView('设置'), meta: { title: '设置' } },
-      ],
+    const router = await readyRouter({
+      Search: () => knowledgePage.promise,
+      Chat: () => Promise.resolve(routeView('对话')),
     })
-    await router.push('/tasks')
-    await router.isReady()
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: { plugins: [createPinia(), router] },
-    })
+    const wrapper = mountApp(router)
 
     const knowledgeBaseItem = wrapper.findAll('button').find((item) => item.text().includes('知识库'))!
     await knowledgeBaseItem.trigger('click')
@@ -143,37 +137,17 @@ describe('产品外壳导航', () => {
   })
 
   it('页面加载失败后用户可重试并继续导航', async () => {
-    vi.spyOn(healthApi, 'check').mockResolvedValue({
-      data: { status: 'ok', message: 'ready' },
-    } as Awaited<ReturnType<typeof healthApi.check>>)
+    mockHealthyBackend()
     let attempts = 0
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/tasks', name: 'Tasks', component: routeView('任务'), meta: { title: '任务' } },
-        { path: '/annotations', name: 'Annotations', component: routeView('标注记录'), meta: { title: '标注记录' } },
-        { path: '/search', name: 'Search', component: routeView('知识库'), meta: { title: '知识库' } },
-        {
-          path: '/chat',
-          name: 'Chat',
-          component: () => {
-            attempts += 1
-            return attempts === 1
-              ? Promise.reject(new Error('chunk unavailable'))
-              : Promise.resolve(routeView('对话'))
-          },
-          meta: { title: '对话' },
-        },
-        { path: '/tags', name: 'Tags', component: routeView('标签'), meta: { title: '标签' } },
-        { path: '/settings', name: 'Settings', component: routeView('设置'), meta: { title: '设置' } },
-      ],
+    const router = await readyRouter({
+      Chat: () => {
+        attempts += 1
+        return attempts === 1
+          ? Promise.reject(new Error('chunk unavailable'))
+          : Promise.resolve(routeView('对话'))
+      },
     })
-    await router.push('/tasks')
-    await router.isReady()
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: { plugins: [createPinia(), router] },
-    })
+    const wrapper = mountApp(router)
 
     const chatItem = wrapper.findAll('button').find((item) => item.text().includes('对话'))!
     await chatItem.trigger('click')
@@ -189,31 +163,11 @@ describe('产品外壳导航', () => {
   })
 
   it('页面持续加载失败时可重新加载应用获取新产物', async () => {
-    vi.spyOn(healthApi, 'check').mockResolvedValue({
-      data: { status: 'ok', message: 'ready' },
-    } as Awaited<ReturnType<typeof healthApi.check>>)
+    mockHealthyBackend()
     const reloadApplication = vi.fn()
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/tasks', name: 'Tasks', component: routeView('任务'), meta: { title: '任务' } },
-        { path: '/annotations', name: 'Annotations', component: routeView('标注记录'), meta: { title: '标注记录' } },
-        { path: '/search', name: 'Search', component: routeView('知识库'), meta: { title: '知识库' } },
-        { path: '/chat', name: 'Chat', component: () => Promise.reject(new Error('stale chunk')), meta: { title: '对话' } },
-        { path: '/tags', name: 'Tags', component: routeView('标签'), meta: { title: '标签' } },
-        { path: '/settings', name: 'Settings', component: routeView('设置'), meta: { title: '设置' } },
-      ],
-    })
-    await router.push('/tasks')
-    await router.isReady()
+    const router = await readyRouter({ Chat: () => Promise.reject(new Error('stale chunk')) })
     const routeLoadFeedback = createRouteLoadFeedback(router, reloadApplication)
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: {
-        plugins: [createPinia(), router],
-        provide: { [routeLoadFeedbackKey as symbol]: routeLoadFeedback },
-      },
-    })
+    const wrapper = mountApp(router, routeLoadFeedback)
 
     await wrapper.findAll('button').find((item) => item.text().includes('对话'))!.trigger('click')
     await flushPromises()
