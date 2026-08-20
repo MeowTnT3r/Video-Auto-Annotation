@@ -136,6 +136,26 @@ describe('对话 Provider 设置路由流程', () => {
     expect(update.mock.calls.filter(([key]) => key === 'chat_api_key')).toHaveLength(1)
   })
 
+  it('用户明确清空密钥时提交空值且不会提交掩码文本', async () => {
+    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
+      data: setting(20, key, data.value, key === 'chat_api_key'),
+    } as Awaited<ReturnType<typeof settingsApi.update>>))
+    const wrapper = await mountSettings()
+
+    await wrapper.get('button[data-testid="clear-chat-provider-secret"]').trigger('click')
+    await wrapper.get('button[data-testid="save-chat-provider"]').trigger('click')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(
+      'chat_api_key',
+      { value: '' },
+      expect.any(AbortSignal),
+    )
+    expect(update.mock.calls.some(([key, data]) => (
+      key === 'chat_api_key' && data.value.includes('*')
+    ))).toBe(false)
+  })
+
   it('地址、模型与超时无效时在字段附近提示且不发送保存请求', async () => {
     const update = vi.spyOn(settingsApi, 'update')
     const wrapper = await mountSettings()

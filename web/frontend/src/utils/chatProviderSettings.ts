@@ -1,4 +1,5 @@
 import type { Setting } from '@/types'
+import { redactSecretText } from '@/utils/secretRedaction'
 
 export const CHAT_PROVIDER_KEYS = {
   baseUrl: 'chat_base_url',
@@ -27,6 +28,7 @@ export type ChatProviderApiKey =
   | Readonly<{ state: 'missing'; value: '' }>
   | Readonly<{ state: 'saved'; value: string }>
   | Readonly<{ state: 'replacement'; value: string }>
+  | Readonly<{ state: 'cleared'; value: '' }>
 
 export type ChatProviderFieldErrors = Partial<Record<ChatProviderField, string>>
 
@@ -71,7 +73,9 @@ export function validateChatProviderConfiguration(
     }
   }
   if (!configuration.model.trim()) errors.model = '模型不能为空。'
-  if (!configuration.apiKey.value.trim()) errors.apiKey = 'API Key 不能为空。'
+  if (configuration.apiKey.state === 'replacement' && !configuration.apiKey.value.trim()) {
+    errors.apiKey = 'API Key 不能只包含空白字符。'
+  }
   const timeout = Number(configuration.timeoutSeconds)
   if (!Number.isFinite(timeout) || timeout <= 0) {
     errors.timeoutSeconds = '超时必须是大于 0 的秒数。'
@@ -95,12 +99,7 @@ export function assessChatProviderConfiguration(
 }
 
 export function redactChatProviderFeedback(message: string, apiKey: string): string {
-  let redacted = message
-  if (apiKey) redacted = redacted.replaceAll(apiKey, '***')
-  return redacted
-    .replace(/(api[_ -]?key(?:\s+(?:provided|is))?\s*[:=]\s*)[^\s,;]+/giu, '$1***')
-    .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s,;]+/giu, '$1***')
-    .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/giu, '$1***')
+  return redactSecretText(message, [apiKey])
 }
 
 export function chatProviderFieldForError(message: string): ChatProviderField | null {

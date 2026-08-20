@@ -62,6 +62,7 @@ type HarnessState = {
   saveSuccess: string
   loadConfiguration: () => Promise<void>
   saveConfiguration: () => Promise<void>
+  clearPresetSecret: (preset: ProviderPreset) => void
 }
 
 async function mountComposable() {
@@ -155,5 +156,20 @@ describe('useVisionProviderSettings 保存快照', () => {
     expect(state.isDirty).toBe(true)
     expect(state.presets[0]!.model).toBe('unsaved-after-failure')
     expect(state.presets).toHaveLength(2)
+  })
+
+  it('用户明确清空密钥时提交空值而不是回显掩码', async () => {
+    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
+      data: setting(10, key, data.value, key === 'provider_presets'),
+    } as Awaited<ReturnType<typeof settingsApi.update>>))
+    const { state } = await mountComposable()
+
+    state.clearPresetSecret(state.presets[0]!)
+    await state.saveConfiguration()
+    await flushPromises()
+
+    const submittedPresets = JSON.parse(update.mock.calls[0]![1].value) as ProviderPreset[]
+    expect(submittedPresets[0]!.api_key).toBe('')
+    expect(state.presets[0]!.api_key).toBe('')
   })
 })

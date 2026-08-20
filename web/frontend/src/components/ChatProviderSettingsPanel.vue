@@ -137,6 +137,13 @@
             @input="editApiKey"
           />
           <small id="chat-api-key-help">掩码表示现有密钥未修改；只有输入新明文时才会替换。</small>
+          <button
+            type="button"
+            class="text-action"
+            data-testid="clear-chat-provider-secret"
+            :disabled="saving || configuration.apiKey.state === 'missing' || configuration.apiKey.state === 'cleared'"
+            @click="clearApiKey"
+          >清空已存密钥</button>
           <small
             v-if="showValidation && validationErrors.apiKey"
             id="chat-api-key-error"
@@ -215,7 +222,11 @@ function editApiKey(event: Event) {
   const value = (event.target as HTMLInputElement).value
   configuration.apiKey = value
     ? { state: 'replacement', value }
-    : { state: 'missing', value: '' }
+    : { state: 'cleared', value: '' }
+}
+
+function clearApiKey() {
+  configuration.apiKey = { state: 'cleared', value: '' }
 }
 
 async function saveConfiguration() {
@@ -232,7 +243,9 @@ async function saveConfiguration() {
     baseUrl: configuration.baseUrl.trim(),
     model: configuration.model.trim(),
     timeoutSeconds: String(configuration.timeoutSeconds).trim(),
-    apiKey: configuration.apiKey.state === 'replacement' ? configuration.apiKey.value : null,
+    apiKey: configuration.apiKey.state === 'replacement'
+      ? configuration.apiKey.value
+      : configuration.apiKey.state === 'cleared' ? '' : null,
   })
   const controller = saveRequest.begin()
   try {
@@ -257,7 +270,9 @@ async function saveConfiguration() {
         { value: submission.apiKey },
         controller.signal,
       )
-      configuration.apiKey = { state: 'saved', value: data.value || '***' }
+      configuration.apiKey = data.value
+        ? { state: 'saved', value: data.value }
+        : { state: 'missing', value: '' }
     }
     saveSuccess.value = '对话 Provider 设置已保存。'
   } catch (error) {

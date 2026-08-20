@@ -16,7 +16,9 @@ from web.backend.services.provider_registry import ProviderConfigError
 from src.video_agent.utils.security_utils import (
     SecureLogger,
     SensitiveDataFilter,
+    is_sensitive_field,
     install_sensitive_logging_filter,
+    redact_sensitive_fields,
 )
 
 
@@ -97,6 +99,33 @@ def test_structured_settings_and_agent_arguments_are_redacted() -> None:
         assert secret not in rendered
     assert "fixture/model" in rendered
     assert rendered.count("***REDACTED***") >= 4
+
+
+def test_extension_secret_fields_share_the_structured_redaction_policy() -> None:
+    sentinel = "extension-sentinel-secret"
+    payload = {
+        "model": "fixture/model",
+        "base_url": "https://provider.example/v1",
+        "nested": {
+            "clientSecret": sentinel,
+            "values": [{"private-key": sentinel}, 7, None],
+        },
+    }
+
+    redacted = redact_sensitive_fields(payload)
+
+    assert sentinel not in repr(redacted)
+    assert redacted == {
+        "model": "fixture/model",
+        "base_url": "https://provider.example/v1",
+        "nested": {
+            "clientSecret": "***",
+            "values": [{"private-key": "***"}, 7, None],
+        },
+    }
+    assert is_sensitive_field("AccessToken") is True
+    assert is_sensitive_field("secretKey") is True
+    assert is_sensitive_field("model_name") is False
 
 
 def test_third_party_handler_created_after_initialization_is_also_protected() -> None:

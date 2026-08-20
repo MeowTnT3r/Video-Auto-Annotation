@@ -229,6 +229,42 @@ class TestProviderConnectionRoute:
             assert body["success"] is False
             assert "fake endpoint unreachable" in body["message"]
 
+    def test_connection_failure_never_echoes_provider_secret(
+        self, isolated_app, caplog
+    ):
+        sentinel = "connection-sentinel-secret"
+        app, session_factory = isolated_app
+
+        class LeakyProvider(FakeWebProvider):
+            def test_connection(self):
+                raise ProviderError(f"upstream rejected {self.api_key}")
+
+        with TestClient(app) as client:
+            _clear_provider_settings(session_factory)
+            default_registry.register("leaky", LeakyProvider)
+            _write_settings(
+                session_factory,
+                {
+                    pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps([
+                        {
+                            "name": "leaky-p",
+                            "type": "leaky",
+                            "api_key": sentinel,
+                            "model": "fixture-model",
+                        }
+                    ]),
+                    pr.SETTING_KEY_CURRENT_PROVIDER: "leaky-p",
+                },
+            )
+
+            response = client.post("/api/settings/provider/test")
+
+        assert response.status_code == 200
+        assert response.json()["success"] is False
+        assert sentinel not in response.text
+        assert sentinel not in caplog.text
+        assert "upstream rejected" in response.json()["message"]
+
     def test_connection_test_without_config(self, isolated_app):
         """未配置任何 Provider 时返回明确失败。"""
         app, session_factory = isolated_app

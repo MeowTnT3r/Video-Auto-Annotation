@@ -31,6 +31,10 @@ from ..services.chat_provider_config import (
     SETTING_KEY_CHAT_API_KEY,
     validate_chat_provider_setting,
 )
+from src.video_agent.utils.security_utils import (
+    is_sensitive_field,
+    redact_sensitive_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,53 @@ def _looks_masked(value: str) -> bool:
     if set(value) <= {"*", "\u2022"}:
         return True
     return bool(_MASK_DISPLAY_RE.match(value))
+
+
+def _merge_secret_submission(
+    submitted: object,
+    existing: object,
+    *,
+    path: str = "provider_presets",
+) -> object:
+    """Apply preserve/replace/clear semantics recursively to sensitive fields."""
+    if isinstance(submitted, dict):
+        existing_mapping = existing if isinstance(existing, dict) else {}
+        merged: dict[object, object] = {}
+        for key, value in submitted.items():
+            field = str(key)
+            field_path = f"{path}.{field}"
+            previous = existing_mapping.get(key)
+            if is_sensitive_field(field):
+                if not isinstance(value, str):
+                    raise ProviderConfigError(f"{field_path} 敏感字段必须是字符串。")
+                if _looks_masked(value):
+                    if isinstance(previous, str) and previous:
+                        merged[key] = previous
+                    else:
+                        raise ProviderConfigError(
+                            f"{field_path} 提交了掩码值，但没有可保留的存量凭据。"
+                            "请重新填写完整凭据。"
+                        )
+                else:
+                    merged[key] = value
+                continue
+            merged[key] = _merge_secret_submission(
+                value,
+                previous,
+                path=field_path,
+            )
+        return merged
+    if isinstance(submitted, list):
+        existing_sequence = existing if isinstance(existing, list) else []
+        return [
+            _merge_secret_submission(
+                item,
+                existing_sequence[index] if index < len(existing_sequence) else None,
+                path=f"{path}[{index}]",
+            )
+            for index, item in enumerate(submitted)
+        ]
+    return submitted
 
 
 def _validate_chat_setting_submission(key: str, value: str) -> None:
@@ -87,40 +138,36 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         return value
     if not isinstance(presets, list):
         return value
-    existing_error: Optional[str] = None
+    existing_unreadable = False
     try:
         existing = {
-            p.get("name"): p.get("api_key", "")
+            p.get("name"): p
             for p in get_presets(db)
             if isinstance(p, dict)
         }
     except ProviderConfigError as e:
-        logger.warning(f"Cannot read existing presets during normalization: {e}")
+        logger.warning(
+            "Cannot read existing presets during normalization: %s",
+            redact_sensitive_text(str(e)),
+        )
         existing = {}
-        existing_error = str(e)
+        existing_unreadable = True
     normalized = []
     for preset in presets:
         if not isinstance(preset, dict):
             normalized.append(preset)
             continue
         preset = dict(preset)
-        api_key = preset.get("api_key") or ""
-        masked = _looks_masked(api_key)
-        if not api_key or masked:
-            kept = existing.get(preset.get("name"))
-            if kept:
-                preset["api_key"] = kept
-            elif masked:
-                # 掩码回显提交且无存量密钥可比对替换：拒绝写入（工单 09）
-                name = preset.get("name") or "(未命名)"
-                reason = (
-                    f"（{existing_error}）" if existing_error else "（库中无该 Provider 的存量密钥）"
-                )
-                raise ProviderConfigError(
-                    f"Provider '{name}' 提交的 api_key 为回显掩码值，且无法与存量密钥比对确认{reason}。"
-                    "请重新填写完整密钥。"
-                )
-        normalized.append(preset)
+        existing_preset = existing.get(preset.get("name"))
+        if existing_unreadable and any(
+            is_sensitive_field(str(key)) and isinstance(item, str) and _looks_masked(item)
+            for key, item in preset.items()
+        ):
+            raise ProviderConfigError(
+                f"Provider '{preset.get('name') or '(未命名)'}' 的存量凭据不可读取。"
+                "请重新填写完整凭据。"
+            )
+        normalized.append(_merge_secret_submission(preset, existing_preset))
     return json.dumps(normalized, ensure_ascii=False)
 
 
@@ -135,7 +182,7 @@ def _write_presets_setting(value: str, db: Session) -> Setting:
         normalized = _normalize_presets_value(value, db)
         save_presets(db, json.loads(normalized))
     except (ProviderConfigError, json.JSONDecodeError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(str(e)))
     db.commit()
     return db.execute(
         select(Setting).where(Setting.key == SETTING_KEY_PROVIDER_PRESETS)
@@ -296,8 +343,9 @@ def test_provider_connection(
     try:
         provider = create_provider(db, preset_name)
     except ProviderConfigError as e:
-        logger.error(f"Provider instantiation failed: {e}")
-        return MessageResponse(message=f"Provider 配置无效: {e}", success=False)
+        safe_error = redact_sensitive_text(str(e))
+        logger.error("Provider instantiation failed: %s", safe_error)
+        return MessageResponse(message=f"Provider 配置无效: {safe_error}", success=False)
 
     try:
         provider.test_connection()
@@ -306,8 +354,11 @@ def test_provider_connection(
             success=True,
         )
     except Exception as e:
-        logger.error(f"Provider connection test failed: {e}")
-        return MessageResponse(message=f"Provider 连通性测试失败: {e}", success=False)
+        provider_secret = getattr(provider, "api_key", "")
+        known_secrets = [provider_secret] if isinstance(provider_secret, str) else []
+        safe_error = redact_sensitive_text(str(e), known_secrets)
+        logger.error("Provider connection test failed: %s", safe_error)
+        return MessageResponse(message=f"Provider 连通性测试失败: {safe_error}", success=False)
 
 
 @router.post("/api-key/test", response_model=MessageResponse)

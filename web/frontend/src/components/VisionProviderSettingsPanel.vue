@@ -250,6 +250,13 @@
                   placeholder="留空则不配置密钥"
                 />
                 <small>掩码表示现有密钥未修改；输入新明文才会替换。</small>
+                <button
+                  type="button"
+                  class="text-action"
+                  :data-testid="`clear-provider-secret-${index}`"
+                  :disabled="saving || !preset.api_key"
+                  @click="clearPresetSecret(preset)"
+                >清空已存密钥</button>
               </label>
             </div>
 
@@ -320,6 +327,7 @@ const {
   addPreset,
   addFallback,
   removePreset,
+  clearPresetSecret,
   testPreset,
 } = useVisionProviderSettings()
 

@@ -7,7 +7,8 @@ import re
 import hashlib
 import secrets
 import logging
-from typing import Optional, Dict, Any, List, Tuple, Callable
+from collections.abc import Mapping
+from typing import Optional, Dict, Any, List, Tuple, Callable, cast
 from pathlib import Path
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
@@ -21,10 +22,14 @@ SENSITIVE_FIELD_NAMES = frozenset(
         "api_key",
         "apikey",
         "authorization",
+        "credential",
+        "credentials",
         "password",
         "passwd",
+        "private_key",
         "pwd",
         "secret",
+        "secret_key",
         "token",
     }
 )
@@ -33,13 +38,23 @@ SENSITIVE_VALUE_MASK = "***REDACTED***"
 
 def is_sensitive_field(key: str) -> bool:
     """Return whether a structured field name represents a credential."""
-    normalized = key.strip().lower().replace("-", "_")
+    snake_case = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key.strip())
+    normalized = re.sub(r"[\s-]+", "_", snake_case).lower()
     return normalized in SENSITIVE_FIELD_NAMES or normalized.endswith(
-        ("_api_key", "_password", "_secret", "_token")
+        (
+            "_api_key",
+            "_credential",
+            "_credentials",
+            "_password",
+            "_private_key",
+            "_secret",
+            "_secret_key",
+            "_token",
+        )
     )
 
 
-def redact_sensitive_fields(value: Any, key: str = "", *, mask: str = "***") -> Any:
+def redact_sensitive_fields(value: object, key: str = "", *, mask: str = "***") -> object:
     """Return a recursively redacted copy of a structured value."""
     if is_sensitive_field(key):
         return mask if value else ""
@@ -277,7 +292,7 @@ class InputValidator:
             return False, f"Invalid file path: {e}"
     
     @staticmethod
-    def validate_file_size(file_path: str, max_size: int = None) -> Tuple[bool, str]:
+    def validate_file_size(file_path: str, max_size: Optional[int] = None) -> Tuple[bool, str]:
         """
         验证文件大小
         
@@ -307,7 +322,10 @@ class InputValidator:
             return False, f"Failed to validate file size: {e}"
     
     @staticmethod
-    def validate_file_extension(file_path: str, allowed_extensions: set = None) -> Tuple[bool, str]:
+    def validate_file_extension(
+        file_path: str,
+        allowed_extensions: Optional[set[str]] = None,
+    ) -> Tuple[bool, str]:
         """
         验证文件扩展名
         
@@ -419,7 +437,10 @@ class SensitiveDataFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         """Redact the final message and cached traceback before a handler emits it."""
         record.msg = redact_sensitive_fields(record.msg, mask=SENSITIVE_VALUE_MASK)
-        record.args = redact_sensitive_fields(record.args, mask=SENSITIVE_VALUE_MASK)
+        record.args = cast(
+            tuple[object, ...] | Mapping[str, object] | None,
+            redact_sensitive_fields(record.args, mask=SENSITIVE_VALUE_MASK),
+        )
         record.msg = self.filter_sensitive_data(record.getMessage())
         record.args = ()
         if record.exc_info:
@@ -465,6 +486,33 @@ class SensitiveDataFilter(logging.Filter):
                 return True
         
         return False
+
+
+def redact_sensitive_text(
+    text: str,
+    known_secrets: tuple[str, ...] | list[str] = (),
+) -> str:
+    """Redact credentials from user-visible diagnostics and log messages."""
+    redacted = text
+    unique_secrets = sorted(
+        {
+            value
+            for value in known_secrets
+            if value and value != SENSITIVE_VALUE_MASK and set(value) != {"*"}
+        },
+        key=len,
+        reverse=True,
+    )
+    for secret in unique_secrets:
+        if len(secret) >= 4:
+            redacted = redacted.replace(secret, SENSITIVE_VALUE_MASK)
+        else:
+            redacted = re.sub(
+                rf"(?<![A-Za-z0-9]){re.escape(secret)}(?![A-Za-z0-9])",
+                SENSITIVE_VALUE_MASK,
+                redacted,
+            )
+    return SensitiveDataFilter.filter_sensitive_data(redacted)
 
 
 class SecureLogger:

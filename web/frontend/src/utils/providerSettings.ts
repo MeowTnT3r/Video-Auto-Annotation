@@ -1,5 +1,6 @@
 import type { ProviderCapabilities, ProviderPreset, Setting } from '@/types'
 import { apiErrorMessage } from '@/utils/apiErrors'
+import { isMaskedSecret, redactSecretText } from '@/utils/secretRedaction'
 
 export interface VisionProviderConfiguration {
   presets: ProviderPreset[]
@@ -143,13 +144,6 @@ export function validateVisionProviderConfiguration(
   return errors
 }
 
-export function isMaskedSecret(value: string): boolean {
-  return value.length > 0 && (
-    value.split('').every((character) => character === '*' || character === '•')
-    || /^.{3}\*{3,}.{3}$/u.test(value)
-  )
-}
-
 export function maskPlaintextSecrets(presets: ProviderPreset[]): void {
   for (const preset of presets) {
     if (preset.api_key && !isMaskedSecret(preset.api_key)) preset.api_key = '***'
@@ -169,14 +163,5 @@ export function redactProviderFeedback(
   message: string,
   presets: readonly ProviderPreset[],
 ): string {
-  let redacted = message
-  for (const preset of presets) {
-    if (preset.api_key && !isMaskedSecret(preset.api_key)) {
-      redacted = redacted.replaceAll(preset.api_key, '***')
-    }
-  }
-  return redacted
-    .replace(/(api[_ -]?key(?:\s+(?:provided|is))?\s*[:=]\s*)[^\s,;]+/giu, '$1***')
-    .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s,;]+/giu, '$1***')
-    .replace(/(bearer\s+)[A-Za-z0-9._~+/=-]+/giu, '$1***')
+  return redactSecretText(message, presets.map((preset) => preset.api_key))
 }

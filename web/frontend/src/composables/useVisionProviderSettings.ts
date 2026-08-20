@@ -204,6 +204,12 @@ export function useVisionProviderSettings() {
     saveSuccess.value = ''
   }
 
+  function clearPresetSecret(preset: ProviderPreset) {
+    if (saving.value || !presets.value.includes(preset)) return
+    preset.api_key = ''
+    saveSuccess.value = ''
+  }
+
   async function testPreset(preset: ProviderPreset) {
     if (saving.value || !presets.value.includes(preset) || !preset.name.trim()
       || testingProviders.has(preset) || isDirty.value) return
@@ -274,6 +280,7 @@ export function useVisionProviderSettings() {
     addPreset,
     addFallback,
     removePreset,
+    clearPresetSecret,
     testPreset,
   }
 }

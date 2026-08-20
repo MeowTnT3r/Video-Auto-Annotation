@@ -1,7 +1,6 @@
-export function isSensitiveField(key: string): boolean {
-  const normalized = key.replace(/[^a-z0-9]/gi, '').toLowerCase()
-  return /(?:apikey|accesstoken|refreshtoken|token|password|passwd|pwd|secret|secretkey|privatekey|authorization|credential)s?$/.test(normalized)
-}
+import { isSensitiveField } from '@/utils/secretRedaction'
+
+export { isSensitiveField } from '@/utils/secretRedaction'
 
 const TOOL_LABELS: Record<string, string> = {
   create_task: '创建任务',

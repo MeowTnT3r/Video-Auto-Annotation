@@ -123,6 +123,83 @@ class TestEncryptedPersistence:
             body = json.dumps(resp.json(), ensure_ascii=False)
             assert "super-secret-value" not in body
 
+    def test_nested_extension_credentials_are_masked_and_preserved(self, isolated_app):
+        sentinel = "nested-extension-secret"
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _setup_fake_provider(
+                session_factory,
+                {
+                    "name": "nested-provider",
+                    "type": "fake_web",
+                    "api_key": "primary-secret",
+                    "model": "vision-primary",
+                    "extension": {
+                        "clientSecret": sentinel,
+                        "endpoint": "https://extension.example/v1",
+                    },
+                },
+            )
+
+            response = client.get("/api/settings/provider_presets")
+            assert response.status_code == 200
+            displayed = json.loads(response.json()["value"])
+            assert sentinel not in response.text
+            assert displayed[0]["extension"]["clientSecret"] == "***"
+            assert displayed[0]["extension"]["endpoint"] == "https://extension.example/v1"
+
+            displayed[0]["model"] = "vision-next"
+            response = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(displayed, ensure_ascii=False)},
+            )
+            assert response.status_code == 200
+
+        db = session_factory()
+        try:
+            saved = pr.get_presets(db)[0]
+            assert saved["extension"]["clientSecret"] == sentinel
+            assert saved["model"] == "vision-next"
+        finally:
+            db.close()
+
+    def test_empty_preset_api_key_explicitly_clears_existing_secret(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _setup_fake_provider(
+                session_factory,
+                {"name": "p1", "type": "fake_web", "api_key": "remove-me", "model": "m"},
+            )
+            response = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps([
+                    {"name": "p1", "type": "fake_web", "api_key": "", "model": "m"}
+                ])},
+            )
+            assert response.status_code == 200
+
+        db = session_factory()
+        try:
+            assert pr.get_presets(db)[0]["api_key"] == ""
+        finally:
+            db.close()
+
+    def test_non_string_preset_secret_is_rejected_without_echoing_value(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _setup_fake_provider(
+                session_factory,
+                {"name": "p1", "type": "fake_web", "api_key": "kept", "model": "m"},
+            )
+            response = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps([
+                    {"name": "p1", "type": "fake_web", "api_key": 12345, "model": "m"}
+                ])},
+            )
+            assert response.status_code == 400
+            assert "12345" not in response.text
+
     def test_update_presets_route_encrypts_api_key(self, isolated_app):
         """设置页写入 provider_presets：明文密钥入库前加密。"""
         app, session_factory = isolated_app
@@ -248,6 +325,20 @@ class TestEncryptedPersistence:
             assert secret_store.decrypt_secret(
                 _get_setting_raw(session_factory, "api_key")
             ) == "legacy-plain-key"
+
+    def test_chat_api_key_can_be_explicitly_replaced_then_cleared(self, isolated_app):
+        sentinel = "chat-secret-to-clear"
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            response = client.put("/api/settings/chat_api_key", json={"value": sentinel})
+            assert response.status_code == 200
+            assert sentinel not in response.text
+
+            response = client.put("/api/settings/chat_api_key", json={"value": ""})
+            assert response.status_code == 200
+            assert response.json()["value"] == ""
+
+        assert _get_setting_raw(session_factory, "chat_api_key") == ""
 
 
 class TestCreatePresetsEncrypted:
