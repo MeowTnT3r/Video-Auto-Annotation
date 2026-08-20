@@ -91,6 +91,9 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short --cov=src --cov=web.backend --cov-report=term-missing --cov-fail-under=80"
+filterwarnings = [
+    "error::pydantic.warnings.PydanticDeprecatedSince20",
+]
 
 [tool.black]
 line-length = 100

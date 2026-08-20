@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -89,6 +89,8 @@ class TaskUpdate(BaseModel):
 
 
 class VideoAnnotationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     task_id: int
     file_path: str
@@ -118,11 +120,10 @@ class VideoAnnotationResponse(BaseModel):
     def coerce_keyframes(cls, value):
         return value if value else []
 
-    class Config:
-        from_attributes = True
-
 
 class TaskResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     status: TaskStatus
@@ -136,9 +137,6 @@ class TaskResponse(BaseModel):
     current_video: Optional[str] = None
     max_workers: int = DEFAULT_TASK_MAX_WORKERS
     progress: float = Field(default=0.0, description="Progress percentage (0-100)")
-
-    class Config:
-        from_attributes = True
 
     @classmethod
     def from_orm_with_progress(cls, task):
@@ -219,6 +217,8 @@ class TagUpdate(BaseModel):
 
 
 class TagResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     value: str
@@ -227,9 +227,6 @@ class TagResponse(BaseModel):
     is_active: bool = True
     created_at: datetime
     updated_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class TagListResponse(BaseModel):
@@ -247,14 +244,13 @@ class SettingUpdate(BaseModel):
 
 
 class SettingResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     key: str
     value: Optional[str] = Field(None, description="Decrypted value for display")
     encrypted: bool = False
     updated_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class SettingListResponse(BaseModel):

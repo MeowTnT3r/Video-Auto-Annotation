@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator, validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 from typing import List, Optional, Dict, Any
 from enum import Enum
 import datetime
@@ -79,20 +79,23 @@ class VideoAnnotation(BaseModel):
         "{start_seconds, end_seconds, description}. Empty for legacy records or degraded analyses.",
     )
 
-    @validator("segments", pre=True, always=True)
+    @field_validator("segments", mode="before")
+    @classmethod
     def coerce_segments(cls, v):
         # 旧记录（无分段字段或字段缺失）按空分段处理，不崩溃
         return v if v else []
 
-    @validator("tags")
-    def validate_tags(cls, v, values):
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, v, info: ValidationInfo):
         # Ensure 'abnormal_video' is the only tag if is_abnormal is True
-        if values.get("is_abnormal", False):
+        if info.data.get("is_abnormal", False):
             if v != [TagEnum.ABNORMAL_VIDEO]:
                 raise ValueError("If video is abnormal, the only allowed tag is 'abnormal_video'.")
         return v
 
-    @validator("description")
+    @field_validator("description")
+    @classmethod
     def validate_description_length_words(cls, v):
         # Basic check for word count (can be more sophisticated)
         word_count = len(v.split())
@@ -146,9 +149,10 @@ class AnnotationResult(BaseModel):
         description="Optional metadata about the execution (e.g., OpenAI model used, version).",
     )
 
-    @validator("annotations")
-    def validate_annotation_counts(cls, v, values):
-        total = values.get("total_videos_processed", 0)
+    @field_validator("annotations")
+    @classmethod
+    def validate_annotation_counts(cls, v, info: ValidationInfo):
+        total = info.data.get("total_videos_processed", 0)
         # Count successful annotations (those not marked as abnormal due to AI failure)
         successful_count = sum(
             1
@@ -163,16 +167,19 @@ class AnnotationResult(BaseModel):
 
         # Only validate if counts are provided (not auto-calculated)
         if (
-            "successful_annotations" in values
-            and values.get("successful_annotations", 0) != successful_count
+            "successful_annotations" in info.data
+            and info.data.get("successful_annotations", 0) != successful_count
         ):
             # Allow auto-correction for better UX
-            values["successful_annotations"] = successful_count
-            values["failed_annotations"] = failed_count
-        elif "failed_annotations" in values and values.get("failed_annotations", 0) != failed_count:
+            info.data["successful_annotations"] = successful_count
+            info.data["failed_annotations"] = failed_count
+        elif (
+            "failed_annotations" in info.data
+            and info.data.get("failed_annotations", 0) != failed_count
+        ):
             # Allow auto-correction
-            values["successful_annotations"] = successful_count
-            values["failed_annotations"] = failed_count
+            info.data["successful_annotations"] = successful_count
+            info.data["failed_annotations"] = failed_count
 
         if successful_count + failed_count != total:
             raise ValueError(
