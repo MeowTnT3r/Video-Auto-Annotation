@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import List, Optional
+from typing import List, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -140,10 +140,13 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         return value
     existing_unreadable = False
     try:
+        existing_presets = [
+            p for p in get_presets(db) if isinstance(p, dict)
+        ]
         existing = {
             p.get("name"): p
-            for p in get_presets(db)
-            if isinstance(p, dict)
+            for p in existing_presets
+            if isinstance(p.get("name"), str)
         }
     except ProviderConfigError as e:
         logger.warning(
@@ -151,14 +154,41 @@ def _normalize_presets_value(value: str, db: Session) -> str:
             redact_sensitive_text(str(e)),
         )
         existing = {}
+        existing_presets = []
         existing_unreadable = True
+    submitted_names = {
+        preset.get("name")
+        for preset in presets
+        if isinstance(preset, dict) and isinstance(preset.get("name"), str)
+    }
+    unmatched_existing = [
+        preset for preset in existing_presets if preset.get("name") not in submitted_names
+    ]
+    unmatched_submitted_indexes = [
+        index
+        for index, preset in enumerate(presets)
+        if isinstance(preset, dict)
+        and isinstance(preset.get("name"), str)
+        and preset.get("name") not in existing
+    ]
+    rename_source = (
+        unmatched_existing[0]
+        if len(unmatched_existing) == len(unmatched_submitted_indexes) == 1
+        else None
+    )
+    rename_target_index = (
+        unmatched_submitted_indexes[0] if rename_source is not None else None
+    )
     normalized = []
-    for preset in presets:
+    for index, preset in enumerate(presets):
         if not isinstance(preset, dict):
             normalized.append(preset)
             continue
         preset = dict(preset)
-        existing_preset = existing.get(preset.get("name"))
+        name = preset.get("name")
+        existing_preset = existing.get(name) if isinstance(name, str) else None
+        if existing_preset is None and index == rename_target_index:
+            existing_preset = rename_source
         if existing_unreadable and any(
             is_sensitive_field(str(key)) and isinstance(item, str) and _looks_masked(item)
             for key, item in preset.items()
@@ -196,7 +226,7 @@ def _display_value(setting: Setting) -> str | None:
         try:
             presets = json.loads(setting.value)
             if isinstance(presets, list):
-                masked = secret_store.redact_sensitive_fields(presets)
+                masked = cast(list[object], secret_store.redact_sensitive_fields(presets))
                 return json.dumps(masked, ensure_ascii=False)
         except (json.JSONDecodeError, TypeError):
             pass

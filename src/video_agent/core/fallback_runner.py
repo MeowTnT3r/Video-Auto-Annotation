@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..providers.base import BaseProvider, ProviderError
 from ..utils.ai_client import AIClientError
+from ..utils.security_utils import redact_sensitive_text
 from .ai_analyzer import AIAnalysisError, analyze_video_with_ai
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,7 @@ class FallbackRunner:
         chain: Sequence[Tuple[str, BaseProvider]],
         on_fallback: Optional[FallbackCallback] = None,
         analyze_fn: Optional[AnalyzeFn] = None,
+        known_secrets: Sequence[str] = (),
     ):
         deduped: List[Tuple[str, BaseProvider]] = []
         seen = set()
@@ -128,10 +130,20 @@ class FallbackRunner:
         self._chain = deduped
         self._on_fallback = on_fallback
         self._analyze_fn = analyze_fn or _default_analyze
+        self._known_secrets = [value for value in known_secrets if value]
 
     @property
     def provider_names(self) -> List[str]:
         return [name for name, _ in self._chain]
+
+    def redact_error_message(self, error: BaseException | str) -> str:
+        """Redact diagnostics using credentials owned by every provider in the chain."""
+        known_secrets = self._known_secrets + [
+            value
+            for _, provider in self._chain
+            if isinstance((value := getattr(provider, "api_key", "")), str)
+        ]
+        return redact_sensitive_text(str(error), known_secrets)
 
     def analyze_video(
         self,
@@ -160,12 +172,12 @@ class FallbackRunner:
                 )
             except (AIAnalysisError, ProviderError, AIClientError) as e:
                 category = classify_provider_error(e)
-                summary = str(e)
+                summary = self.redact_error_message(e)
             except Exception as e:
                 # 非预期异常（如响应解析路径的意外运行时错误）：归为通用失败，
                 # 继续切换下一个候选而非直接冒泡（工单 10）
                 category = ERROR_CATEGORY_UNKNOWN
-                summary = f"{type(e).__name__}: {e}"
+                summary = self.redact_error_message(f"{type(e).__name__}: {e}")
             else:
                 result = dict(result)
                 result["provider_name"] = name
@@ -195,4 +207,7 @@ class FallbackRunner:
         try:
             self._on_fallback(event)
         except Exception as e:
-            logger.error(f"Fallback notification callback error: {e}")
+            logger.error(
+                "Fallback notification callback error: %s",
+                self.redact_error_message(e),
+            )

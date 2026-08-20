@@ -31,6 +31,7 @@ from src.video_agent.core.video_processor import process_video_file
 from src.video_agent.core.fallback_runner import FallbackRunner
 from src.video_agent.providers import ProviderError
 from src.video_agent.utils.ai_client import AIClientError
+from src.video_agent.utils.security_utils import redact_sensitive_text
 from .provider_registry import create_fallback_runner, ProviderConfigError
 from .knowledge.service import build_knowledge_service
 from .keyframe_assets import (
@@ -57,6 +58,20 @@ logger = logging.getLogger(__name__)
 UPLOAD_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "uploads"
 )
+
+
+def _redact_runner_error(runner: object | None, error: BaseException | str) -> str:
+    """Use runner-owned credentials when available, with a safe generic fallback."""
+    redactor = getattr(runner, "redact_error_message", None)
+    if callable(redactor):
+        try:
+            redacted = redactor(error)
+            if isinstance(redacted, str):
+                return redacted
+        except Exception:
+            return "Provider operation failed (diagnostic redaction unavailable)"
+        return "Provider operation failed (diagnostic redaction unavailable)"
+    return redact_sensitive_text(str(error))
 
 
 def _ensure_upload_dir():
@@ -314,6 +329,7 @@ class TaskManager:
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         db: Session = SessionLocal()
+        runner: Optional[FallbackRunner] = None
         try:
             task = TaskManager.get_task(db, task_id)
             if not task:
@@ -347,7 +363,8 @@ class TaskManager:
                     db, on_fallback=_build_fallback_notifier(progress_callback, task_id)
                 )
             except ProviderConfigError as e:
-                logger.error(f"Provider not configured: {e}")
+                safe_error = redact_sensitive_text(str(e))
+                logger.error("Provider not configured: %s", safe_error)
                 task.status = "failed"
                 db.commit()
                 _notify(
@@ -355,7 +372,7 @@ class TaskManager:
                     {
                         "task_id": task_id,
                         "status": "failed",
-                        "message": f"Provider 未配置或配置无效: {e}",
+                        "message": f"Provider 未配置或配置无效: {safe_error}",
                     },
                 )
                 return
@@ -403,9 +420,12 @@ class TaskManager:
                             continue
                         TaskManager._update_record_success(db, record_id, result_data)
                     except Exception as e:
-                        logger.error(f"Error processing video record {record_id}: {e}")
+                        safe_error = _redact_runner_error(runner, e)
+                        logger.error(
+                            "Error processing video record %s: %s", record_id, safe_error
+                        )
                         if not cancelled_during_processing:
-                            TaskManager._update_record_failed(db, record_id, str(e))
+                            TaskManager._update_record_failed(db, record_id, safe_error)
 
                     if not cancelled_during_processing:
                         TaskManager._update_task_progress(db, task_id, progress_callback)
@@ -440,7 +460,8 @@ class TaskManager:
             )
 
         except Exception as e:
-            logger.error(f"Task {task_id} execution error: {e}", exc_info=True)
+            safe_error = _redact_runner_error(runner, e)
+            logger.error("Task %s execution error: %s", task_id, safe_error)
             try:
                 task = TaskManager.get_task(db, task_id)
                 if task:
@@ -454,7 +475,7 @@ class TaskManager:
                 {
                     "task_id": task_id,
                     "status": "failed",
-                    "message": str(e),
+                    "message": safe_error,
                 },
             )
         finally:
@@ -492,7 +513,7 @@ class TaskManager:
                     predefined_tags=active_tags,
                 )
             except (AIClientError, ProviderError) as e:
-                error_str = str(e)
+                error_str = _redact_runner_error(runner, e)
                 if "retry" in error_str.lower() or "retries" in error_str.lower():
                     _notify(
                         progress_callback,
@@ -535,7 +556,11 @@ class TaskManager:
             return result
 
         except Exception as e:
-            logger.error(f"Error in _process_single_video for record {record_id}: {e}")
+            logger.error(
+                "Error in _process_single_video for record %s: %s",
+                record_id,
+                _redact_runner_error(runner, e),
+            )
             raise
         finally:
             if not handed_off:
@@ -693,7 +718,7 @@ def _notify(
         try:
             callback(data)
         except Exception as e:
-            logger.error(f"Progress callback error: {e}")
+            logger.error("Progress callback error: %s", redact_sensitive_text(str(e)))
 
 
 def _cleanup_processing_temp(result_data: Dict[str, Any]) -> None:
@@ -725,7 +750,11 @@ def _ingest_task_knowledge(db: Session, task_id: int) -> None:
         service = build_knowledge_service(db)
         service.ingest_task(db, task_id)
     except Exception as e:
-        logger.error(f"Task {task_id} auto-ingest failed: {e}")
+        logger.error(
+            "Task %s auto-ingest failed: %s",
+            task_id,
+            redact_sensitive_text(str(e)),
+        )
 
 
 def _build_fallback_notifier(

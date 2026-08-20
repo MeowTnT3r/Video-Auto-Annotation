@@ -155,11 +155,54 @@ class TestEncryptedPersistence:
             )
             assert response.status_code == 200
 
+            raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+            assert raw is not None
+            assert sentinel not in raw
+
         db = session_factory()
         try:
             saved = pr.get_presets(db)[0]
             assert saved["extension"]["clientSecret"] == sentinel
             assert saved["model"] == "vision-next"
+        finally:
+            db.close()
+
+    def test_renaming_preset_preserves_masked_credentials(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            _setup_fake_provider(
+                session_factory,
+                {
+                    "name": "old-name",
+                    "type": "fake_web",
+                    "api_key": "rename-preserved-secret",
+                    "model": "m",
+                },
+            )
+            response = client.get("/api/settings/provider_presets")
+            displayed = json.loads(response.json()["value"])
+            displayed[0]["name"] = "new-name"
+
+            response = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(displayed, ensure_ascii=False)},
+            )
+            assert response.status_code == 200
+
+            # 页面不重新加载时连续保存仍必须可用。
+            displayed[0]["model"] = "m-next"
+            response = client.put(
+                "/api/settings/provider_presets",
+                json={"value": json.dumps(displayed, ensure_ascii=False)},
+            )
+            assert response.status_code == 200
+
+        db = session_factory()
+        try:
+            saved = pr.get_presets(db)[0]
+            assert saved["name"] == "new-name"
+            assert saved["api_key"] == "rename-preserved-secret"
+            assert saved["model"] == "m-next"
         finally:
             db.close()
 

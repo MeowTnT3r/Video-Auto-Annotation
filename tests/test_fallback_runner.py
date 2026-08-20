@@ -213,6 +213,46 @@ class TestFallbackNotification:
         result = runner.analyze_video(VIDEO_DATA)
         assert result["provider_name"] == "b"
 
+    def test_known_provider_secret_is_redacted_from_event_and_chain_error(self):
+        sentinel = "unlabeled-provider-secret-value"
+        a = FakeProvider(api_key=sentinel)
+        b = FakeProvider()
+        fn = _make_fn({
+            a: RuntimeError(f"upstream rejected {sentinel}"),
+            b: RuntimeError("backup failed"),
+        })
+        events = []
+        runner = fr.FallbackRunner(
+            [("a", a), ("b", b)], on_fallback=events.append, analyze_fn=fn
+        )
+
+        with pytest.raises(fr.FallbackChainError) as exc_info:
+            runner.analyze_video(VIDEO_DATA)
+
+        assert sentinel not in events[0]["reason"]
+        assert sentinel not in str(exc_info.value)
+        assert "***REDACTED***" in events[0]["reason"]
+
+    def test_task_boundary_redactor_knows_all_runner_credentials(self):
+        sentinel = "single-provider-secret-value"
+        runner = fr.FallbackRunner([("only", FakeProvider(api_key=sentinel))])
+
+        safe = runner.redact_error_message(RuntimeError(f"upstream rejected {sentinel}"))
+
+        assert sentinel not in safe
+        assert "***REDACTED***" in safe
+
+    def test_explicit_nested_credentials_are_redacted(self):
+        sentinel = "nested-extension-runtime-secret"
+        runner = fr.FallbackRunner(
+            [("only", FakeProvider())], known_secrets=[sentinel]
+        )
+
+        safe = runner.redact_error_message(RuntimeError(f"upstream rejected {sentinel}"))
+
+        assert sentinel not in safe
+        assert "***REDACTED***" in safe
+
 
 class TestAllChainFailed:
     def test_aggregates_failure_summaries_with_categories(self):
@@ -446,6 +486,33 @@ class TestCreateFallbackRunner:
         with pytest.raises(pr.ProviderConfigError):
             pr.create_fallback_runner(db_session)
 
+    def test_constructor_failure_warning_redacts_nested_credentials(
+        self, db_session, caplog
+    ):
+        from src.video_agent.providers import default_registry
+
+        sentinel = "constructor-nested-secret"
+
+        class RejectingProvider(FakeProvider):
+            def __init__(self, api_key="", **kwargs):
+                raise TypeError(f"upstream rejected {sentinel}")
+
+        default_registry.register("rejecting", RejectingProvider)
+        _write_setting(db_session, "provider_presets", json.dumps([{
+            "name": "broken",
+            "type": "rejecting",
+            "api_key": "top-level-key",
+            "extension": {"clientSecret": sentinel},
+        }]))
+        _write_setting(db_session, "provider_current", "broken")
+        _write_setting(db_session, "provider_fallback_chain", json.dumps(["broken"]))
+
+        with caplog.at_level("WARNING"), pytest.raises(pr.ProviderConfigError):
+            pr.create_fallback_runner(db_session)
+
+        assert sentinel not in caplog.text
+        assert "***REDACTED***" in caplog.text
+
     def test_no_provider_configured_raises_config_error(self, db_session):
         with pytest.raises(pr.ProviderConfigError, match="No current provider"):
             pr.create_fallback_runner(db_session)
@@ -502,6 +569,27 @@ class TestCreateFallbackRunner:
         runner = pr.create_fallback_runner(db_session)
         assert runner.provider_names == ["p-b", "p-a"]
 
+    def test_passes_nested_preset_credentials_to_runner_redaction(self, db_session):
+        from src.video_agent.providers import default_registry
+
+        sentinel = "registry-nested-secret"
+        default_registry.register("fake", FakeProvider)
+        _write_setting(db_session, "provider_presets", json.dumps([{
+            "name": "p-a",
+            "type": "fake",
+            "api_key": "top-level-key",
+            "model": "m",
+            "extension": {"clientSecret": sentinel},
+        }]))
+        _write_setting(db_session, "provider_current", "p-a")
+        _write_setting(db_session, "provider_fallback_chain", json.dumps(["p-a"]))
+
+        runner = pr.create_fallback_runner(db_session)
+        safe = runner.redact_error_message(RuntimeError(f"upstream rejected {sentinel}"))
+
+        assert sentinel not in safe
+        assert "***REDACTED***" in safe
+
 
 class TestTaskManagerFallbackNotifier:
     def test_notifier_wraps_event_with_task_id_and_message(self):
@@ -525,6 +613,22 @@ class TestTaskManagerFallbackNotifier:
         assert data["to_provider"] == "backup"
         assert "mimo-default" in data["message"]
         assert "backup" in data["message"]
+
+    def test_broken_runner_redactor_fails_closed(self):
+        from web.backend.services.task_manager import _redact_runner_error
+
+        sentinel = "must-never-reach-task-output"
+
+        class BrokenRedactor:
+            def redact_error_message(self, error):
+                raise RuntimeError("redactor unavailable")
+
+        safe = _redact_runner_error(
+            BrokenRedactor(), RuntimeError(f"upstream rejected {sentinel}")
+        )
+
+        assert sentinel not in safe
+        assert "unavailable" in safe.lower()
 
 
 if __name__ == "__main__":

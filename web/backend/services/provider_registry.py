@@ -10,7 +10,7 @@ Provider 配置服务（Web 侧 ProviderRegistry 门面）。
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from src.video_agent.providers import (
     ProviderError,
     default_registry,
 )
+from src.video_agent.utils.security_utils import is_sensitive_field, redact_sensitive_text
 
 from . import secret_store
 
@@ -111,67 +112,57 @@ def _decrypt_preset_keys(
     *,
     commit_migrations: bool = True,
 ) -> List[Dict[str, Any]]:
-    """解密 preset 中的 api_key；存量明文顺手加密回写（迁移路径）。"""
+    """解密 preset 中所有敏感字段；存量明文顺手加密回写。"""
     migrated = False
-    result: List[Any] = []
-    for preset in presets:
-        if not isinstance(preset, dict):
-            result.append(preset)
-            continue
-        preset = dict(preset)
-        api_key = preset.get("api_key") or ""
-        if api_key:
+
+    def decrypt_value(value: object, field: str = "") -> object:
+        nonlocal migrated
+        if is_sensitive_field(field):
+            if not isinstance(value, str):
+                raise ProviderConfigError(f"Sensitive field '{field}' must be a string")
+            if not value:
+                return ""
             try:
-                if secret_store.looks_like_token(api_key):
-                    preset["api_key"] = secret_store.decrypt_secret(api_key)
-                else:
-                    # 存量明文：加密回写，本次返回明文供使用
-                    preset["api_key"] = api_key
-                    preset["_plaintext_migrated"] = True
-                    migrated = True
+                if secret_store.looks_like_token(value):
+                    return secret_store.decrypt_secret(value)
             except secret_store.SecretStoreError as e:
                 raise ProviderConfigError(str(e)) from e
-        result.append(preset)
+            migrated = True
+            return value
+        if isinstance(value, dict):
+            return {key: decrypt_value(item, str(key)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [decrypt_value(item) for item in value]
+        return value
+
+    result = cast(List[Dict[str, Any]], [decrypt_value(preset) for preset in presets])
     if migrated:
-        for preset in result:
-            if isinstance(preset, dict) and preset.pop("_plaintext_migrated", False):
-                preset["api_key"] = secret_store.encrypt_secret(preset["api_key"])
-        _set_setting_value(
-            db,
-            SETTING_KEY_PROVIDER_PRESETS,
-            json.dumps(result, ensure_ascii=False),
-            encrypted=True,
-        )
+        save_presets(db, result)
         if commit_migrations:
             db.commit()
-        logger.info("Migrated plaintext provider api_key(s) to encrypted storage")
-        # 回写后恢复解密形态返回给调用方
-        for preset in result:
-            if isinstance(preset, dict) and secret_store.looks_like_token(
-                preset.get("api_key") or ""
-            ):
-                try:
-                    preset["api_key"] = secret_store.decrypt_secret(preset["api_key"])
-                except secret_store.SecretStoreError as e:
-                    raise ProviderConfigError(str(e)) from e
+        logger.info("Migrated plaintext provider credential field(s) to encrypted storage")
     return result
 
 
 def save_presets(db: Session, presets: List[Dict[str, Any]]) -> None:
-    """持久化 preset 清单：api_key 入库前一律加密（已是密文的保持原样）。"""
-    encrypted_presets: List[Any] = []
-    for preset in presets:
-        if not isinstance(preset, dict):
-            encrypted_presets.append(preset)
-            continue
-        preset = dict(preset)
-        api_key = preset.get("api_key") or ""
-        if api_key and not secret_store.looks_like_token(api_key):
+    """持久化 preset 清单：所有敏感字段入库前一律加密。"""
+    def encrypt_value(value: object, field: str = "") -> object:
+        if is_sensitive_field(field):
+            if not isinstance(value, str):
+                raise ProviderConfigError(f"Sensitive field '{field}' must be a string")
+            if not value or secret_store.looks_like_token(value):
+                return value
             try:
-                preset["api_key"] = secret_store.encrypt_secret(api_key)
+                return secret_store.encrypt_secret(value)
             except secret_store.SecretStoreError as e:
                 raise ProviderConfigError(str(e)) from e
-        encrypted_presets.append(preset)
+        if isinstance(value, dict):
+            return {key: encrypt_value(item, str(key)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [encrypt_value(item) for item in value]
+        return value
+
+    encrypted_presets = [encrypt_value(preset) for preset in presets]
     _set_setting_value(
         db,
         SETTING_KEY_PROVIDER_PRESETS,
@@ -259,18 +250,48 @@ def create_fallback_runner(
         )
 
     chain: List[Any] = []
+    known_secrets: List[str] = []
     for name in dict.fromkeys(chain_names):
+        preset_secrets: List[str] = []
         try:
+            preset = get_preset_by_name(db, name)
+            preset_secrets = _collect_sensitive_values(preset)
             chain.append((name, create_provider(db, name)))
+            known_secrets.extend(preset_secrets)
         except ProviderConfigError as e:
-            logger.warning(f"Skipping fallback provider '{name}': {e}")
+            logger.warning(
+                "Skipping fallback provider '%s': %s",
+                name,
+                redact_sensitive_text(str(e), preset_secrets),
+            )
 
     if not chain:
         raise ProviderConfigError(
             "Fallback chain has no usable provider. "
             "Please check provider_presets and provider_fallback_chain in settings."
         )
-    return FallbackRunner(chain, on_fallback=on_fallback)
+    return FallbackRunner(
+        chain,
+        on_fallback=on_fallback,
+        known_secrets=known_secrets,
+    )
+
+
+def _collect_sensitive_values(value: object, field: str = "") -> List[str]:
+    """Collect plaintext credential values from a decrypted preset structure."""
+    if is_sensitive_field(field):
+        return [value] if isinstance(value, str) and value else []
+    if isinstance(value, dict):
+        collected: List[str] = []
+        for key, item in value.items():
+            collected.extend(_collect_sensitive_values(item, str(key)))
+        return collected
+    if isinstance(value, list):
+        collected = []
+        for item in value:
+            collected.extend(_collect_sensitive_values(item))
+        return collected
+    return []
 
 
 def _default_capabilities() -> Dict[str, Any]:
