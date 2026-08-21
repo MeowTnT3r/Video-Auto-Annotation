@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import Future
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +13,8 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import run_web
+from web.backend.services import ws_manager as ws_manager_module
+from web.backend.services.ws_manager import ConnectionManager
 from web.backend.models import Setting, Tag, Task
 from web.backend.routes.knowledge import get_reingest_service
 
@@ -37,6 +42,22 @@ def test_web_launcher_defaults_to_loopback(
     run_web.main()
 
     assert launched["host"] == "127.0.0.1"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.2", "LOCALHOST"])
+def test_web_launcher_accepts_every_loopback_binding_without_risk_override(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    launched: dict[str, object] = {}
+    monkeypatch.setenv("VA_HOST", host)
+    monkeypatch.delenv("VA_ALLOW_INSECURE_LAN", raising=False)
+    monkeypatch.setattr(run_web, "check_dependencies", lambda: True)
+    monkeypatch.setattr(run_web, "check_frontend_dist", lambda: True)
+    monkeypatch.setattr(run_web, "start_server", lambda **options: launched.update(options))
+
+    run_web.main()
+
+    assert launched["host"] == host
 
 
 def test_web_launcher_rejects_lan_host_without_explicit_risk_acceptance(
@@ -185,6 +206,45 @@ def test_websocket_enforces_per_task_capacity(route_client, monkeypatch) -> None
                 pass
 
     assert raised.value.code == 1013
+
+
+def test_websocket_shutdown_reclaims_broadcast_racing_with_registration(monkeypatch) -> None:
+    manager = ConnectionManager()
+    submit_entered = threading.Event()
+    allow_submit = threading.Event()
+    submitted: Future[None] = Future()
+
+    def delayed_submit(coroutine, _loop):
+        coroutine.close()
+        submit_entered.set()
+        assert allow_submit.wait(timeout=5)
+        return submitted
+
+    monkeypatch.setattr(ws_manager_module.asyncio, "run_coroutine_threadsafe", delayed_submit)
+
+    async def exercise_race() -> None:
+        manager.startup(asyncio.get_running_loop())
+        broadcaster = threading.Thread(
+            target=manager.broadcast_sync,
+            args=(7, {"status": "processing"}),
+        )
+        broadcaster.start()
+        assert await asyncio.to_thread(submit_entered.wait, 5)
+
+        def release_submit() -> None:
+            time.sleep(0.1)
+            allow_submit.set()
+
+        releaser = threading.Thread(target=release_submit)
+        releaser.start()
+        await manager.shutdown()
+        broadcaster.join(timeout=5)
+        releaser.join(timeout=5)
+        assert broadcaster.is_alive() is False
+
+    asyncio.run(exercise_race())
+
+    assert submitted.cancelled() is True
 
 
 def test_trusted_browser_origin_can_change_tasks_settings_tags_reingest_and_cancel(

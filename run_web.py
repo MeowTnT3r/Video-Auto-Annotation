@@ -5,12 +5,22 @@ One-click startup script for the web application.
 import subprocess
 import sys
 import os
+from ipaddress import ip_address
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).parent
 FRONTEND_DIR = PROJECT_ROOT / "web" / "frontend"
 BACKEND_MODULE = "web.backend.app:app"
 _DEFAULT_WEB_HOST = "127.0.0.1"
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def check_dependencies():
@@ -118,7 +128,7 @@ def main():
     port = int(os.environ.get("VA_PORT", "8000"))
     reload = os.environ.get("VA_RELOAD", "0") == "1"
 
-    if host not in {"127.0.0.1", "localhost", "::1"}:
+    if not _is_loopback_host(host):
         if os.environ.get("VA_ALLOW_INSECURE_LAN") != "1":
             print(
                 "[ERROR] 非本机监听默认禁用。若已理解该服务没有应用认证，"

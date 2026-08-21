@@ -42,13 +42,15 @@ class ConnectionManager:
         self.max_connections_per_task = max_per_task
 
     def startup(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._service_loop = loop
-        self._closing = False
+        with self._pending_lock:
+            self._service_loop = loop
+            self._closing = False
 
     async def shutdown(self) -> None:
-        self._closing = True
         with self._pending_lock:
+            self._closing = True
             pending = list(self._pending_broadcasts)
+            loop_tasks = list(self._loop_tasks)
         for future in pending:
             future.cancel()
         if pending:
@@ -56,7 +58,6 @@ class ConnectionManager:
                 *(asyncio.wrap_future(future) for future in pending),
                 return_exceptions=True,
             )
-        loop_tasks = list(self._loop_tasks)
         for task in loop_tasks:
             task.cancel()
         if loop_tasks:
@@ -69,7 +70,8 @@ class ConnectionManager:
                 await websocket.close(code=1001)
             except Exception:
                 logger.debug("WebSocket already closed during service shutdown")
-        self._service_loop = None
+        with self._pending_lock:
+            self._service_loop = None
 
     async def connect(self, websocket: WebSocket, task_id: int) -> None:
         async with self._lock:
@@ -103,29 +105,33 @@ class ConnectionManager:
             await self.disconnect(websocket, task_id)
 
     def broadcast_sync(self, task_id: int, data: dict) -> bool:
-        loop = self._service_loop
-        if self._closing or loop is None or loop.is_closed():
-            logger.warning(
-                "Dropped progress for task %s because WebSocket service is stopped", task_id
-            )
-            return False
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            running_loop = None
-        if running_loop is loop:
-            task = loop.create_task(self.broadcast_to_task(task_id, data))
-            self._loop_tasks.add(task)
-            task.add_done_callback(self._loop_tasks.discard)
-            return True
-
-        future = asyncio.run_coroutine_threadsafe(self.broadcast_to_task(task_id, data), loop)
         with self._pending_lock:
+            loop = self._service_loop
+            if self._closing or loop is None or loop.is_closed():
+                logger.warning(
+                    "Dropped progress for task %s because WebSocket service is stopped", task_id
+                )
+                return False
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is loop:
+                task = loop.create_task(self.broadcast_to_task(task_id, data))
+                self._loop_tasks.add(task)
+                task.add_done_callback(self._discard_loop_task)
+                return True
+
+            future = asyncio.run_coroutine_threadsafe(
+                self.broadcast_to_task(task_id, data), loop
+            )
             self._pending_broadcasts.add(future)
 
         def completed(done: ThreadFuture[None]) -> None:
             with self._pending_lock:
                 self._pending_broadcasts.discard(done)
+            if done.cancelled():
+                return
             try:
                 done.result()
             except Exception:
@@ -133,6 +139,10 @@ class ConnectionManager:
 
         future.add_done_callback(completed)
         return True
+
+    def _discard_loop_task(self, task: asyncio.Task[None]) -> None:
+        with self._pending_lock:
+            self._loop_tasks.discard(task)
 
     def get_connection_count(self, task_id: int) -> int:
         return len(self._connections.get(task_id, set()))
