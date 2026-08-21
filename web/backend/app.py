@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from contextlib import asynccontextmanager
 from pathlib import Path
+import asyncio
 import logging
 import os
 
@@ -12,9 +13,14 @@ from src.video_agent.utils.security_utils import install_sensitive_logging_filte
 
 from .database import init_db, engine, Base
 from .models import Task, VideoAnnotationRecord, Tag, Setting
-from .services.ws_manager import ws_manager
+from .services.ws_manager import ConnectionCapacityError, ws_manager
+from .services.task_manager import TaskManager
 from .services.keyframe_assets import reconcile_staged_deletions
-from .request_origin import RequestOriginProtectionMiddleware
+from .request_origin import (
+    RequestOriginProtectionMiddleware,
+    is_trusted_request_origin,
+    normalize_allowed_origins,
+)
 from .component_status import (
     AGENT_DEPENDENCIES_UNAVAILABLE,
     AGENT_RUNTIME_UNAVAILABLE,
@@ -153,6 +159,8 @@ async def lifespan(app: FastAPI):
         "agent": component_state("initializing", required=False),
         "replay": component_state("initializing", required=False),
     }
+    app.state.ws_manager = ws_manager
+    app.state.progress_broadcaster = ws_manager.broadcast_sync
     logger.info("Initializing core database...")
     init_db()
     app.state.component_statuses["core_database"] = component_state("ready", required=True)
@@ -178,9 +186,11 @@ async def lifespan(app: FastAPI):
         )
         logger.warning("Provider configuration is unavailable; readiness will reject traffic")
     _initialize_optional_agent_components(app)
+    ws_manager.startup(asyncio.get_running_loop())
     try:
         yield
     finally:
+        await ws_manager.shutdown()
         _close_optional(app.state.agent_run_registry)
         _close_optional(app.state.agent_checkpointer)
         _close_optional(app.state.agent_store)
@@ -355,7 +365,27 @@ async def api_root():
 
 @app.websocket("/api/ws/progress/{task_id}")
 async def websocket_progress(websocket: WebSocket, task_id: int):
-    await ws_manager.connect(websocket, task_id)
+    normalized_origins = normalize_allowed_origins(CORS_ALLOWED_ORIGINS)
+    if not is_trusted_request_origin(websocket.scope, normalized_origins):
+        await websocket.close(code=1008, reason="Request origin is not trusted")
+        return
+
+    from .database import SessionLocal as current_session_local
+
+    db = current_session_local()
+    try:
+        task_exists = TaskManager.get_task(db, task_id) is not None
+    finally:
+        db.close()
+    if not task_exists:
+        await websocket.close(code=1008, reason="Task does not exist")
+        return
+
+    try:
+        await ws_manager.connect(websocket, task_id)
+    except ConnectionCapacityError:
+        await websocket.close(code=1013, reason="WebSocket capacity reached")
+        return
     try:
         while True:
             try:

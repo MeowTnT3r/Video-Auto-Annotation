@@ -46,6 +46,14 @@ def _normalized_origin(value: str) -> str | None:
     return f"{parsed.scheme}://{host}{port}"
 
 
+def normalize_allowed_origins(origins: list[str]) -> frozenset[str]:
+    return frozenset(
+        normalized
+        for origin in origins
+        if (normalized := _normalized_origin(origin)) is not None
+    )
+
+
 def _host_name(value: str) -> str | None:
     try:
         parsed = urlsplit(f"//{value}")
@@ -80,6 +88,30 @@ def _hosts_match(origin_host: str, request_host: str) -> bool:
     )
 
 
+def is_trusted_request_origin(scope: Scope, allowed_origins: frozenset[str]) -> bool:
+    """Apply the shared browser Origin/Host policy to HTTP or WebSocket scopes."""
+    headers = Headers(scope=scope)
+    request_host = _host_name(headers.get("host", ""))
+    origin = headers.get("origin")
+    if origin is not None:
+        normalized = _normalized_origin(origin)
+        parsed = _parsed_origin(origin)
+        return bool(
+            normalized in allowed_origins
+            and parsed is not None
+            and request_host is not None
+            and _hosts_match(parsed.hostname or "", request_host)
+        )
+
+    client = scope.get("client")
+    client_host = client[0] if client else None
+    if _is_loopback(request_host) and (
+        _is_loopback(client_host) or client_host == "testclient"
+    ):
+        return True
+    return client_host == "testclient" and request_host == "testserver"
+
+
 class RequestOriginProtectionMiddleware:
     """Reject unsafe requests before routing when their source is not trusted.
 
@@ -92,11 +124,7 @@ class RequestOriginProtectionMiddleware:
 
     def __init__(self, app: ASGIApp, allowed_origins: list[str]) -> None:
         self.app = app
-        self.allowed_origins = frozenset(
-            normalized
-            for origin in allowed_origins
-            if (normalized := _normalized_origin(origin)) is not None
-        )
+        self.allowed_origins = normalize_allowed_origins(allowed_origins)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -109,7 +137,7 @@ class RequestOriginProtectionMiddleware:
         protects_request = method in _STATE_CHANGING_METHODS or (
             method == "OPTIONS" and preflight_method in _STATE_CHANGING_METHODS
         )
-        if protects_request and not self._is_allowed(scope, headers):
+        if protects_request and not self._is_allowed(scope):
             response = JSONResponse(
                 {"detail": "Request origin is not trusted"}, status_code=403
             )
@@ -118,26 +146,5 @@ class RequestOriginProtectionMiddleware:
 
         await self.app(scope, receive, send)
 
-    def _is_allowed(self, scope: Scope, headers: Headers) -> bool:
-        request_host = _host_name(headers.get("host", ""))
-        origin = headers.get("origin")
-        if origin is not None:
-            normalized = _normalized_origin(origin)
-            parsed = _parsed_origin(origin)
-            return bool(
-                normalized in self.allowed_origins
-                and parsed is not None
-                and request_host is not None
-                and _hosts_match(parsed.hostname or "", request_host)
-            )
-
-        client = scope.get("client")
-        client_host = client[0] if client else None
-        if _is_loopback(request_host) and (
-            _is_loopback(client_host) or client_host == "testclient"
-        ):
-            return True
-
-        # TestClient never opens a socket, and Uvicorn never reports these
-        # non-IP sentinel values for a real network request.
-        return client_host == "testclient" and request_host == "testserver"
+    def _is_allowed(self, scope: Scope) -> bool:
+        return is_trusted_request_origin(scope, self.allowed_origins)

@@ -158,8 +158,9 @@ video-annotate.exe --validate-config
 
 一键启动 Web 应用：
 
-```bash
-python run_web.py
+```powershell
+Get-Command python.exe
+python.exe run_web.py
 ```
 
 启动后访问：
@@ -167,30 +168,38 @@ python run_web.py
 - **API 文档**：http://localhost:8000/docs
 
 环境变量配置：
-```bash
+```powershell
 # 自定义端口
-VA_PORT=9000 python run_web.py
+$env:VA_PORT='9000'
+python.exe run_web.py
 
 # 开发模式（自动重载）
-VA_RELOAD=1 python run_web.py
+$env:VA_RELOAD='1'
+python.exe run_web.py
 
 # 自定义主机
-VA_HOST=127.0.0.1 python run_web.py
+$env:VA_HOST='127.0.0.1'
+python.exe run_web.py
 ```
 
 默认仅监听 `127.0.0.1`，只有本机可以连接。若确实需要从局域网访问，需同时
-显式设置监听地址和前端来源白名单，例如（把示例 IP 换成运行服务的机器地址）：
+显式接受无应用认证的风险、设置监听地址和前端来源白名单，例如（把示例 IP
+换成运行服务的机器地址）：
 
-```bash
-VA_HOST=0.0.0.0 VA_CORS_ORIGINS=http://192.168.1.50:8000 python run_web.py
+```powershell
+$env:VA_ALLOW_INSECURE_LAN='1'
+$env:VA_HOST='0.0.0.0'
+$env:VA_CORS_ORIGINS='http://192.168.1.50:8000'
+python.exe run_web.py
 ```
 
 开发服务器也必须逐项列入白名单，多个来源用英文逗号分隔，例如
 `VA_CORS_ORIGINS=http://192.168.1.50:8000,http://192.168.1.50:3000`。
 浏览器发出的状态变更请求必须来自白名单，且 Origin 主机必须与实际访问的
 Host 一致（端口可以不同）；因此应使用同一个主机名或 IP 访问前端和后端。
-无 Origin 的脚本调用仅允许通过本机回环地址。CORS 负责浏览器响应读取策略，
-服务端仍会独立拒绝不受信的写请求。
+无 Origin 的脚本调用仅允许通过本机回环地址。HTTP 状态变更请求和 WebSocket
+进度握手复用同一套 Origin/Host 信任策略。CORS 只负责浏览器响应读取策略，
+Origin 校验也只约束浏览器；两者都不是原生网络客户端的身份认证。
 
 LAN 监听会让同一网络中的其他设备接触服务；本项目仍是本地单用户系统，
 不提供账号认证。请勿绑定公网地址、做公网端口映射，或在不受信网络中启用。
@@ -207,10 +216,10 @@ Web 界面使用流程：
 根目录中。默认根目录是项目内的 `data/input`；先把视频放入该目录，再提交
 路径即可。需要使用其他磁盘目录时，在启动前显式配置一个或多个根目录：
 
-```bash
+```powershell
 # Windows PowerShell；多个目录用英文逗号分隔
 $env:ALLOWED_VIDEO_INPUT_ROOTS='D:\Videos,E:\CameraArchive'
-python run_web.py
+python.exe run_web.py
 ```
 
 系统会解析真实绝对路径后再比较，拒绝目录穿越、链接逃逸、非普通文件、重复
@@ -291,9 +300,12 @@ CLI 与 Web、Agent 使用同一业务数据库中的 Provider 设置和降级�
 | 设置 | 默认值 | 描述 |
 |---------|--------|-------------|
 | `VA_HOST` | `127.0.0.1` | 服务器监听地址；设置为 `0.0.0.0` 会暴露到局域网 |
+| `VA_ALLOW_INSECURE_LAN` | 未设置 | 仅值为 `1` 时允许非 loopback 监听；表示已接受服务没有应用认证的风险 |
 | `VA_PORT` | `8000` | 服务器端口 |
 | `VA_RELOAD` | `0` | 是否启用自动重载（开发模式） |
 | `VA_CORS_ORIGINS` | 本机 8000、3000 来源 | 允许的前端 Origin，多个值用英文逗号分隔 |
+| `VA_WS_MAX_CONNECTIONS` | `32` | WebSocket 全局连接上限，必须为正整数 |
+| `VA_WS_MAX_CONNECTIONS_PER_TASK` | `4` | 单个任务的 WebSocket 连接上限，必须为正整数 |
 | `VA_KEYFRAME_THUMBNAIL_DIR` | `data/keyframe_thumbnails` | 标注记录持久关键帧缩略图目录；必须与临时提取目录分离 |
 
 ## AI 提供商
@@ -371,16 +383,19 @@ MP4、MOV、AVI、MKV、FLV、WMV
 
 ### 运行测试
 
-```bash
-pytest tests/
+```powershell
+Get-Command python.exe
+python.exe -m pytest tests
 ```
 
 ### 前端开发
 
-```bash
-cd web/frontend
-npm run dev    # 启动开发服务器 (http://localhost:3000)
-npm run build  # 构建生产版本
+```powershell
+Get-Command npm.cmd
+Set-Location -LiteralPath 'web\frontend'
+npm.cmd run dev    # 启动开发服务器 (http://localhost:3000)
+npm.cmd run build  # 构建生产版本
+Set-Location -LiteralPath '..\..'
 ```
 
 开发时前端会自动代理 API 请求到 `http://localhost:8000`。
@@ -389,10 +404,11 @@ npm run build  # 构建生产版本
 
 项目使用 Black、Flake8、Mypy 进行代码质量检查：
 
-```bash
-black src/video_agent/
-flake8 src/video_agent/
-mypy src/video_agent/
+```powershell
+Get-Command python.exe
+python.exe -m black src\video_agent
+python.exe -m flake8 src\video_agent
+python.exe -m mypy src\video_agent
 ```
 
 ## 贡献

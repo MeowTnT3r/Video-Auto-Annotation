@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 import run_web
 from web.backend.models import Setting, Tag, Task
@@ -37,7 +39,7 @@ def test_web_launcher_defaults_to_loopback(
     assert launched["host"] == "127.0.0.1"
 
 
-def test_web_launcher_respects_explicit_lan_host(
+def test_web_launcher_rejects_lan_host_without_explicit_risk_acceptance(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -52,10 +54,137 @@ def test_web_launcher_respects_explicit_lan_host(
         lambda **options: launched.update(options),
     )
 
+    with pytest.raises(SystemExit) as raised:
+        run_web.main()
+
+    assert raised.value.code == 2
+    assert launched == {}
+    assert "VA_ALLOW_INSECURE_LAN=1" in capsys.readouterr().out
+
+
+def test_web_launcher_allows_lan_host_with_explicit_risk_acceptance(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    launched: dict[str, object] = {}
+    monkeypatch.setenv("VA_HOST", "0.0.0.0")
+    monkeypatch.setenv("VA_ALLOW_INSECURE_LAN", "1")
+    monkeypatch.setattr(run_web, "check_dependencies", lambda: True)
+    monkeypatch.setattr(run_web, "check_frontend_dist", lambda: True)
+    monkeypatch.setattr(run_web, "start_server", lambda **options: launched.update(options))
+
     run_web.main()
 
     assert launched["host"] == "0.0.0.0"
-    assert "局域网" in capsys.readouterr().out
+    assert "没有应用认证" in capsys.readouterr().out
+
+
+def _create_websocket_task(session_factory) -> int:
+    with session_factory() as db:
+        task = Task(name="实时进度", status="processing")
+        db.add(task)
+        db.commit()
+        db.refresh(task)
+        return task.id
+
+
+def test_trusted_websocket_receives_progress_from_background_thread(route_client) -> None:
+    client, session_factory = route_client
+    task_id = _create_websocket_task(session_factory)
+
+    with client.websocket_connect(
+        f"/api/ws/progress/{task_id}", headers=TRUSTED_BROWSER_HEADERS
+    ) as websocket:
+        sender = threading.Thread(
+            target=client.app.state.progress_broadcaster,
+            args=(task_id, {"status": "processing", "progress": 25}),
+        )
+        sender.start()
+        sender.join(timeout=5)
+        assert websocket.receive_json() == {"status": "processing", "progress": 25}
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Host": "localhost:8000", "Origin": "https://evil.example"},
+        {"Host": "192.168.1.50:8000"},
+    ],
+)
+def test_untrusted_websocket_is_rejected_before_accept(route_client, headers) -> None:
+    client, session_factory = route_client
+    task_id = _create_websocket_task(session_factory)
+
+    with pytest.raises(WebSocketDisconnect) as raised:
+        with client.websocket_connect(f"/api/ws/progress/{task_id}", headers=headers):
+            pass
+
+    assert raised.value.code == 1008
+
+
+def test_local_websocket_without_origin_remains_supported(route_client) -> None:
+    client, session_factory = route_client
+    task_id = _create_websocket_task(session_factory)
+
+    with client.websocket_connect(f"/api/ws/progress/{task_id}") as websocket:
+        websocket.send_text("ping")
+        assert websocket.receive_text() == "pong"
+
+
+def test_websocket_rejects_unknown_task(route_client) -> None:
+    client, _session_factory = route_client
+
+    with pytest.raises(WebSocketDisconnect) as raised:
+        with client.websocket_connect(
+            "/api/ws/progress/999999", headers=TRUSTED_BROWSER_HEADERS
+        ):
+            pass
+
+    assert raised.value.code == 1008
+
+
+def test_websocket_capacity_is_released_after_disconnect(route_client, monkeypatch) -> None:
+    client, session_factory = route_client
+    first_task_id = _create_websocket_task(session_factory)
+    second_task_id = _create_websocket_task(session_factory)
+    manager = client.app.state.ws_manager
+    monkeypatch.setattr(manager, "max_total_connections", 1)
+    monkeypatch.setattr(manager, "max_connections_per_task", 1)
+
+    with client.websocket_connect(
+        f"/api/ws/progress/{first_task_id}", headers=TRUSTED_BROWSER_HEADERS
+    ):
+        with pytest.raises(WebSocketDisconnect) as raised:
+            with client.websocket_connect(
+                f"/api/ws/progress/{second_task_id}", headers=TRUSTED_BROWSER_HEADERS
+            ):
+                pass
+        assert raised.value.code == 1013
+
+    with client.websocket_connect(
+        f"/api/ws/progress/{second_task_id}", headers=TRUSTED_BROWSER_HEADERS
+    ) as websocket:
+        websocket.send_text("ping")
+        assert websocket.receive_text() == "pong"
+
+
+def test_websocket_enforces_per_task_capacity(route_client, monkeypatch) -> None:
+    client, session_factory = route_client
+    task_id = _create_websocket_task(session_factory)
+    manager = client.app.state.ws_manager
+    monkeypatch.setattr(manager, "max_total_connections", 2)
+    monkeypatch.setattr(manager, "max_connections_per_task", 1)
+
+    with client.websocket_connect(
+        f"/api/ws/progress/{task_id}", headers=TRUSTED_BROWSER_HEADERS
+    ):
+        with pytest.raises(WebSocketDisconnect) as raised:
+            with client.websocket_connect(
+                f"/api/ws/progress/{task_id}", headers=TRUSTED_BROWSER_HEADERS
+            ):
+                pass
+
+    assert raised.value.code == 1013
 
 
 def test_trusted_browser_origin_can_change_tasks_settings_tags_reingest_and_cancel(

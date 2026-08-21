@@ -119,8 +119,14 @@ def main():
     reload = os.environ.get("VA_RELOAD", "0") == "1"
 
     if host not in {"127.0.0.1", "localhost", "::1"}:
+        if os.environ.get("VA_ALLOW_INSECURE_LAN") != "1":
+            print(
+                "[ERROR] 非本机监听默认禁用。若已理解该服务没有应用认证，"
+                "请显式设置 VA_ALLOW_INSECURE_LAN=1。"
+            )
+            sys.exit(2)
         print(
-            "[WARN] 服务将暴露到本机之外。请只在受信局域网使用，"
+            "[WARN] 服务将暴露到本机之外且没有应用认证。请只在受信局域网使用，"
             "并通过 VA_CORS_ORIGINS 明确配置允许的前端来源。"
         )
 

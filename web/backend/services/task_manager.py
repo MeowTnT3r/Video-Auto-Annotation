@@ -4,7 +4,7 @@ import logging
 import threading
 from pathlib import Path
 from typing import List, Optional, Callable, Dict, Any, cast
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
 from sqlalchemy.orm import Session
 from sqlalchemy import select, update
@@ -391,44 +391,78 @@ class TaskManager:
             max_workers = validate_task_max_workers(task.max_workers)
 
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                future_to_record = {}
-                for record in pending_records:
+                pending = iter((record.id, record.file_path) for record in pending_records)
+                future_to_record: Dict[Future[Dict[str, Any]], int] = {}
+
+                def submit_until_full() -> None:
+                    while len(future_to_record) < max_workers:
+                        with TaskManager._lock:
+                            if not TaskManager._running_tasks.get(task_id, False):
+                                return
+                            try:
+                                record_id, file_path = next(pending)
+                            except StopIteration:
+                                return
+                            future = executor.submit(
+                                TaskManager._process_single_video,
+                                record_id,
+                                file_path,
+                                runner,
+                                active_tags,
+                                progress_callback,
+                            )
+                        future_to_record[future] = record_id
+
+                submit_until_full()
+                while future_to_record:
                     if not TaskManager._running_tasks.get(task_id, False):
-                        break
-                    future = executor.submit(
-                        TaskManager._process_single_video,
-                        record.id,
-                        record.file_path,
-                        runner,
-                        active_tags,
-                        progress_callback,
-                    )
-                    future_to_record[future] = record.id
+                        for queued_future in future_to_record:
+                            queued_future.cancel()
+                    completed, _ = wait(future_to_record, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        record_id = future_to_record.pop(future)
+                        if future.cancelled():
+                            continue
+                        cancelled_during_processing = not TaskManager._running_tasks.get(
+                            task_id, False
+                        )
 
-                for future in as_completed(future_to_record):
-                    record_id = future_to_record[future]
-                    cancelled_during_processing = not TaskManager._running_tasks.get(task_id, False)
-
-                    try:
-                        result_data = future.result()
                         if cancelled_during_processing:
-                            _cleanup_processing_temp(result_data)
+                            try:
+                                result_data = future.result()
+                            except Exception:
+                                # The worker already cleaned temporary assets in its finally path.
+                                pass
+                            else:
+                                _cleanup_processing_temp(result_data)
+                            db.execute(
+                                update(VideoAnnotationRecord)
+                                .where(
+                                    VideoAnnotationRecord.id == record_id,
+                                    VideoAnnotationRecord.status == "processing",
+                                )
+                                .values(status="pending")
+                            )
+                            db.commit()
                             logger.info(
-                                f"Task {task_id} cancelled; discarded completed worker "
-                                f"result for record {record_id}"
+                                "Task %s cancelled; discarded in-flight result for record %s",
+                                task_id,
+                                record_id,
                             )
                             continue
-                        TaskManager._update_record_success(db, record_id, result_data)
-                    except Exception as e:
-                        safe_error = _redact_runner_error(runner, e)
-                        logger.error(
-                            "Error processing video record %s: %s", record_id, safe_error
-                        )
-                        if not cancelled_during_processing:
+
+                        try:
+                            result_data = future.result()
+                            TaskManager._update_record_success(db, record_id, result_data)
+                        except Exception as e:
+                            safe_error = _redact_runner_error(runner, e)
+                            logger.error(
+                                "Error processing video record %s: %s", record_id, safe_error
+                            )
                             TaskManager._update_record_failed(db, record_id, safe_error)
 
-                    if not cancelled_during_processing:
                         TaskManager._update_task_progress(db, task_id, progress_callback)
+                    submit_until_full()
 
             cancelled = not TaskManager._running_tasks.get(task_id, False)
             task = TaskManager.get_task(db, task_id)
