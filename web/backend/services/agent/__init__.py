@@ -17,6 +17,8 @@ from ...input_limits import (
 
 from .checkpoint import (
     AgentStateCheckpointer,
+    CheckpointRecoveryStatus,
+    CheckpointRetentionPolicy,
     DEFAULT_AGENT_STATE_PATH,
     MAX_CONVERSATION_CHECKPOINTS_PER_THREAD,
     create_agent_checkpointer,
@@ -73,6 +75,8 @@ __all__ = [
     "AgentInputValidationError",
     "AgentRunRegistry",
     "AgentStateCheckpointer",
+    "CheckpointRecoveryStatus",
+    "CheckpointRetentionPolicy",
     "AgentStreamErrorCode",
     "ChatModel",
     "ChatModelUnavailableError",

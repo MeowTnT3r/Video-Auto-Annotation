@@ -1,7 +1,7 @@
 """Conversation Agent service assembled around the tracer LangGraph."""
 
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import logging
 from threading import Event
 from typing import Annotated, Callable, Literal, Protocol, TypeVar, TypedDict
@@ -26,6 +26,8 @@ MAX_CONVERSATION_CONTEXT_MESSAGES = 24
 MAX_CONVERSATION_CONTEXT_CHARS = 24_000
 MAX_MODEL_CONTEXT_CHARS = 32_000
 CONTEXT_TRUNCATION_NOTICE = "[较早对话已因上下文预算被截断]"
+TURN_TRUNCATION_NOTICE = "[消息中段已因会话上下文预算被截断]"
+CHECKPOINT_RECOVERY_GAP_NOTICE = "[此前对话历史状态已过期或被清理，本轮从当前消息继续]"
 MODEL_PROMPT_TRUNCATION_NOTICE = "[较早提示内容已因模型上下文预算被截断]"
 
 
@@ -93,12 +95,28 @@ def merge_bounded_conversation_messages(
         return combined
 
     kept_reversed: list[ChatTurn] = []
+    truncated_message_count = 0
     remaining_chars = MAX_CONVERSATION_CONTEXT_CHARS - len(CONTEXT_TRUNCATION_NOTICE) - 16
     for turn in reversed(combined):
         turn_cost = len(turn["content"]) + 6
         if len(kept_reversed) >= MAX_CONVERSATION_CONTEXT_MESSAGES - 1:
             break
-        if kept_reversed and turn_cost > remaining_chars:
+        if turn_cost > remaining_chars:
+            if kept_reversed:
+                break
+            content_budget = max(0, remaining_chars - 6)
+            notice_budget = len(TURN_TRUNCATION_NOTICE)
+            if content_budget <= notice_budget:
+                content = TURN_TRUNCATION_NOTICE[:content_budget]
+            else:
+                retained_budget = content_budget - notice_budget
+                prefix_size = (retained_budget + 1) // 2
+                suffix_size = retained_budget // 2
+                suffix = turn["content"][-suffix_size:] if suffix_size else ""
+                content = turn["content"][:prefix_size] + TURN_TRUNCATION_NOTICE + suffix
+            kept_reversed.append({"role": turn["role"], "content": content})
+            remaining_chars -= len(content) + 6
+            truncated_message_count += 1
             break
         kept_reversed.append(turn)
         remaining_chars -= turn_cost
@@ -107,11 +125,12 @@ def merge_bounded_conversation_messages(
     if len(kept) > 1 and kept[0]["role"] == "assistant":
         kept.pop(0)
     dropped = len(combined) - len(kept)
-    if dropped:
+    if dropped or truncated_message_count:
         logger.info(
             "conversation_context_truncated",
             extra={
                 "dropped_message_count": dropped,
+                "truncated_message_count": truncated_message_count,
                 "retained_message_count": len(kept),
                 "context_character_limit": MAX_CONVERSATION_CONTEXT_CHARS,
             },
@@ -143,21 +162,37 @@ class AgentService:
     ) -> Iterator[str]:
         validate_chat_message(message)
         validate_thread_id(thread_id)
-        stream = iter(
-            self._graph.stream(
-                {"messages": [{"role": "user", "content": message}]},
-                {"configurable": {"thread_id": thread_id}},
-                stream_mode="custom",
-            )
-        )
+        lifecycle = getattr(self._checkpointer, "_va_checkpoint_lifecycle", None)
         try:
-            while True:
-                with cancellation_scope(cancellation):
-                    try:
-                        item = next(stream)
-                    except StopIteration:
-                        return
-                yield item
+            scope = lifecycle.track(thread_id) if lifecycle is not None else nullcontext()
+            with scope:
+                recovery_status = (
+                    lifecycle.recovery_status(thread_id) if lifecycle is not None else "new"
+                )
+                messages: list[ChatTurn] = [{"role": "user", "content": message}]
+                if recovery_status == "history_gap":
+                    messages.insert(
+                        0,
+                        {"role": "assistant", "content": CHECKPOINT_RECOVERY_GAP_NOTICE},
+                    )
+                    logger.info(
+                        "conversation_checkpoint_recovery_gap",
+                        extra={"checkpoint_recovery_status": recovery_status},
+                    )
+                stream = iter(
+                    self._graph.stream(
+                        {"messages": messages},
+                        {"configurable": {"thread_id": thread_id}},
+                        stream_mode="custom",
+                    )
+                )
+                while True:
+                    with cancellation_scope(cancellation):
+                        try:
+                            item = next(stream)
+                        except StopIteration:
+                            return
+                    yield item
         finally:
             if self._checkpointer is not None:
                 prune_thread_checkpoints(self._checkpointer, thread_id)

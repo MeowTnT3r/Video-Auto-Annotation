@@ -192,7 +192,8 @@ def _bounded_tool_prompt(
     rendered_result: str,
 ) -> tuple[str, list[str]]:
     """Retain current intent and the newest tool result inside one prompt budget."""
-    if len(rendered_result) > MAX_TOOL_RESULT_CONTEXT_CHARS:
+    rendered_result_truncated = len(rendered_result) > MAX_TOOL_RESULT_CONTEXT_CHARS
+    if rendered_result_truncated:
         rendered_result = (
             rendered_result[: MAX_TOOL_RESULT_CONTEXT_CHARS - len(TOOL_RESULT_TRUNCATION_NOTICE)]
             + TOOL_RESULT_TRUNCATION_NOTICE
@@ -202,6 +203,17 @@ def _bounded_tool_prompt(
     while len(retained) > 1:
         candidate = "\n\n".join([base_prompt, *retained])
         if len(candidate) <= MAX_MODEL_CONTEXT_CHARS:
+            if omitted or rendered_result_truncated:
+                logger.info(
+                    "agent_tool_context_truncated",
+                    extra={
+                        "retained_tool_result_count": len(retained),
+                        "tool_result_truncated": rendered_result_truncated,
+                        "older_tool_results_omitted": omitted,
+                        "tool_result_character_limit": MAX_TOOL_RESULT_CONTEXT_CHARS,
+                        "model_context_character_limit": MAX_MODEL_CONTEXT_CHARS,
+                    },
+                )
             return candidate, retained
         retained.pop(0)
         omitted = True
@@ -217,11 +229,14 @@ def _bounded_tool_prompt(
         parts.append(notice)
     parts.append(latest)
     prompt = "\n\n".join(parts)
-    if omitted or latest != retained[0]:
+    if omitted or rendered_result_truncated:
         logger.info(
             "agent_tool_context_truncated",
             extra={
                 "retained_tool_result_count": len(retained),
+                "tool_result_truncated": rendered_result_truncated,
+                "older_tool_results_omitted": omitted,
+                "tool_result_character_limit": MAX_TOOL_RESULT_CONTEXT_CHARS,
                 "model_context_character_limit": MAX_MODEL_CONTEXT_CHARS,
             },
         )
