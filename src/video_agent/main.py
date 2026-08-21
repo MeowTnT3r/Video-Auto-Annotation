@@ -73,12 +73,16 @@ def load_provider_runtime(
     from web.backend.services.authoritative_settings import (
         initialize_authoritative_settings,
     )
-    from web.backend.services.provider_registry import create_fallback_runner
+    from web.backend.services.provider_registry import (
+        create_fallback_runner,
+        validate_stored_provider_configuration,
+    )
 
     init_db()
     db = SessionLocal()
     try:
         initialize_authoritative_settings(db)
+        validate_stored_provider_configuration(db)
         runner = create_fallback_runner(db, on_fallback=on_fallback)
         return CliProviderRuntime(session=db, runner=runner)
     except Exception as error:

@@ -7,6 +7,7 @@
 - 设置页连通性测试路由按 Provider 实例化执行并返回明确结果
 AI 调用一律以假 Provider 替代，测试不触网。
 """
+
 import json
 import os
 import sys
@@ -97,10 +98,7 @@ class TestFirstBootSeed:
             pass
 
         assert _get_setting(session_factory, "max_workers") == "9"
-        assert (
-            _get_setting(session_factory, SETTING_KEY_EMBEDDING_MODEL)
-            == DEFAULT_EMBEDDING_MODEL
-        )
+        assert _get_setting(session_factory, SETTING_KEY_EMBEDDING_MODEL) == DEFAULT_EMBEDDING_MODEL
         assert _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) is not None
 
     def test_seed_writes_provider_keys_on_startup(self, isolated_app, monkeypatch):
@@ -129,9 +127,9 @@ class TestFirstBootSeed:
             assert _get_setting(session_factory, pr.SETTING_KEY_CURRENT_PROVIDER) == (
                 pr.DEFAULT_PRESET_NAME
             )
-            assert json.loads(
-                _get_setting(session_factory, pr.SETTING_KEY_FALLBACK_CHAIN)
-            ) == [pr.DEFAULT_PRESET_NAME]
+            assert json.loads(_get_setting(session_factory, pr.SETTING_KEY_FALLBACK_CHAIN)) == [
+                pr.DEFAULT_PRESET_NAME
+            ]
 
             # 设置列表路由可见新键
             resp = client.get("/api/settings")
@@ -149,9 +147,7 @@ class TestFirstBootSeed:
             resp = client.get("/api/settings")
             assert resp.status_code == 200
             presets_setting = next(
-                s
-                for s in resp.json()["settings"]
-                if s["key"] == pr.SETTING_KEY_PROVIDER_PRESETS
+                s for s in resp.json()["settings"] if s["key"] == pr.SETTING_KEY_PROVIDER_PRESETS
             )
             assert "secret-key-xyz" not in (presets_setting["value"] or "")
             assert "***" in (presets_setting["value"] or "")
@@ -229,9 +225,7 @@ class TestProviderConnectionRoute:
             assert body["success"] is False
             assert "fake endpoint unreachable" in body["message"]
 
-    def test_connection_failure_never_echoes_provider_secret(
-        self, isolated_app, caplog
-    ):
+    def test_connection_failure_never_echoes_provider_secret(self, isolated_app, caplog):
         sentinel = "connection-sentinel-secret"
         app, session_factory = isolated_app
 
@@ -245,14 +239,16 @@ class TestProviderConnectionRoute:
             _write_settings(
                 session_factory,
                 {
-                    pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps([
-                        {
-                            "name": "leaky-p",
-                            "type": "leaky",
-                            "api_key": sentinel,
-                            "model": "fixture-model",
-                        }
-                    ]),
+                    pr.SETTING_KEY_PROVIDER_PRESETS: json.dumps(
+                        [
+                            {
+                                "name": "leaky-p",
+                                "type": "leaky",
+                                "api_key": sentinel,
+                                "model": "fixture-model",
+                            }
+                        ]
+                    ),
                     pr.SETTING_KEY_CURRENT_PROVIDER: "leaky-p",
                 },
             )
@@ -318,6 +314,205 @@ class TestProviderConnectionRoute:
             resp = client.post("/api/settings/api-key/test")
             assert resp.status_code == 200
             assert resp.json()["success"] is True
+
+
+class TestAuthoritativeProviderConfigurationWrite:
+    def test_legacy_single_key_write_cross_validates_without_partial_write(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            before = {
+                key: _get_setting(session_factory, key)
+                for key in (
+                    pr.SETTING_KEY_PROVIDER_PRESETS,
+                    pr.SETTING_KEY_CURRENT_PROVIDER,
+                    pr.SETTING_KEY_FALLBACK_CHAIN,
+                )
+            }
+            response = client.put(
+                f"/api/settings/{pr.SETTING_KEY_CURRENT_PROVIDER}",
+                json={"value": "missing"},
+            )
+
+            assert response.status_code == 400
+            after = {key: _get_setting(session_factory, key) for key in before}
+            assert after == before
+
+    def test_settings_body_limit_rejects_oversized_body_before_json_parse(self, isolated_app):
+        app, _session_factory = isolated_app
+        with TestClient(app) as client:
+            response = client.put(
+                "/api/settings/provider-config",
+                content=b" " * (512 * 1024 + 1),
+                headers={"content-type": "application/json"},
+            )
+
+        assert response.status_code == 413
+
+    def test_bundle_rejects_cross_reference_without_partial_write(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            before = {
+                key: _get_setting(session_factory, key)
+                for key in (
+                    pr.SETTING_KEY_PROVIDER_PRESETS,
+                    pr.SETTING_KEY_CURRENT_PROVIDER,
+                    pr.SETTING_KEY_FALLBACK_CHAIN,
+                )
+            }
+            response = client.put(
+                "/api/settings/provider-config",
+                json={
+                    "presets": [
+                        {
+                            "name": "only",
+                            "type": "openai_compatible",
+                            "api_key": "new-secret",
+                            "base_url": "https://provider.example/v1",
+                            "model": "vision-model",
+                        }
+                    ],
+                    "current_provider": "missing",
+                    "fallback_chain": ["only"],
+                },
+            )
+
+            assert response.status_code == 400
+            after = {key: _get_setting(session_factory, key) for key in before}
+            assert after == before
+
+    def test_invalid_bundle_rolls_back_legacy_plaintext_migration(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            legacy_raw = json.dumps(
+                [
+                    {
+                        "name": "legacy",
+                        "type": "openai_compatible",
+                        "api_key": "legacy-plaintext-secret",
+                        "base_url": "https://legacy.example/v1",
+                        "model": "legacy-model",
+                    }
+                ]
+            )
+            db = session_factory()
+            try:
+                row = db.query(Setting).filter(Setting.key == pr.SETTING_KEY_PROVIDER_PRESETS).one()
+                row.value = legacy_raw
+                db.commit()
+            finally:
+                db.close()
+
+            response = client.put(
+                "/api/settings/provider-config",
+                json={
+                    "presets": [
+                        {
+                            "name": "legacy",
+                            "type": "openai_compatible",
+                            "api_key": "***",
+                            "base_url": "https://legacy.example/v1",
+                            "model": "legacy-model",
+                        }
+                    ],
+                    "current_provider": "missing",
+                    "fallback_chain": [],
+                },
+            )
+
+        assert response.status_code == 400
+        assert _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) == legacy_raw
+
+    def test_bundle_save_and_delete_are_reflected_by_dynamic_readiness(self, isolated_app):
+        app, _session_factory = isolated_app
+        with TestClient(app) as client:
+            response = client.put(
+                "/api/settings/provider-config",
+                json={
+                    "presets": [
+                        {
+                            "name": "ready",
+                            "type": "openai_compatible",
+                            "api_key": "ready-secret",
+                            "base_url": "https://provider.example/v1",
+                            "model": "vision-model",
+                        }
+                    ],
+                    "current_provider": "ready",
+                    "fallback_chain": ["ready"],
+                },
+            )
+            assert response.status_code == 200
+            assert client.get("/api/health/ready").status_code == 200
+
+            assert client.delete("/api/settings/provider_current").status_code == 200
+            assert client.get("/api/health/ready").status_code == 503
+
+            response = client.put(
+                "/api/settings/provider-config",
+                json={
+                    "presets": [
+                        {
+                            "name": "ready",
+                            "type": "openai_compatible",
+                            "api_key": "***",
+                            "base_url": "https://provider.example/v1",
+                            "model": "vision-model",
+                        }
+                    ],
+                    "current_provider": "ready",
+                    "fallback_chain": ["ready"],
+                },
+            )
+            assert response.status_code == 200
+            assert client.get("/api/health/ready").status_code == 200
+
+    def test_unknown_setting_key_is_rejected(self, isolated_app):
+        app, _session_factory = isolated_app
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/settings",
+                json={"key": "arbitrary_extension", "value": "value"},
+            )
+        assert response.status_code == 400
+
+    def test_provider_capacity_and_depth_limits_return_client_errors(self, isolated_app):
+        app, _session_factory = isolated_app
+        too_deep: object = "leaf"
+        for _ in range(pr.MAX_PROVIDER_JSON_DEPTH + 2):
+            too_deep = {"nested": too_deep}
+        preset = {
+            "name": "bounded",
+            "type": "openai_compatible",
+            "api_key": "secret",
+            "base_url": "https://provider.example/v1",
+            "model": "vision-model",
+            "extension": too_deep,
+        }
+        with TestClient(app) as client:
+            deep_response = client.put(
+                "/api/settings/provider-config",
+                json={
+                    "presets": [preset],
+                    "current_provider": "bounded",
+                    "fallback_chain": [],
+                },
+            )
+            count_response = client.put(
+                "/api/settings/provider-config",
+                json={
+                    "presets": [preset] * (pr.MAX_PROVIDER_PRESETS + 1),
+                    "current_provider": "bounded",
+                    "fallback_chain": [],
+                },
+            )
+            value_response = client.put(
+                "/api/settings/embedding_model",
+                json={"value": "m" * 131_073},
+            )
+
+        assert deep_response.status_code == 400
+        assert count_response.status_code == 422
+        assert value_response.status_code == 422
 
 
 if __name__ == "__main__":

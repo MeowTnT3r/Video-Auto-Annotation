@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { settingsApi } from '@/api'
-import type { Setting, SettingUpdate } from '@/types'
+import type { ProviderConfigurationUpdate, Setting, SettingUpdate } from '@/types'
 
 export const useSettingStore = defineStore('setting', () => {
   const settings = ref<Setting[]>([])
@@ -27,6 +27,17 @@ export const useSettingStore = defineStore('setting', () => {
     return data
   }
 
+  async function updateProviderConfiguration(
+    configuration: ProviderConfigurationUpdate,
+    signal?: AbortSignal,
+  ) {
+    const { data } = await settingsApi.updateProviderConfiguration(configuration, signal)
+    if (signal?.aborted) return data
+    const returnedByKey = new Map(data.settings.map((setting) => [setting.key, setting]))
+    settings.value = settings.value.map((setting) => returnedByKey.get(setting.key) ?? setting)
+    return data
+  }
+
   async function testApiKey(signal?: AbortSignal) {
     const { data } = await settingsApi.testApiKey(signal)
     return data
@@ -42,5 +53,14 @@ export const useSettingStore = defineStore('setting', () => {
     return s?.value ?? ''
   }
 
-  return { settings, loading, fetchSettings, updateSetting, testApiKey, testProvider, getValue }
+  return {
+    settings,
+    loading,
+    fetchSettings,
+    updateSetting,
+    updateProviderConfiguration,
+    testApiKey,
+    testProvider,
+    getValue,
+  }
 })

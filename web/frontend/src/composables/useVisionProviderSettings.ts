@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 
+import { useLatestRequestController } from '@/composables/useLatestRequestController'
 import { useSettingStore } from '@/stores/setting'
 import type { ProviderPreset } from '@/types'
 import { isCancelledRequest } from '@/utils/apiErrors'
@@ -16,9 +17,9 @@ import {
 
 type Diagnostic = { state: 'success' | 'error'; message: string }
 type ProviderSaveSubmission = Readonly<{
-  presetsPayload: string
+  presets: ProviderPreset[]
   currentProvider: string
-  fallbackChainPayload: string
+  fallbackChain: string[]
   savedSnapshot: string
 }>
 
@@ -37,8 +38,8 @@ export function useVisionProviderSettings() {
   const diagnostics = reactive(new Map<ProviderPreset, Diagnostic>())
   const savedSnapshot = ref('')
 
-  let loadController: AbortController | undefined
-  let saveController: AbortController | undefined
+  const loadRequest = useLatestRequestController()
+  const saveRequest = useLatestRequestController()
   const diagnosticControllers = new Map<ProviderPreset, AbortController>()
 
   const configuration = (): VisionProviderConfiguration => ({
@@ -60,32 +61,29 @@ export function useVisionProviderSettings() {
     const captured = JSON.parse(
       serializeVisionProviderConfiguration(configuration()),
     ) as VisionProviderConfiguration
-    const presetsPayload = JSON.stringify(captured.presets)
-    const fallbackChainPayload = JSON.stringify(captured.fallbackChain)
+    const submittedPresets = JSON.parse(JSON.stringify(captured.presets)) as ProviderPreset[]
     maskPlaintextSecrets(captured.presets)
     return Object.freeze({
-      presetsPayload,
+      presets: submittedPresets,
       currentProvider: captured.currentProvider,
-      fallbackChainPayload,
+      fallbackChain: [...captured.fallbackChain],
       savedSnapshot: serializeVisionProviderConfiguration(captured),
     })
   }
 
   function formMatchesSubmission(submission: ProviderSaveSubmission): boolean {
-    return JSON.stringify(presets.value) === submission.presetsPayload
+    return JSON.stringify(presets.value) === JSON.stringify(submission.presets)
       && currentProvider.value === submission.currentProvider
-      && JSON.stringify(fallbackChain.value) === submission.fallbackChainPayload
+      && JSON.stringify(fallbackChain.value) === JSON.stringify(submission.fallbackChain)
   }
 
   async function loadConfiguration() {
     if (saving.value) return
-    loadController?.abort()
-    const controller = new AbortController()
-    loadController = controller
+    const controller = loadRequest.begin()
     loadError.value = ''
     try {
       await settingStore.fetchSettings(controller.signal)
-      if (controller.signal.aborted || loadController !== controller) return
+      if (!loadRequest.isCurrent(controller)) return
       const loaded = readVisionProviderConfiguration(settingStore.settings)
       presets.value = loaded.presets
       currentProvider.value = loaded.currentProvider
@@ -98,7 +96,7 @@ export function useVisionProviderSettings() {
       abortDiagnostics()
       diagnostics.clear()
     } catch (error) {
-      if (!isCancelledRequest(error) && loadController === controller) {
+      if (!isCancelledRequest(error) && loadRequest.isCurrent(controller)) {
         loadError.value = readableProviderError(
           error,
           '无法读取 Provider 设置，请稍后重试。',
@@ -106,7 +104,7 @@ export function useVisionProviderSettings() {
         )
       }
     } finally {
-      if (loadController === controller) loadController = undefined
+      loadRequest.finish(controller)
     }
   }
 
@@ -120,24 +118,17 @@ export function useVisionProviderSettings() {
     saving.value = true
     saveError.value = ''
     saveSuccess.value = ''
-    const controller = new AbortController()
-    saveController = controller
+    const controller = saveRequest.begin()
     try {
-      await settingStore.updateSetting(
-        'provider_presets',
-        submission.presetsPayload,
+      await settingStore.updateProviderConfiguration(
+        {
+          presets: submission.presets,
+          current_provider: submission.currentProvider,
+          fallback_chain: submission.fallbackChain,
+        },
         controller.signal,
       )
-      await settingStore.updateSetting(
-        'provider_current',
-        submission.currentProvider,
-        controller.signal,
-      )
-      await settingStore.updateSetting(
-        'provider_fallback_chain',
-        submission.fallbackChainPayload,
-        controller.signal,
-      )
+      if (!saveRequest.isCurrent(controller)) return
       const canMaskSubmittedSecrets = formMatchesSubmission(submission)
       if (canMaskSubmittedSecrets) maskPlaintextSecrets(presets.value)
       savedSnapshot.value = submission.savedSnapshot
@@ -145,17 +136,15 @@ export function useVisionProviderSettings() {
         ? 'Provider 设置已保存。'
         : '保存开始时的 Provider 设置已保存；后续修改仍未保存。'
     } catch (error) {
-      if (!isCancelledRequest(error)) {
-        const submittedPresets = JSON.parse(submission.presetsPayload) as ProviderPreset[]
+      if (!isCancelledRequest(error) && saveRequest.isCurrent(controller)) {
         saveError.value = readableProviderError(
           error,
           '无法保存 Provider 设置，请检查配置后重试。',
-          [...submittedPresets, ...presets.value],
+          [...submission.presets, ...presets.value],
         )
       }
     } finally {
-      if (saveController === controller) saveController = undefined
-      saving.value = false
+      if (saveRequest.finish(controller)) saving.value = false
     }
   }
 
@@ -253,8 +242,6 @@ export function useVisionProviderSettings() {
   }
 
   onBeforeUnmount(() => {
-    loadController?.abort()
-    saveController?.abort()
     abortDiagnostics()
   })
 

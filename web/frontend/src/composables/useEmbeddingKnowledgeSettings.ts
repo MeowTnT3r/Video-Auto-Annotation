@@ -1,6 +1,7 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { knowledgeApi } from '@/api'
+import { useLatestRequestController } from '@/composables/useLatestRequestController'
 import { useSettingStore } from '@/stores/setting'
 import type { KnowledgeReingestResponse } from '@/types'
 import { apiErrorMessage, isCancelledRequest } from '@/utils/apiErrors'
@@ -22,8 +23,8 @@ export function useEmbeddingKnowledgeSettings() {
   const reingestError = ref('')
   const feedback = ref<ModelFeedback | null>(null)
 
-  let saveController: AbortController | undefined
-  let reingestController: AbortController | undefined
+  const saveRequest = useLatestRequestController()
+  const reingestRequest = useLatestRequestController()
 
   const authoritativeModel = computed(() => (
     settingStore.settings.find((setting) => setting.key === 'embedding_model')?.value
@@ -62,13 +63,12 @@ export function useEmbeddingKnowledgeSettings() {
       return
     }
 
-    const controller = new AbortController()
-    saveController = controller
+    const controller = saveRequest.begin()
     savingModel.value = true
     feedback.value = null
     try {
       await settingStore.updateSetting('embedding_model', submittedModel, controller.signal)
-      if (controller.signal.aborted || saveController !== controller) return
+      if (!saveRequest.isCurrent(controller)) return
       model.value = submittedModel
       savedModel.value = submittedModel
       reingestRequired.value = true
@@ -76,48 +76,40 @@ export function useEmbeddingKnowledgeSettings() {
       reingestError.value = ''
       feedback.value = { state: 'success', message: '嵌入模型已保存。' }
     } catch (error) {
-      if (!isCancelledRequest(error) && saveController === controller) {
+      if (!isCancelledRequest(error) && saveRequest.isCurrent(controller)) {
         feedback.value = {
           state: 'error',
           message: apiErrorMessage(error, '嵌入模型保存失败，请稍后重试。'),
         }
       }
     } finally {
-      if (saveController === controller) saveController = undefined
-      savingModel.value = false
+      if (saveRequest.finish(controller)) savingModel.value = false
     }
   }
 
   async function runBulkReingest() {
     if (!hasLoadedModel.value || reingesting.value) return
-    const controller = new AbortController()
-    reingestController = controller
+    const controller = reingestRequest.begin()
     reingesting.value = true
     confirmingReingest.value = false
     reingestSummary.value = null
     reingestError.value = ''
     try {
       const { data } = await knowledgeApi.reingestAll(controller.signal)
-      if (controller.signal.aborted || reingestController !== controller) return
+      if (!reingestRequest.isCurrent(controller)) return
       reingestSummary.value = data
       if (data.failed === 0) reingestRequired.value = false
     } catch (error) {
-      if (!isCancelledRequest(error) && reingestController === controller) {
+      if (!isCancelledRequest(error) && reingestRequest.isCurrent(controller)) {
         reingestError.value = apiErrorMessage(
           error,
           '批量重新入库失败，请检查知识库服务后重试。',
         )
       }
     } finally {
-      if (reingestController === controller) reingestController = undefined
-      reingesting.value = false
+      if (reingestRequest.finish(controller)) reingesting.value = false
     }
   }
-
-  onBeforeUnmount(() => {
-    saveController?.abort()
-    reingestController?.abort()
-  })
 
   return {
     model,

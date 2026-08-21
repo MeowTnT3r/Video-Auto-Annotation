@@ -120,6 +120,7 @@ class VideoAnnotationResponse(BaseModel):
     def coerce_keyframes(cls, value):
         return value if value else []
 
+
 class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -235,11 +236,19 @@ class TagListResponse(BaseModel):
 
 class SettingCreate(BaseModel):
     key: str = Field(..., min_length=1, max_length=100)
-    value: str = Field(..., description="Setting value (will be encrypted if sensitive)")
+    value: str = Field(
+        ..., max_length=131_072, description="Setting value (will be encrypted if sensitive)"
+    )
 
 
 class SettingUpdate(BaseModel):
-    value: str = Field(..., description="New setting value")
+    value: str = Field(..., max_length=131_072, description="New setting value")
+
+
+class ProviderConfigurationUpdate(BaseModel):
+    presets: List[Dict[str, Any]] = Field(..., min_length=1, max_length=20)
+    current_provider: str = Field(..., min_length=1, max_length=16_384)
+    fallback_chain: List[str] = Field(..., max_length=20)
 
 
 class SettingResponse(BaseModel):

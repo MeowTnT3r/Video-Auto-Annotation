@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import List, Optional, cast
+from typing import Any, Dict, List, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -12,6 +12,7 @@ from ..database import get_db
 from ..models import Setting
 from ..schemas import (
     SettingCreate,
+    ProviderConfigurationUpdate,
     SettingUpdate,
     SettingResponse,
     SettingListResponse,
@@ -20,10 +21,12 @@ from ..schemas import (
 from ..services.provider_registry import (
     LEGACY_KEY_API_KEY,
     ProviderConfigError,
+    SETTING_KEY_CURRENT_PROVIDER,
+    SETTING_KEY_FALLBACK_CHAIN,
     SETTING_KEY_PROVIDER_PRESETS,
     create_provider,
     get_presets,
-    save_presets,
+    save_provider_configuration,
 )
 from ..services import secret_store
 from ..services.chat_provider_config import (
@@ -42,6 +45,26 @@ router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
 #: 需要加密持久化的单值设置键（工单 03）
 _ENCRYPTED_SINGLE_KEYS = (LEGACY_KEY_API_KEY, SETTING_KEY_CHAT_API_KEY)
+_PROVIDER_SETTING_KEYS = frozenset(
+    {
+        SETTING_KEY_PROVIDER_PRESETS,
+        SETTING_KEY_CURRENT_PROVIDER,
+        SETTING_KEY_FALLBACK_CHAIN,
+    }
+)
+_ALLOWED_SETTING_KEYS = frozenset(
+    {
+        *_PROVIDER_SETTING_KEYS,
+        *_ENCRYPTED_SINGLE_KEYS,
+        "max_workers",
+        "ai_base_url",
+        "ai_model",
+        "embedding_model",
+        "chat_base_url",
+        "chat_model",
+        "chat_timeout_seconds",
+    }
+)
 
 
 #: _mask_value 产出的掩码形态：首3位 + 连续星号（≥ 3）+ 尾3位
@@ -121,6 +144,23 @@ def _validate_chat_setting_submission(key: str, value: str) -> None:
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _validate_setting_submission(key: str, value: str) -> None:
+    if key not in _ALLOWED_SETTING_KEYS:
+        raise HTTPException(status_code=400, detail=f"Setting key '{key}' is not supported")
+    _validate_chat_setting_submission(key, value)
+    if key == "max_workers":
+        try:
+            workers = int(value)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=400, detail="max_workers 必须是 1 至 10 的整数。"
+            ) from error
+        if str(workers) != value.strip() or not 1 <= workers <= 10:
+            raise HTTPException(status_code=400, detail="max_workers 必须是 1 至 10 的整数。")
+    if key in {"ai_model", "embedding_model"} and not value.strip():
+        raise HTTPException(status_code=400, detail=f"{key} 不能为空。")
+
+
 def _normalize_presets_value(value: str, db: Session) -> str:
     """
     规范化设置页提交的 provider_presets JSON：
@@ -141,13 +181,9 @@ def _normalize_presets_value(value: str, db: Session) -> str:
     existing_unreadable = False
     try:
         existing_presets = [
-            p for p in get_presets(db) if isinstance(p, dict)
+            p for p in get_presets(db, commit_migrations=False) if isinstance(p, dict)
         ]
-        existing = {
-            p.get("name"): p
-            for p in existing_presets
-            if isinstance(p.get("name"), str)
-        }
+        existing = {p.get("name"): p for p in existing_presets if isinstance(p.get("name"), str)}
     except ProviderConfigError as e:
         logger.warning(
             "Cannot read existing presets during normalization: %s",
@@ -176,9 +212,7 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         if len(unmatched_existing) == len(unmatched_submitted_indexes) == 1
         else None
     )
-    rename_target_index = (
-        unmatched_submitted_indexes[0] if rename_source is not None else None
-    )
+    rename_target_index = unmatched_submitted_indexes[0] if rename_source is not None else None
     normalized = []
     for index, preset in enumerate(presets):
         if not isinstance(preset, dict):
@@ -201,22 +235,42 @@ def _normalize_presets_value(value: str, db: Session) -> str:
     return json.dumps(normalized, ensure_ascii=False)
 
 
-def _write_presets_setting(value: str, db: Session) -> Setting:
-    """provider_presets 写入统一收口（PUT/POST 共用，工单 08）：
-    规范化后经 save_presets 加密入库，返回提交后的设置行。
-
-    Raises:
-        HTTPException(400): 掩码重提交无法比对存量密钥（工单 09）或非法 JSON。
-    """
+def _write_provider_setting_transaction(key: str, value: str, db: Session) -> Setting:
+    """兼容逐键 API，但始终按完整 Provider 配置整体校验和提交。"""
     try:
-        normalized = _normalize_presets_value(value, db)
-        save_presets(db, json.loads(normalized))
-    except (ProviderConfigError, json.JSONDecodeError) as e:
-        raise HTTPException(status_code=400, detail=redact_sensitive_text(str(e)))
-    db.commit()
-    return db.execute(
-        select(Setting).where(Setting.key == SETTING_KEY_PROVIDER_PRESETS)
-    ).scalar_one()
+        current_provider = db.execute(
+            select(Setting.value).where(Setting.key == SETTING_KEY_CURRENT_PROVIDER)
+        ).scalar_one_or_none()
+        fallback_raw = db.execute(
+            select(Setting.value).where(Setting.key == SETTING_KEY_FALLBACK_CHAIN)
+        ).scalar_one_or_none()
+        fallback_chain = json.loads(fallback_raw) if fallback_raw is not None else []
+
+        if key == SETTING_KEY_PROVIDER_PRESETS:
+            normalized = _normalize_presets_value(value, db)
+            presets = json.loads(normalized)
+        else:
+            presets = get_presets(db, commit_migrations=False)
+            if key == SETTING_KEY_CURRENT_PROVIDER:
+                current_provider = value
+            else:
+                fallback_chain = json.loads(value)
+
+        if not isinstance(presets, list) or not isinstance(fallback_chain, list):
+            raise ProviderConfigError("Provider 配置必须使用 JSON 数组。")
+
+        save_provider_configuration(
+            db,
+            cast(List[Dict[str, Any]], presets),
+            current_provider or "",
+            cast(List[str], fallback_chain),
+        )
+        db.commit()
+    except (ProviderConfigError, json.JSONDecodeError, TypeError) as error:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(str(error)))
+
+    return db.execute(select(Setting).where(Setting.key == key)).scalar_one()
 
 
 def _display_value(setting: Setting) -> str | None:
@@ -242,14 +296,58 @@ def list_settings(db: Session = Depends(get_db)):
     settings = list(result.scalars().all())
     setting_responses = []
     for s in settings:
-        setting_responses.append(SettingResponse(
-            id=s.id,
-            key=s.key,
-            value=_display_value(s),
-            encrypted=s.encrypted,
-            updated_at=s.updated_at,
-        ))
+        setting_responses.append(
+            SettingResponse(
+                id=s.id,
+                key=s.key,
+                value=_display_value(s),
+                encrypted=s.encrypted,
+                updated_at=s.updated_at,
+            )
+        )
     return SettingListResponse(settings=setting_responses, total=len(setting_responses))
+
+
+@router.put("/provider-config", response_model=SettingListResponse)
+def update_provider_configuration(
+    configuration: ProviderConfigurationUpdate,
+    db: Session = Depends(get_db),
+):
+    """整体校验并原子保存视觉 Provider 的权威三元配置。"""
+    try:
+        normalized_raw = _normalize_presets_value(
+            json.dumps(configuration.presets, ensure_ascii=False), db
+        )
+        normalized = json.loads(normalized_raw)
+        save_provider_configuration(
+            db,
+            normalized,
+            configuration.current_provider,
+            configuration.fallback_chain,
+        )
+        db.commit()
+    except (ProviderConfigError, json.JSONDecodeError) as error:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(str(error)))
+
+    rows = list(
+        db.execute(
+            select(Setting)
+            .where(Setting.key.in_(_PROVIDER_SETTING_KEYS))
+            .order_by(Setting.id.asc())
+        ).scalars()
+    )
+    responses = [
+        SettingResponse(
+            id=row.id,
+            key=row.key,
+            value=_display_value(row),
+            encrypted=row.encrypted,
+            updated_at=row.updated_at,
+        )
+        for row in rows
+    ]
+    return SettingListResponse(settings=responses, total=len(responses))
 
 
 @router.get("/{key}", response_model=SettingResponse)
@@ -279,10 +377,10 @@ def update_setting(
     if not result:
         raise HTTPException(status_code=404, detail=f"Setting '{key}' not found")
 
-    _validate_chat_setting_submission(key, setting_data.value)
+    _validate_setting_submission(key, setting_data.value)
 
-    if key == SETTING_KEY_PROVIDER_PRESETS:
-        result = _write_presets_setting(setting_data.value, db)
+    if key in _PROVIDER_SETTING_KEYS:
+        result = _write_provider_setting_transaction(key, setting_data.value, db)
         db.refresh(result)
     elif key in _ENCRYPTED_SINGLE_KEYS:
         if _looks_masked(setting_data.value):
@@ -311,16 +409,18 @@ def create_setting(
     setting_data: SettingCreate,
     db: Session = Depends(get_db),
 ):
-    existing = db.execute(select(Setting).where(Setting.key == setting_data.key)).scalar_one_or_none()
+    existing = db.execute(
+        select(Setting).where(Setting.key == setting_data.key)
+    ).scalar_one_or_none()
     if existing:
         raise HTTPException(status_code=400, detail=f"Setting '{setting_data.key}' already exists")
 
-    _validate_chat_setting_submission(setting_data.key, setting_data.value)
+    _validate_setting_submission(setting_data.key, setting_data.value)
 
-    if setting_data.key == SETTING_KEY_PROVIDER_PRESETS:
+    if setting_data.key in _PROVIDER_SETTING_KEYS:
         # 写入加密统一收口（与 PUT 同路径，工单 08）：内嵌 api_key 落库
         # 即为密文，无明文窗口；掩码重提交按同一规范化规则拒绝
-        setting = _write_presets_setting(setting_data.value, db)
+        setting = _write_provider_setting_transaction(setting_data.key, setting_data.value, db)
     else:
         is_encrypted = setting_data.key in _ENCRYPTED_SINGLE_KEYS
         value = setting_data.value

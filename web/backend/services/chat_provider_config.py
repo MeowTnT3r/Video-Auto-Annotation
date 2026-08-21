@@ -15,6 +15,7 @@ SETTING_KEY_CHAT_MODEL = "chat_model"
 SETTING_KEY_CHAT_API_KEY = "chat_api_key"
 SETTING_KEY_CHAT_TIMEOUT_SECONDS = "chat_timeout_seconds"
 DEFAULT_CHAT_TIMEOUT_SECONDS = 60.0
+MAX_CHAT_TIMEOUT_SECONDS = 300.0
 
 CHAT_PROVIDER_SETTING_DEFAULTS = (
     (SETTING_KEY_CHAT_BASE_URL, "", False),
@@ -52,8 +53,14 @@ def validate_chat_provider_setting(key: str, value: str) -> None:
             timeout_seconds = float(value)
         except ValueError as error:
             raise ChatProviderConfigError("chat_timeout_seconds 必须是大于 0 的秒数。") from error
-        if not isfinite(timeout_seconds) or timeout_seconds <= 0:
-            raise ChatProviderConfigError("chat_timeout_seconds 必须是大于 0 的秒数。")
+        if (
+            not isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+            or timeout_seconds > MAX_CHAT_TIMEOUT_SECONDS
+        ):
+            raise ChatProviderConfigError(
+                f"chat_timeout_seconds 必须是大于 0 且不超过 {MAX_CHAT_TIMEOUT_SECONDS:g} 的秒数。"
+            )
         return
     if key != SETTING_KEY_CHAT_BASE_URL or not value:
         return

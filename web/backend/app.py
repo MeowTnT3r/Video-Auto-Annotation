@@ -21,6 +21,7 @@ from .request_origin import (
     is_trusted_request_origin,
     normalize_allowed_origins,
 )
+from .request_body_limit import SettingsRequestBodyLimitMiddleware
 from .component_status import (
     AGENT_DEPENDENCIES_UNAVAILABLE,
     AGENT_RUNTIME_UNAVAILABLE,
@@ -30,7 +31,7 @@ from .component_status import (
     component_state,
     readiness_status,
 )
-from .services.provider_registry import ProviderConfigError, create_fallback_runner
+from .services.provider_registry import ProviderConfigError, validate_stored_provider_configuration
 from .routes.tags import router as tags_router
 from .routes.tasks import router as tasks_router
 from .routes.annotations import router as annotations_router
@@ -142,7 +143,7 @@ def _provider_configuration_is_ready() -> bool:
 
     db = current_session_local()
     try:
-        create_fallback_runner(db)
+        validate_stored_provider_configuration(db)
     except ProviderConfigError:
         return False
     finally:
@@ -212,6 +213,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(SettingsRequestBodyLimitMiddleware)
 app.add_middleware(
     RequestOriginProtectionMiddleware,
     allowed_origins=CORS_ALLOWED_ORIGINS,
@@ -345,7 +347,16 @@ async def readiness_check(request: Request):
 
 
 def _readiness_response(target_app: FastAPI) -> JSONResponse:
-    components: ComponentStatuses = target_app.state.component_statuses
+    components: ComponentStatuses = dict(target_app.state.component_statuses)
+    if _provider_configuration_is_ready():
+        components["provider_configuration"] = component_state("ready", required=True)
+    else:
+        components["provider_configuration"] = component_state(
+            "unavailable", required=True, reason=PROVIDER_CONFIGURATION_UNAVAILABLE
+        )
+    target_app.state.component_statuses["provider_configuration"] = components[
+        "provider_configuration"
+    ]
     status = readiness_status(components)
     return JSONResponse(
         status_code=503 if status == "not_ready" else 200,

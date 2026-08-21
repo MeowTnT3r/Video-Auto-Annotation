@@ -17,6 +17,7 @@ import type {
   Setting,
   SettingCreate,
   SettingUpdate,
+  ProviderConfigurationUpdate,
   KnowledgeSearchCriteria,
   KnowledgeSearchResponse,
   KnowledgeReingestResponse,
@@ -100,6 +101,8 @@ export const settingsApi = {
     http.post<Setting>('/settings', data, { signal }),
   update: (key: string, data: SettingUpdate, signal?: AbortSignal) =>
     http.put<Setting>(`/settings/${key}`, data, { signal }),
+  updateProviderConfiguration: (data: ProviderConfigurationUpdate, signal?: AbortSignal) =>
+    http.put<SettingListResponse>('/settings/provider-config', data, { signal }),
   delete: (key: string, signal?: AbortSignal) =>
     http.delete<MessageResponse>(`/settings/${key}`, { signal }),
   testApiKey: (signal?: AbortSignal) =>
