@@ -14,6 +14,7 @@ P1 工单 05 — 重新入库与失效测试：编辑失效、单条重入库、
 import os
 import sqlite3
 import sys
+from contextlib import closing, contextmanager
 from typing import List
 
 import pytest
@@ -81,15 +82,19 @@ _TWO_SEGMENTS = [
 ]
 
 
+@contextmanager
 def _vec_connect(db_path):
     """打开加载了 sqlite-vec 扩展的连接（vec0 虚拟表需扩展在场才可访问）。"""
     import sqlite_vec
 
     conn = sqlite3.connect(db_path)
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
-    return conn
+    try:
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        yield conn
+    finally:
+        conn.close()
 
 
 def _seed_task(factory, records: List[dict]) -> int:
@@ -368,7 +373,7 @@ class TestRealStoreInvalidationAndRebuild:
             vectors = conn.execute(
                 "SELECT COUNT(*) FROM vec_annotation_vectors"
             ).fetchone()[0]
-        with sqlite3.connect(db_path) as conn:
+        with closing(sqlite3.connect(db_path)) as conn:
             fts_rows = conn.execute(
                 "SELECT COUNT(*) FROM fts_annotation_texts WHERE annotation_id = ?",
                 (record.id,),
@@ -380,6 +385,26 @@ class TestRealStoreInvalidationAndRebuild:
         SqliteVecVectorStore(db_path, dimension=3)
         with pytest.raises(VectorStoreError):
             SqliteVecVectorStore(db_path, dimension=4)
+
+    def test_vec_connection_closes_when_extension_initialization_fails(
+        self, monkeypatch, tmp_path
+    ):
+        import sqlite_vec
+
+        connection = sqlite3.connect(tmp_path / "vec-init-failure.db")
+        monkeypatch.setattr(sqlite3, "connect", lambda _db_path: connection)
+
+        def fail_load(_connection):
+            raise RuntimeError("load failed")
+
+        monkeypatch.setattr(sqlite_vec, "load", fail_load)
+
+        with pytest.raises(RuntimeError, match="load failed"):
+            with _vec_connect(tmp_path / "vec-init-failure.db"):
+                pass
+
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
 
     def test_reset_flag_clears_mismatched_table_for_rebuild(self, tmp_path):
         """维度不一致 + 重建标志：清空旧向量表并按新维度重建。"""
