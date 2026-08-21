@@ -130,7 +130,8 @@ def test_task_agent_bounds_repeated_tool_calls() -> None:
     assert len(model.choose_prompts) < len(scripted_calls)
 
 
-def test_tool_results_are_bounded_without_dropping_current_user_intent() -> None:
+def test_tool_results_are_bounded_without_dropping_current_user_intent(caplog) -> None:
+    caplog.set_level("INFO", logger="web.backend.services.agent.supervisor")
     model = ScriptedSupervisorModel(
         routes=["task"],
         tool_calls=[[ToolCall("get_task", {"task_id": 1})], []],
@@ -145,6 +146,8 @@ def test_tool_results_are_bounded_without_dropping_current_user_intent() -> None
     assert len(final_prompt) <= MAX_MODEL_CONTEXT_CHARS
     assert "必须保留的当前用户意图" in final_prompt
     assert "工具结果已按上下文预算截断" in final_prompt
+    assert "agent_tool_context_truncated" in caplog.text
+    assert "结果结果结果" not in caplog.text
 
 
 def test_tool_prompt_bounds_large_memory_before_adding_tool_result(monkeypatch) -> None:

@@ -1,16 +1,24 @@
 """Checkpointer persistence and HTTP-visible conversation memory tests."""
 
+from threading import Event, Thread
+
 import pytest
 
 from web.backend.database import DB_PATH
 from web.backend.services.agent import (
     DEFAULT_AGENT_STATE_PATH,
+    CheckpointRetentionPolicy,
     MAX_CONVERSATION_CHECKPOINTS_PER_THREAD,
     MAX_CONVERSATION_CONTEXT_CHARS,
     MAX_CONVERSATION_CONTEXT_MESSAGES,
     ChatModelUnavailableError,
     build_agent_service,
     create_agent_checkpointer,
+)
+from web.backend.services.agent.service import (
+    CONTEXT_TRUNCATION_NOTICE,
+    TURN_TRUNCATION_NOTICE,
+    merge_bounded_conversation_messages,
 )
 
 
@@ -30,6 +38,18 @@ def test_agent_state_path_is_separate_from_business_database() -> None:
     assert DEFAULT_AGENT_STATE_PATH.name == "agent_state.db"
     assert DEFAULT_AGENT_STATE_PATH.parent.name == "data"
     assert DEFAULT_AGENT_STATE_PATH != DB_PATH
+
+
+def test_checkpoint_retention_defaults_are_explicit_and_coherent() -> None:
+    policy = CheckpointRetentionPolicy()
+
+    assert policy.max_checkpoints_per_thread == 8
+    assert policy.max_threads == 256
+    assert policy.max_age_seconds == 30 * 24 * 60 * 60
+    assert policy.max_total_checkpoints == 2_048
+    assert policy.max_tombstones == 1_024
+    with pytest.raises(ValueError, match="at least max_threads"):
+        CheckpointRetentionPolicy(max_threads=2, max_total_checkpoints=1)
 
 
 def test_checkpointer_creates_database_lazily_on_first_run(tmp_path) -> None:
@@ -199,5 +219,180 @@ def test_long_conversation_bounds_the_next_model_prompt_without_losing_current_i
             ("thread-bounded",),
         ).fetchone()[0]
         assert checkpoint_count <= MAX_CONVERSATION_CHECKPOINTS_PER_THREAD
+    finally:
+        checkpointer.close()
+
+
+def test_single_turn_at_exact_context_budget_is_not_truncated() -> None:
+    content = "答" * (MAX_CONVERSATION_CONTEXT_CHARS - 10)
+
+    bounded = merge_bounded_conversation_messages([], [{"role": "assistant", "content": content}])
+
+    assert bounded == [{"role": "assistant", "content": content}]
+
+
+def test_single_turn_over_context_budget_is_deterministically_truncated() -> None:
+    content = "开" + ("答" * MAX_CONVERSATION_CONTEXT_CHARS) + "终"
+
+    bounded = merge_bounded_conversation_messages([], [{"role": "assistant", "content": content}])
+
+    assert bounded[0]["content"] == CONTEXT_TRUNCATION_NOTICE
+    assert bounded[1]["content"].startswith("开")
+    assert bounded[1]["content"].endswith("终")
+    assert TURN_TRUNCATION_NOTICE in bounded[1]["content"]
+    rendered_cost = sum(len(turn["content"]) + 6 for turn in bounded) + 4
+    assert rendered_cost <= MAX_CONVERSATION_CONTEXT_CHARS
+
+
+def test_single_turn_at_context_budget_plus_one_is_truncated() -> None:
+    content = "答" * (MAX_CONVERSATION_CONTEXT_CHARS - 9)
+
+    bounded = merge_bounded_conversation_messages([], [{"role": "assistant", "content": content}])
+
+    assert bounded[0]["content"] == CONTEXT_TRUNCATION_NOTICE
+    assert TURN_TRUNCATION_NOTICE in bounded[1]["content"]
+    assert sum(len(turn["content"]) + 6 for turn in bounded) + 4 <= (MAX_CONVERSATION_CONTEXT_CHARS)
+
+
+def test_checkpoint_retention_bounds_threads_age_and_total_capacity(tmp_path, caplog) -> None:
+    caplog.set_level("INFO", logger="web.backend.services.agent.checkpoint")
+    now = [100.0]
+    policy = CheckpointRetentionPolicy(
+        max_checkpoints_per_thread=2,
+        max_threads=2,
+        max_age_seconds=10,
+        max_total_checkpoints=4,
+        max_tombstones=8,
+    )
+    checkpointer = create_agent_checkpointer(
+        tmp_path / "retention.db", policy=policy, clock=lambda: now[0]
+    )
+    try:
+        service = build_agent_service(
+            RecordingStreamingChatModel("回答"), checkpointer=checkpointer.saver
+        )
+        list(service.stream_reply("问题一", "thread-one"))
+        list(service.stream_reply("问题二", "thread-two"))
+        list(service.stream_reply("问题三", "thread-three"))
+
+        retained_threads = {
+            row[0]
+            for row in checkpointer.saver.conn.execute(
+                "SELECT DISTINCT thread_id FROM checkpoints"
+            ).fetchall()
+        }
+        checkpoint_count = checkpointer.saver.conn.execute(
+            "SELECT COUNT(*) FROM checkpoints"
+        ).fetchone()[0]
+        assert retained_threads == {"thread-two", "thread-three"}
+        assert checkpoint_count <= policy.max_total_checkpoints
+        assert checkpointer.recovery_status("thread-one") == "history_gap"
+
+        now[0] = 111.0
+        assert checkpointer.cleanup() > 0
+        assert (
+            checkpointer.saver.conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0] == 0
+        )
+        assert checkpointer.recovery_status("thread-two") == "history_gap"
+        assert checkpointer.recovery_status("thread-three") == "history_gap"
+        orphan_write_count = checkpointer.saver.conn.execute("""
+            SELECT COUNT(*) FROM writes
+            WHERE NOT EXISTS (
+                SELECT 1 FROM checkpoints
+                WHERE checkpoints.thread_id = writes.thread_id
+                  AND checkpoints.checkpoint_ns = writes.checkpoint_ns
+                  AND checkpoints.checkpoint_id = writes.checkpoint_id
+            )
+            """).fetchone()[0]
+        dangling_parent_count = checkpointer.saver.conn.execute("""
+            SELECT COUNT(*) FROM checkpoints AS child
+            WHERE child.parent_checkpoint_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM checkpoints AS parent
+                  WHERE parent.thread_id = child.thread_id
+                    AND parent.checkpoint_ns = child.checkpoint_ns
+                    AND parent.checkpoint_id = child.parent_checkpoint_id
+              )
+            """).fetchone()[0]
+        assert orphan_write_count == 0
+        assert dangling_parent_count == 0
+        assert "conversation_checkpoint_cleanup_completed" in caplog.text
+        assert "问题一" not in caplog.text
+        assert "回答" not in caplog.text
+    finally:
+        checkpointer.close()
+
+
+def test_checkpoint_cleanup_preserves_active_thread_and_is_concurrency_safe(tmp_path) -> None:
+    started = Event()
+    release = Event()
+
+    class PausingModel:
+        def stream(self, prompt: str):
+            started.set()
+            assert release.wait(5)
+            yield "完成"
+
+    checkpointer = create_agent_checkpointer(
+        tmp_path / "active.db",
+        policy=CheckpointRetentionPolicy(
+            max_checkpoints_per_thread=2,
+            max_threads=1,
+            max_age_seconds=1,
+            max_total_checkpoints=2,
+            max_tombstones=4,
+        ),
+        clock=lambda: 100.0,
+    )
+    service = build_agent_service(PausingModel(), checkpointer=checkpointer.saver)
+    worker = Thread(target=lambda: list(service.stream_reply("进行中", "thread-active")))
+    try:
+        worker.start()
+        assert started.wait(5)
+        cleaners = [Thread(target=checkpointer.cleanup) for _ in range(4)]
+        for cleaner in cleaners:
+            cleaner.start()
+        for cleaner in cleaners:
+            cleaner.join(5)
+            assert not cleaner.is_alive()
+        assert (
+            checkpointer.saver.conn.execute(
+                "SELECT COUNT(*) FROM checkpoints WHERE thread_id = ?", ("thread-active",)
+            ).fetchone()[0]
+            > 0
+        )
+    finally:
+        release.set()
+        worker.join(5)
+        checkpointer.close()
+
+
+def test_cleaned_thread_resumes_with_explicit_history_gap_notice(tmp_path) -> None:
+    policy = CheckpointRetentionPolicy(
+        max_checkpoints_per_thread=2,
+        max_threads=1,
+        max_age_seconds=3600,
+        max_total_checkpoints=2,
+        max_tombstones=4,
+    )
+    checkpointer = create_agent_checkpointer(tmp_path / "gap.db", policy=policy)
+    try:
+        first = build_agent_service(
+            RecordingStreamingChatModel("旧回答"), checkpointer=checkpointer.saver
+        )
+        list(first.stream_reply("旧问题", "thread-cleaned"))
+        other = build_agent_service(
+            RecordingStreamingChatModel("其他回答"), checkpointer=checkpointer.saver
+        )
+        list(other.stream_reply("挤出旧线程", "thread-other"))
+
+        resumed_model = RecordingStreamingChatModel("新回答")
+        resumed = build_agent_service(resumed_model, checkpointer=checkpointer.saver)
+        list(resumed.stream_reply("继续旧话题", "thread-cleaned"))
+
+        assert "历史状态已过期或被清理" in resumed_model.prompts[0]
+        assert "继续旧话题" in resumed_model.prompts[0]
+        assert "旧问题" not in resumed_model.prompts[0]
+        assert checkpointer.recovery_status("thread-cleaned") == "complete"
     finally:
         checkpointer.close()
