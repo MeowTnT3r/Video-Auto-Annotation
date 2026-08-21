@@ -180,7 +180,11 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         return value
     existing_unreadable = False
     try:
-        existing_presets = [p for p in get_presets(db) if isinstance(p, dict)]
+        existing_presets = [
+            p
+            for p in get_presets(db, commit_migrations=False)
+            if isinstance(p, dict)
+        ]
         existing = {p.get("name"): p for p in existing_presets if isinstance(p.get("name"), str)}
     except ProviderConfigError as e:
         logger.warning(

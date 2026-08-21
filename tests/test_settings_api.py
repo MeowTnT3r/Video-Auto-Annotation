@@ -349,6 +349,50 @@ class TestAuthoritativeProviderConfigurationWrite:
             after = {key: _get_setting(session_factory, key) for key in before}
             assert after == before
 
+    def test_invalid_bundle_rolls_back_legacy_plaintext_migration(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            legacy_raw = json.dumps(
+                [
+                    {
+                        "name": "legacy",
+                        "type": "openai_compatible",
+                        "api_key": "legacy-plaintext-secret",
+                        "base_url": "https://legacy.example/v1",
+                        "model": "legacy-model",
+                    }
+                ]
+            )
+            db = session_factory()
+            try:
+                row = db.query(Setting).filter(
+                    Setting.key == pr.SETTING_KEY_PROVIDER_PRESETS
+                ).one()
+                row.value = legacy_raw
+                db.commit()
+            finally:
+                db.close()
+
+            response = client.put(
+                "/api/settings/provider-config",
+                json={
+                    "presets": [
+                        {
+                            "name": "legacy",
+                            "type": "openai_compatible",
+                            "api_key": "***",
+                            "base_url": "https://legacy.example/v1",
+                            "model": "legacy-model",
+                        }
+                    ],
+                    "current_provider": "missing",
+                    "fallback_chain": [],
+                },
+            )
+
+        assert response.status_code == 400
+        assert _get_setting(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) == legacy_raw
+
     def test_bundle_save_and_delete_are_reflected_by_dynamic_readiness(self, isolated_app):
         app, _session_factory = isolated_app
         with TestClient(app) as client:
