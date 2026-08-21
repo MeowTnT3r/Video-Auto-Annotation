@@ -14,6 +14,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from typing import Any, Dict, List
 
 import pytest
@@ -343,7 +344,7 @@ class TestRealFtsAndVectorIntegration:
             FtsRecord(1, GRANULARITY_VIDEO, None, "夜间监控画面，有车辆经过大门"),
             FtsRecord(1, GRANULARITY_SEGMENT, 0, "车辆驶入画面"),
         ])
-        with sqlite3.connect(tmp_path / "fts.db") as conn:
+        with closing(sqlite3.connect(tmp_path / "fts.db")) as conn:
             hits = conn.execute(
                 f"SELECT annotation_id, granularity FROM {FTS_TABLE} "
                 "WHERE fts_annotation_texts MATCH '有车辆'",
@@ -359,7 +360,7 @@ class TestRealFtsAndVectorIntegration:
             FtsRecord(8, GRANULARITY_VIDEO, None, "文本丙"),
         ])
         assert store.delete_annotation(7) == 2
-        with sqlite3.connect(tmp_path / "fts.db") as conn:
+        with closing(sqlite3.connect(tmp_path / "fts.db")) as conn:
             left = conn.execute(
                 f"SELECT annotation_id FROM {FTS_TABLE}"
             ).fetchall()
@@ -369,7 +370,7 @@ class TestRealFtsAndVectorIntegration:
         store = SqliteFTSStore(tmp_path / "fts.db")
         store.add([FtsRecord(1, GRANULARITY_VIDEO, None, "任意文本")])
         store.clear()
-        with sqlite3.connect(tmp_path / "fts.db") as conn:
+        with closing(sqlite3.connect(tmp_path / "fts.db")) as conn:
             count = conn.execute(f"SELECT COUNT(*) FROM {FTS_TABLE}").fetchone()[0]
         assert count == 0
 
@@ -407,7 +408,7 @@ class TestRealFtsAndVectorIntegration:
             service.ingest_annotation(db, live)
         finally:
             db.close()
-        with sqlite3.connect(db_path) as conn:
+        with closing(sqlite3.connect(db_path)) as conn:
             count = conn.execute(
                 f"SELECT COUNT(*) FROM {FTS_TABLE} WHERE annotation_id = ?",
                 (record.id,),
