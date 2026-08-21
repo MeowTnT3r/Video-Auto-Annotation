@@ -10,6 +10,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import web.backend.database as db_module
 from web.backend.models import Setting
+from web.backend.services.chat_provider_config import (
+    ChatProviderConfigError,
+    get_chat_provider_config,
+    validate_chat_provider_setting,
+)
 
 
 def _configure_chat_provider(client, api_key="authoritative-chat-secret"):
@@ -150,11 +155,6 @@ def test_settings_api_rejects_invalid_chat_endpoint_with_clear_error(isolated_ap
 
 def test_config_reader_reports_missing_chat_settings_clearly(isolated_app):
     """下游组装读取未配置值时得到领域错误，而不是底层异常。"""
-    from web.backend.services.chat_provider_config import (
-        ChatProviderConfigError,
-        get_chat_provider_config,
-    )
-
     app, session_factory = isolated_app
     with TestClient(app):
         pass
@@ -165,6 +165,11 @@ def test_config_reader_reports_missing_chat_settings_clearly(isolated_app):
             get_chat_provider_config(db)
     finally:
         db.close()
+
+
+def test_chat_timeout_rejects_excessive_value():
+    with pytest.raises(ChatProviderConfigError):
+        validate_chat_provider_setting("chat_timeout_seconds", "3601")
 
 
 def test_settings_api_rejects_whitespace_chat_model(isolated_app):
@@ -254,9 +259,9 @@ def test_config_reader_rejects_missing_authoritative_timeout(isolated_app):
 
     db = session_factory()
     try:
-        timeout_row = db.query(Setting).filter(
-            Setting.key == SETTING_KEY_CHAT_TIMEOUT_SECONDS
-        ).one()
+        timeout_row = (
+            db.query(Setting).filter(Setting.key == SETTING_KEY_CHAT_TIMEOUT_SECONDS).one()
+        )
         db.delete(timeout_row)
         db.commit()
         with pytest.raises(ChatProviderConfigError, match="chat_timeout_seconds"):
@@ -286,7 +291,7 @@ def test_settings_api_configures_positive_chat_provider_timeout(isolated_app):
     assert config.timeout_seconds == 12.5
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "not-a-number", "nan", "inf"])
+@pytest.mark.parametrize("value", ["0", "-1", "301", "not-a-number", "nan", "inf"])
 def test_settings_api_rejects_invalid_chat_provider_timeout(isolated_app, value):
     app, _session_factory = isolated_app
     with TestClient(app) as client:

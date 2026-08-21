@@ -16,9 +16,9 @@ import {
 
 type Diagnostic = { state: 'success' | 'error'; message: string }
 type ProviderSaveSubmission = Readonly<{
-  presetsPayload: string
+  presets: ProviderPreset[]
   currentProvider: string
-  fallbackChainPayload: string
+  fallbackChain: string[]
   savedSnapshot: string
 }>
 
@@ -60,21 +60,20 @@ export function useVisionProviderSettings() {
     const captured = JSON.parse(
       serializeVisionProviderConfiguration(configuration()),
     ) as VisionProviderConfiguration
-    const presetsPayload = JSON.stringify(captured.presets)
-    const fallbackChainPayload = JSON.stringify(captured.fallbackChain)
+    const submittedPresets = JSON.parse(JSON.stringify(captured.presets)) as ProviderPreset[]
     maskPlaintextSecrets(captured.presets)
     return Object.freeze({
-      presetsPayload,
+      presets: submittedPresets,
       currentProvider: captured.currentProvider,
-      fallbackChainPayload,
+      fallbackChain: [...captured.fallbackChain],
       savedSnapshot: serializeVisionProviderConfiguration(captured),
     })
   }
 
   function formMatchesSubmission(submission: ProviderSaveSubmission): boolean {
-    return JSON.stringify(presets.value) === submission.presetsPayload
+    return JSON.stringify(presets.value) === JSON.stringify(submission.presets)
       && currentProvider.value === submission.currentProvider
-      && JSON.stringify(fallbackChain.value) === submission.fallbackChainPayload
+      && JSON.stringify(fallbackChain.value) === JSON.stringify(submission.fallbackChain)
   }
 
   async function loadConfiguration() {
@@ -123,19 +122,12 @@ export function useVisionProviderSettings() {
     const controller = new AbortController()
     saveController = controller
     try {
-      await settingStore.updateSetting(
-        'provider_presets',
-        submission.presetsPayload,
-        controller.signal,
-      )
-      await settingStore.updateSetting(
-        'provider_current',
-        submission.currentProvider,
-        controller.signal,
-      )
-      await settingStore.updateSetting(
-        'provider_fallback_chain',
-        submission.fallbackChainPayload,
+      await settingStore.updateProviderConfiguration(
+        {
+          presets: submission.presets,
+          current_provider: submission.currentProvider,
+          fallback_chain: submission.fallbackChain,
+        },
         controller.signal,
       )
       const canMaskSubmittedSecrets = formMatchesSubmission(submission)
@@ -146,11 +138,10 @@ export function useVisionProviderSettings() {
         : '保存开始时的 Provider 设置已保存；后续修改仍未保存。'
     } catch (error) {
       if (!isCancelledRequest(error)) {
-        const submittedPresets = JSON.parse(submission.presetsPayload) as ProviderPreset[]
         saveError.value = readableProviderError(
           error,
           '无法保存 Provider 设置，请检查配置后重试。',
-          [...submittedPresets, ...presets.value],
+          [...submission.presets, ...presets.value],
         )
       }
     } finally {

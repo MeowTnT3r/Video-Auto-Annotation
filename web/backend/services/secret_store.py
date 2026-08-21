@@ -8,8 +8,11 @@
 
 测试隔离：环境变量 VA_SECRET_KEY_FILE 可覆盖密钥文件路径（与 VA_DB_PATH 同理）。
 """
+
 import logging
 import os
+import tempfile
+import threading
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -19,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 #: 密钥文件默认名（数据目录下的独立隐藏文件）
 SECRET_KEY_FILENAME = ".secret_key"
+_key_creation_lock = threading.Lock()
 
 
 class SecretStoreError(Exception):
@@ -55,19 +59,34 @@ def _read_key_file() -> bytes:
 
 
 def _load_or_create_key() -> bytes:
-    """读取加密密钥；首次使用时自动生成并写入独立隐藏文件。"""
+    """读取密钥；首次使用时以线程同步和文件系统原子发布创建。"""
     path = get_secret_key_path()
     if path.exists():
         return _read_key_file()
-    key = Fernet.generate_key()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(key)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:  # Windows 等平台权限设置不保证可用
-        pass
-    logger.info(f"Generated encryption key file at {path}")
-    return key
+    with _key_creation_lock:
+        if path.exists():
+            return _read_key_file()
+        key = Fernet.generate_key()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+        temporary_path = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(key)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.chmod(temporary_path, 0o600)
+            except OSError:  # Windows 等平台权限设置不保证可用
+                pass
+            try:
+                os.link(temporary_path, path)
+            except FileExistsError:
+                return _read_key_file()
+            logger.info("Generated encryption key file at %s", path)
+            return key
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
 
 def _fernet() -> Fernet:

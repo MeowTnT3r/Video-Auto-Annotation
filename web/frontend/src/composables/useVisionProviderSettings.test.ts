@@ -90,16 +90,13 @@ describe('useVisionProviderSettings 保存快照', () => {
 
   it('程序化并发修改不会进入提交快照或被成功收尾覆盖', async () => {
     let resolveFirst!: () => void
-    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => {
-      if (key === 'provider_presets') {
-        return new Promise<Awaited<ReturnType<typeof settingsApi.update>>>((resolve) => {
-          resolveFirst = () => resolve({
-            data: setting(10, key, data.value, true),
-          } as Awaited<ReturnType<typeof settingsApi.update>>)
-        })
-      }
-      return Promise.resolve({ data: setting(10, key, data.value) }) as ReturnType<typeof settingsApi.update>
-    })
+    const update = vi.spyOn(settingsApi, 'updateProviderConfiguration').mockImplementation(() => (
+      new Promise<Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>>((resolve) => {
+        resolveFirst = () => resolve({
+          data: { settings: initialSettings, total: initialSettings.length },
+        } as Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>)
+      })
+    ))
     const { state } = await mountComposable()
     state.presets[0]!.model = 'captured-model'
     state.presets[0]!.api_key = 'captured-secret'
@@ -117,16 +114,15 @@ describe('useVisionProviderSettings 保存快照', () => {
     await savePromise
     await flushPromises()
 
-    const submittedPresets = JSON.parse(update.mock.calls[0]![1].value) as ProviderPreset[]
-    expect(submittedPresets[0]).toMatchObject({
+    const submitted = update.mock.calls[0]![0]
+    expect(submitted.presets[0]).toMatchObject({
       model: 'captured-model',
       api_key: 'captured-secret',
       deployment_region: 'cn-north',
     })
-    expect(update.mock.calls[1]?.[0]).toBe('provider_current')
-    expect(update.mock.calls[1]?.[1].value).toBe('backup')
-    expect(update.mock.calls[2]?.[0]).toBe('provider_fallback_chain')
-    expect(update.mock.calls[2]?.[1].value).toBe(JSON.stringify(['backup', 'primary']))
+    expect(submitted.current_provider).toBe('backup')
+    expect(submitted.fallback_chain).toEqual(['backup', 'primary'])
+    expect(update).toHaveBeenCalledTimes(1)
     expect(state.presets[0]).toMatchObject({ model: 'later-model', api_key: 'later-secret' })
     expect(state.currentProvider).toBe('primary')
     expect(state.fallbackChain).toEqual(['primary'])
@@ -134,17 +130,10 @@ describe('useVisionProviderSettings 保存快照', () => {
     expect(state.saveSuccess).toContain('后续修改仍未保存')
   })
 
-  it.each([
-    ['provider_presets', 0],
-    ['provider_current', 1],
-    ['provider_fallback_chain', 2],
-  ] as const)('%s 请求失败时不产生虚假成功或把组合配置标记为 clean', async (_key, failureIndex) => {
-    let callIndex = 0
-    vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => {
-      const currentCall = callIndex++
-      if (currentCall === failureIndex) return Promise.reject(new Error(`${key} 保存失败`))
-      return Promise.resolve({ data: setting(10, key, data.value) }) as ReturnType<typeof settingsApi.update>
-    })
+  it('组合请求失败时不产生虚假成功或把组合配置标记为 clean', async () => {
+    vi.spyOn(settingsApi, 'updateProviderConfiguration').mockRejectedValue(
+      new Error('Provider 组合配置保存失败'),
+    )
     const { state } = await mountComposable()
     state.presets[0]!.model = 'unsaved-after-failure'
 
@@ -159,17 +148,16 @@ describe('useVisionProviderSettings 保存快照', () => {
   })
 
   it('用户明确清空密钥时提交空值而不是回显掩码', async () => {
-    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
-      data: setting(10, key, data.value, key === 'provider_presets'),
-    } as Awaited<ReturnType<typeof settingsApi.update>>))
+    const update = vi.spyOn(settingsApi, 'updateProviderConfiguration').mockResolvedValue({
+      data: { settings: initialSettings, total: initialSettings.length },
+    } as Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>)
     const { state } = await mountComposable()
 
     state.clearPresetSecret(state.presets[0]!)
     await state.saveConfiguration()
     await flushPromises()
 
-    const submittedPresets = JSON.parse(update.mock.calls[0]![1].value) as ProviderPreset[]
-    expect(submittedPresets[0]!.api_key).toBe('')
+    expect(update.mock.calls[0]![0].presets[0]!.api_key).toBe('')
     expect(state.presets[0]!.api_key).toBe('')
   })
 })

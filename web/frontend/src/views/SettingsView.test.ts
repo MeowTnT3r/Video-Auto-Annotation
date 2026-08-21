@@ -59,6 +59,12 @@ const settings = [
   setting(5, 'embedding_model', 'BAAI/bge-small-zh-v1.5'),
 ]
 
+function mockProviderConfigurationUpdate() {
+  return vi.spyOn(settingsApi, 'updateProviderConfiguration').mockResolvedValue({
+    data: { settings: settings.slice(0, 3).map((item) => ({ ...item })), total: 3 },
+  } as Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>)
+}
+
 async function mountSettings() {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -108,9 +114,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
   })
 
   it('用户保存结构化编辑时保留未知字段与未修改掩码并只提交新密钥明文', async () => {
-    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
-      data: setting(10, key, data.value, key === 'provider_presets'),
-    } as unknown as Awaited<ReturnType<typeof settingsApi.update>>))
+    const update = mockProviderConfigurationUpdate()
     const wrapper = await mountSettings()
 
     await wrapper.get('input[name="presets.0.model"]').setValue('vision-primary-v2')
@@ -118,9 +122,8 @@ describe('视觉分析 Provider 设置路由流程', () => {
     await wrapper.get('button[data-testid="save-provider-settings"]').trigger('click')
     await flushPromises()
 
-    const presetsCall = update.mock.calls.find(([key]) => key === 'provider_presets')
-    expect(presetsCall).toBeDefined()
-    const submitted = JSON.parse(presetsCall![1].value)
+    const submittedConfiguration = update.mock.calls[0]![0]
+    const submitted = submittedConfiguration.presets
     expect(submitted[0]).toMatchObject({
       name: 'primary',
       model: 'vision-primary-v2',
@@ -129,16 +132,15 @@ describe('视觉分析 Provider 设置路由流程', () => {
     })
     expect(submitted[0].capabilities.future_transport).toBe('keep-me')
     expect(submitted[1].api_key).toBe('***')
-    expect(update).toHaveBeenCalledWith('provider_current', { value: 'primary' }, expect.any(AbortSignal))
-    expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
-      value: JSON.stringify(['primary', 'backup']),
-    }, expect.any(AbortSignal))
+    expect(submittedConfiguration.current_provider).toBe('primary')
+    expect(submittedConfiguration.fallback_chain).toEqual(['primary', 'backup'])
+    expect(update).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('Provider 设置已保存')
     expect(wrapper.text()).not.toContain('new-primary-secret')
   })
 
   it('提交前同时指出重复名称与降级链非法引用且不发送请求', async () => {
-    const update = vi.spyOn(settingsApi, 'update')
+    const update = vi.spyOn(settingsApi, 'updateProviderConfiguration')
     const wrapper = await mountSettings()
 
     await wrapper.get('input[name="presets.1.name"]').setValue('primary')
@@ -151,9 +153,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
   })
 
   it('用户可以切换当前 Provider 并调整降级链顺序后保存', async () => {
-    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
-      data: setting(10, key, data.value, key === 'provider_presets'),
-    } as unknown as Awaited<ReturnType<typeof settingsApi.update>>))
+    const update = mockProviderConfigurationUpdate()
     const wrapper = await mountSettings()
 
     await wrapper.get('select[name="current-provider"]').setValue('backup')
@@ -161,10 +161,8 @@ describe('视觉分析 Provider 设置路由流程', () => {
     await wrapper.get('button[data-testid="save-provider-settings"]').trigger('click')
     await flushPromises()
 
-    expect(update).toHaveBeenCalledWith('provider_current', { value: 'backup' }, expect.any(AbortSignal))
-    expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
-      value: JSON.stringify(['backup', 'primary']),
-    }, expect.any(AbortSignal))
+    expect(update.mock.calls[0]![0].current_provider).toBe('backup')
+    expect(update.mock.calls[0]![0].fallback_chain).toEqual(['backup', 'primary'])
     const fallbackRows = wrapper.get('[aria-label="降级链顺序"]').findAll('li')
     expect(fallbackRows[0]?.text()).toContain('backup')
     expect(fallbackRows[1]?.text()).toContain('primary')
@@ -174,7 +172,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
     const testProvider = vi.spyOn(settingsApi, 'testProvider').mockResolvedValue({
       data: { success: true, message: 'Provider 连通性测试通过（model: vision-backup）' },
     } as Awaited<ReturnType<typeof settingsApi.testProvider>>)
-    const update = vi.spyOn(settingsApi, 'update')
+    const update = vi.spyOn(settingsApi, 'updateProviderConfiguration')
     const wrapper = await mountSettings()
 
     await wrapper.get('button[data-testid="test-provider-1"]').trigger('click')
@@ -190,9 +188,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
   })
 
   it('用户可以新增结构化预置并将其加入降级链', async () => {
-    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
-      data: setting(10, key, data.value, key === 'provider_presets'),
-    } as unknown as Awaited<ReturnType<typeof settingsApi.update>>))
+    const update = mockProviderConfigurationUpdate()
     const wrapper = await mountSettings()
 
     await wrapper.get('button[data-testid="add-provider-preset"]').trigger('click')
@@ -204,21 +200,18 @@ describe('视觉分析 Provider 设置路由流程', () => {
     await wrapper.get('button[data-testid="save-provider-settings"]').trigger('click')
     await flushPromises()
 
-    const presetsCall = update.mock.calls.find(([key]) => key === 'provider_presets')
-    const submitted = JSON.parse(presetsCall![1].value)
+    const submitted = update.mock.calls[0]![0].presets
     expect(submitted[2]).toMatchObject({
       name: 'archive',
       type: 'openai_compatible',
       base_url: 'https://archive.example/v1',
       model: 'vision-archive',
     })
-    expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
-      value: JSON.stringify(['primary', 'backup', 'archive']),
-    }, expect.any(AbortSignal))
+    expect(update.mock.calls[0]![0].fallback_chain).toEqual(['primary', 'backup', 'archive'])
   })
 
   it('移除全部预置后会提示缺失配置且不会保存非法状态', async () => {
-    const update = vi.spyOn(settingsApi, 'update')
+    const update = vi.spyOn(settingsApi, 'updateProviderConfiguration')
     const wrapper = await mountSettings()
 
     await wrapper.get('button[data-testid="remove-provider-1"]').trigger('click')
@@ -231,9 +224,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
   })
 
   it('预置重命名后可以移除失效引用并以新名称重新加入降级链', async () => {
-    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
-      data: setting(10, key, data.value, key === 'provider_presets'),
-    } as unknown as Awaited<ReturnType<typeof settingsApi.update>>))
+    const update = mockProviderConfigurationUpdate()
     const wrapper = await mountSettings()
 
     await wrapper.get('input[name="presets.1.name"]').setValue('archive')
@@ -243,9 +234,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
     await wrapper.get('button[data-testid="save-provider-settings"]').trigger('click')
     await flushPromises()
 
-    expect(update).toHaveBeenCalledWith('provider_fallback_chain', {
-      value: JSON.stringify(['primary', 'archive']),
-    }, expect.any(AbortSignal))
+    expect(update.mock.calls[0]![0].fallback_chain).toEqual(['primary', 'archive'])
   })
 
   it.each([
@@ -267,7 +256,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
   })
 
   it('保存失败不会清空已加载设置或在反馈中泄露新密钥', async () => {
-    vi.spyOn(settingsApi, 'update').mockRejectedValue({
+    vi.spyOn(settingsApi, 'updateProviderConfiguration').mockRejectedValue({
       response: { data: { detail: '拒绝保存 new-primary-secret' } },
     })
     const wrapper = await mountSettings()
@@ -416,9 +405,7 @@ describe('视觉分析 Provider 设置路由流程', () => {
       diagnosticSignal = signal
       return new Promise((resolve) => { resolveDiagnostic = resolve })
     })
-    vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => Promise.resolve({
-      data: setting(10, key, data.value, key === 'provider_presets'),
-    } as unknown as Awaited<ReturnType<typeof settingsApi.update>>))
+    mockProviderConfigurationUpdate()
     const wrapper = await mountSettings()
 
     await wrapper.get('button[data-testid="test-provider-0"]').trigger('click')
@@ -438,16 +425,13 @@ describe('视觉分析 Provider 设置路由流程', () => {
 
   it('保存期间锁定全部 Provider 编辑与重新加载并提交同一配置版本', async () => {
     let resolveFirst!: () => void
-    const update = vi.spyOn(settingsApi, 'update').mockImplementation((key, data) => {
-      if (key === 'provider_presets') {
-        return new Promise<Awaited<ReturnType<typeof settingsApi.update>>>((resolve) => {
-          resolveFirst = () => resolve({
-            data: setting(10, key, data.value, true),
-          } as Awaited<ReturnType<typeof settingsApi.update>>)
-        })
-      }
-      return Promise.resolve({ data: setting(10, key, data.value) }) as ReturnType<typeof settingsApi.update>
-    })
+    const update = vi.spyOn(settingsApi, 'updateProviderConfiguration').mockImplementation(() => (
+      new Promise<Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>>((resolve) => {
+        resolveFirst = () => resolve({
+          data: { settings: settings.slice(0, 3), total: 3 },
+        } as Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>)
+      })
+    ))
     const wrapper = await mountSettings()
     const initialListCalls = vi.mocked(settingsApi.list).mock.calls.length
     await wrapper.get('input[name="presets.0.model"]').setValue('snapshot-model')
@@ -476,10 +460,11 @@ describe('视觉分析 Provider 设置路由流程', () => {
     resolveFirst()
     await flushPromises()
 
-    const submittedPresets = JSON.parse(update.mock.calls[0]![1].value)
+    const submittedPresets = update.mock.calls[0]![0].presets
     expect(submittedPresets[0].model).toBe('snapshot-model')
-    expect(update.mock.calls[1]?.[1].value).toBe('backup')
-    expect(update.mock.calls[2]?.[1].value).toBe(JSON.stringify(['backup', 'primary']))
+    expect(update.mock.calls[0]![0].current_provider).toBe('backup')
+    expect(update.mock.calls[0]![0].fallback_chain).toEqual(['backup', 'primary'])
+    expect(update).toHaveBeenCalledTimes(1)
   })
 })
 

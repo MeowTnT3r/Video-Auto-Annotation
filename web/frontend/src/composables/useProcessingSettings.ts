@@ -1,5 +1,6 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import { useLatestRequestController } from '@/composables/useLatestRequestController'
 import { useSettingStore } from '@/stores/setting'
 import { apiErrorMessage, isCancelledRequest } from '@/utils/apiErrors'
 import { readMaxWorkers } from '@/utils/processingSettings'
@@ -11,7 +12,7 @@ export function useProcessingSettings() {
   const maxWorkers = ref(5)
   const savingWorkers = ref(false)
   const workerFeedback = ref<Feedback | null>(null)
-  let workersController: AbortController | undefined
+  const workersRequest = useLatestRequestController()
 
   watch(
     () => settingStore.settings,
@@ -30,25 +31,23 @@ export function useProcessingSettings() {
     }
     savingWorkers.value = true
     workerFeedback.value = null
-    const controller = new AbortController()
-    workersController = controller
+    const controller = workersRequest.begin()
     try {
       await settingStore.updateSetting('max_workers', String(maxWorkers.value), controller.signal)
-      workerFeedback.value = { state: 'success', message: '最大并发数已保存。' }
+      if (workersRequest.isCurrent(controller)) {
+        workerFeedback.value = { state: 'success', message: '最大并发数已保存。' }
+      }
     } catch (error) {
-      if (!isCancelledRequest(error)) {
+      if (!isCancelledRequest(error) && workersRequest.isCurrent(controller)) {
         workerFeedback.value = {
           state: 'error',
           message: apiErrorMessage(error, '最大并发数保存失败，请稍后重试。'),
         }
       }
     } finally {
-      if (workersController === controller) workersController = undefined
-      savingWorkers.value = false
+      if (workersRequest.finish(controller)) savingWorkers.value = false
     }
   }
-
-  onBeforeUnmount(() => workersController?.abort())
 
   return {
     hasSettings: computed(() => settingStore.settings.length > 0),

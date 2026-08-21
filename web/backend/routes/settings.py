@@ -3,7 +3,7 @@ import logging
 import re
 from typing import List, Optional, cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -12,6 +12,7 @@ from ..database import get_db
 from ..models import Setting
 from ..schemas import (
     SettingCreate,
+    ProviderConfigurationUpdate,
     SettingUpdate,
     SettingResponse,
     SettingListResponse,
@@ -23,6 +24,7 @@ from ..services.provider_registry import (
     SETTING_KEY_PROVIDER_PRESETS,
     create_provider,
     get_presets,
+    save_provider_configuration,
     save_presets,
 )
 from ..services import secret_store
@@ -42,6 +44,27 @@ router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
 #: 需要加密持久化的单值设置键（工单 03）
 _ENCRYPTED_SINGLE_KEYS = (LEGACY_KEY_API_KEY, SETTING_KEY_CHAT_API_KEY)
+_PROVIDER_SETTING_KEYS = frozenset(
+    {
+        SETTING_KEY_PROVIDER_PRESETS,
+        "provider_current",
+        "provider_fallback_chain",
+    }
+)
+_ALLOWED_SETTING_KEYS = frozenset(
+    {
+        *_PROVIDER_SETTING_KEYS,
+        *_ENCRYPTED_SINGLE_KEYS,
+        "max_workers",
+        "ai_base_url",
+        "ai_model",
+        "embedding_model",
+        "chat_base_url",
+        "chat_model",
+        "chat_timeout_seconds",
+    }
+)
+_MAX_PROVIDER_CONFIG_REQUEST_BYTES = 512 * 1024
 
 
 #: _mask_value 产出的掩码形态：首3位 + 连续星号（≥ 3）+ 尾3位
@@ -121,6 +144,23 @@ def _validate_chat_setting_submission(key: str, value: str) -> None:
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _validate_setting_submission(key: str, value: str) -> None:
+    if key not in _ALLOWED_SETTING_KEYS:
+        raise HTTPException(status_code=400, detail=f"Setting key '{key}' is not supported")
+    _validate_chat_setting_submission(key, value)
+    if key == "max_workers":
+        try:
+            workers = int(value)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=400, detail="max_workers 必须是 1 至 10 的整数。"
+            ) from error
+        if str(workers) != value.strip() or not 1 <= workers <= 10:
+            raise HTTPException(status_code=400, detail="max_workers 必须是 1 至 10 的整数。")
+    if key in {"ai_model", "embedding_model"} and not value.strip():
+        raise HTTPException(status_code=400, detail=f"{key} 不能为空。")
+
+
 def _normalize_presets_value(value: str, db: Session) -> str:
     """
     规范化设置页提交的 provider_presets JSON：
@@ -140,14 +180,8 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         return value
     existing_unreadable = False
     try:
-        existing_presets = [
-            p for p in get_presets(db) if isinstance(p, dict)
-        ]
-        existing = {
-            p.get("name"): p
-            for p in existing_presets
-            if isinstance(p.get("name"), str)
-        }
+        existing_presets = [p for p in get_presets(db) if isinstance(p, dict)]
+        existing = {p.get("name"): p for p in existing_presets if isinstance(p.get("name"), str)}
     except ProviderConfigError as e:
         logger.warning(
             "Cannot read existing presets during normalization: %s",
@@ -176,9 +210,7 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         if len(unmatched_existing) == len(unmatched_submitted_indexes) == 1
         else None
     )
-    rename_target_index = (
-        unmatched_submitted_indexes[0] if rename_source is not None else None
-    )
+    rename_target_index = unmatched_submitted_indexes[0] if rename_source is not None else None
     normalized = []
     for index, preset in enumerate(presets):
         if not isinstance(preset, dict):
@@ -242,14 +274,66 @@ def list_settings(db: Session = Depends(get_db)):
     settings = list(result.scalars().all())
     setting_responses = []
     for s in settings:
-        setting_responses.append(SettingResponse(
-            id=s.id,
-            key=s.key,
-            value=_display_value(s),
-            encrypted=s.encrypted,
-            updated_at=s.updated_at,
-        ))
+        setting_responses.append(
+            SettingResponse(
+                id=s.id,
+                key=s.key,
+                value=_display_value(s),
+                encrypted=s.encrypted,
+                updated_at=s.updated_at,
+            )
+        )
     return SettingListResponse(settings=setting_responses, total=len(setting_responses))
+
+
+@router.put("/provider-config", response_model=SettingListResponse)
+def update_provider_configuration(
+    request: Request,
+    configuration: ProviderConfigurationUpdate,
+    db: Session = Depends(get_db),
+):
+    """整体校验并原子保存视觉 Provider 的权威三元配置。"""
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > _MAX_PROVIDER_CONFIG_REQUEST_BYTES:
+                raise HTTPException(status_code=413, detail="Provider 配置请求体过大。")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Content-Length 请求头无效。")
+    try:
+        normalized_raw = _normalize_presets_value(
+            json.dumps(configuration.presets, ensure_ascii=False), db
+        )
+        normalized = json.loads(normalized_raw)
+        save_provider_configuration(
+            db,
+            normalized,
+            configuration.current_provider,
+            configuration.fallback_chain,
+        )
+        db.commit()
+    except (ProviderConfigError, json.JSONDecodeError) as error:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(str(error)))
+
+    rows = list(
+        db.execute(
+            select(Setting)
+            .where(Setting.key.in_(_PROVIDER_SETTING_KEYS))
+            .order_by(Setting.id.asc())
+        ).scalars()
+    )
+    responses = [
+        SettingResponse(
+            id=row.id,
+            key=row.key,
+            value=_display_value(row),
+            encrypted=row.encrypted,
+            updated_at=row.updated_at,
+        )
+        for row in rows
+    ]
+    return SettingListResponse(settings=responses, total=len(responses))
 
 
 @router.get("/{key}", response_model=SettingResponse)
@@ -279,7 +363,7 @@ def update_setting(
     if not result:
         raise HTTPException(status_code=404, detail=f"Setting '{key}' not found")
 
-    _validate_chat_setting_submission(key, setting_data.value)
+    _validate_setting_submission(key, setting_data.value)
 
     if key == SETTING_KEY_PROVIDER_PRESETS:
         result = _write_presets_setting(setting_data.value, db)
@@ -311,11 +395,13 @@ def create_setting(
     setting_data: SettingCreate,
     db: Session = Depends(get_db),
 ):
-    existing = db.execute(select(Setting).where(Setting.key == setting_data.key)).scalar_one_or_none()
+    existing = db.execute(
+        select(Setting).where(Setting.key == setting_data.key)
+    ).scalar_one_or_none()
     if existing:
         raise HTTPException(status_code=400, detail=f"Setting '{setting_data.key}' already exists")
 
-    _validate_chat_setting_submission(setting_data.key, setting_data.value)
+    _validate_setting_submission(setting_data.key, setting_data.value)
 
     if setting_data.key == SETTING_KEY_PROVIDER_PRESETS:
         # 写入加密统一收口（与 PUT 同路径，工单 08）：内嵌 api_key 落库

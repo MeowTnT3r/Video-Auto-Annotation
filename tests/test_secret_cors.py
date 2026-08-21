@@ -9,9 +9,11 @@
 - CORS 仅对白名单来源生效
 AI 调用一律以假 Provider 替代，测试不触网。
 """
+
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -98,6 +100,17 @@ def _setup_fake_provider(session_factory, preset):
 
 
 class TestEncryptedPersistence:
+    def test_concurrent_first_encryptions_share_the_published_key(self, monkeypatch, tmp_path):
+        key_file = tmp_path / "concurrent" / ".secret_key"
+        monkeypatch.setenv("VA_SECRET_KEY_FILE", str(key_file))
+        plaintexts = [f"secret-{index}" for index in range(24)]
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            tokens = list(executor.map(secret_store.encrypt_secret, plaintexts))
+
+        assert key_file.exists()
+        assert [secret_store.decrypt_secret(token) for token in tokens] == plaintexts
+
     def test_seed_stores_key_encrypted_and_decrypts_on_read(self, isolated_app, monkeypatch):
         """首启种子写入的 api_key 必须以密文持久化；内部读取时解密还原。"""
         monkeypatch.setenv("MIMO_API_KEY", "boot-secret-key")
@@ -215,9 +228,11 @@ class TestEncryptedPersistence:
             )
             response = client.put(
                 "/api/settings/provider_presets",
-                json={"value": json.dumps([
-                    {"name": "p1", "type": "fake_web", "api_key": "", "model": "m"}
-                ])},
+                json={
+                    "value": json.dumps(
+                        [{"name": "p1", "type": "fake_web", "api_key": "", "model": "m"}]
+                    )
+                },
             )
             assert response.status_code == 200
 
@@ -236,9 +251,11 @@ class TestEncryptedPersistence:
             )
             response = client.put(
                 "/api/settings/provider_presets",
-                json={"value": json.dumps([
-                    {"name": "p1", "type": "fake_web", "api_key": 12345, "model": "m"}
-                ])},
+                json={
+                    "value": json.dumps(
+                        [{"name": "p1", "type": "fake_web", "api_key": 12345, "model": "m"}]
+                    )
+                },
             )
             assert response.status_code == 400
             assert "12345" not in response.text
@@ -283,9 +300,7 @@ class TestEncryptedPersistence:
             )
             stored = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
 
-            presets = [
-                {"name": "p1", "type": "fake_web", "api_key": "***", "model": "m2"}
-            ]
+            presets = [{"name": "p1", "type": "fake_web", "api_key": "***", "model": "m2"}]
             resp = client.put(
                 "/api/settings/provider_presets",
                 json={"value": json.dumps(presets, ensure_ascii=False)},
@@ -342,9 +357,7 @@ class TestEncryptedPersistence:
             resp = client.get("/api/settings")
             assert resp.status_code == 200
             presets_setting = next(
-                s
-                for s in resp.json()["settings"]
-                if s["key"] == pr.SETTING_KEY_PROVIDER_PRESETS
+                s for s in resp.json()["settings"] if s["key"] == pr.SETTING_KEY_PROVIDER_PRESETS
             )
             displayed = json.loads(presets_setting["value"])
             assert displayed[0]["api_key"] == "***"
@@ -365,9 +378,10 @@ class TestEncryptedPersistence:
             assert "legacy-plain-key" not in display and "***" in display
             resp = client.put("/api/settings/api_key", json={"value": display})
             assert resp.status_code == 200
-            assert secret_store.decrypt_secret(
-                _get_setting_raw(session_factory, "api_key")
-            ) == "legacy-plain-key"
+            assert (
+                secret_store.decrypt_secret(_get_setting_raw(session_factory, "api_key"))
+                == "legacy-plain-key"
+            )
 
     def test_chat_api_key_can_be_explicitly_replaced_then_cleared(self, isolated_app):
         sentinel = "chat-secret-to-clear"
@@ -422,16 +436,18 @@ class TestCreatePresetsEncrypted:
             finally:
                 db.close()
 
-    def test_post_recreate_response_masks_key_and_marks_encrypted(
-        self, isolated_app
-    ):
+    def test_post_recreate_response_masks_key_and_marks_encrypted(self, isolated_app):
         """POST 重建的响应回显不泄露密钥，encrypted 标记置位。"""
         app, session_factory = isolated_app
         with TestClient(app) as client:
             client.delete(f"/api/settings/{pr.SETTING_KEY_PROVIDER_PRESETS}")
             presets = [
-                {"name": "p1", "type": "openai_compatible",
-                 "api_key": "another-plain-key", "model": "m"}
+                {
+                    "name": "p1",
+                    "type": "openai_compatible",
+                    "api_key": "another-plain-key",
+                    "model": "m",
+                }
             ]
             resp = client.post(
                 "/api/settings",
@@ -451,10 +467,7 @@ class TestCreatePresetsEncrypted:
         app, session_factory = isolated_app
         with TestClient(app) as client:
             client.delete(f"/api/settings/{pr.SETTING_KEY_PROVIDER_PRESETS}")
-            presets = [
-                {"name": "p1", "type": "openai_compatible",
-                 "api_key": "***", "model": "m"}
-            ]
+            presets = [{"name": "p1", "type": "openai_compatible", "api_key": "***", "model": "m"}]
             resp = client.post(
                 "/api/settings",
                 json={
@@ -556,7 +569,9 @@ class TestMissingKeyFile:
 class TestMaskedResubmitWhenExistingUnreadable:
     """工单 09：存量密钥不可读时，掩码回显值不得被加密入库。"""
 
-    def test_masked_resubmit_with_missing_key_file_rejected(self, isolated_app, monkeypatch, tmp_path):
+    def test_masked_resubmit_with_missing_key_file_rejected(
+        self, isolated_app, monkeypatch, tmp_path
+    ):
         """密钥文件缺失 + 提交掩码串：拒绝写入并提示重填；存量密钥位不被覆盖。"""
         monkeypatch.setenv("MIMO_API_KEY", "real-secret-key")
         key_file = tmp_path / ".secret_key"
@@ -618,7 +633,9 @@ class TestMaskedResubmitWhenExistingUnreadable:
 
         assert _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS) == stored_before
 
-    def test_full_new_key_still_saves_when_key_file_missing(self, isolated_app, monkeypatch, tmp_path):
+    def test_full_new_key_still_saves_when_key_file_missing(
+        self, isolated_app, monkeypatch, tmp_path
+    ):
         """密钥文件缺失时提交完整新密钥：正常加密入库（不回退正常路径）。"""
         monkeypatch.setenv("MIMO_API_KEY", "real-secret-key")
         monkeypatch.setenv("VA_SECRET_KEY_FILE", str(tmp_path / ".secret_key"))

@@ -155,6 +155,12 @@ export interface SettingListResponse {
   total: number
 }
 
+export interface ProviderConfigurationUpdate {
+  presets: ProviderPreset[]
+  current_provider: string
+  fallback_chain: string[]
+}
+
 export interface ProviderCapabilities {
   supports_image_base64: boolean
   supports_image_url: boolean

@@ -7,6 +7,7 @@ Provider 配置服务（Web 侧 ProviderRegistry 门面）。
   （或存量旧设置键）写成默认 preset；此后 .env 修改不再影响配置
 - 按名称经核心 ProviderRegistry 实例化 Provider，配置一律从 Setting 表读取
 """
+
 import json
 import logging
 import os
@@ -41,9 +42,105 @@ DEFAULT_PRESET_NAME = "mimo-default"
 #: 旧版设置键（仅 api_key 作为迁移来源）
 LEGACY_KEY_API_KEY = "api_key"
 
+MAX_PROVIDER_PRESETS = 20
+MAX_FALLBACK_PROVIDERS = 20
+MAX_PROVIDER_JSON_DEPTH = 6
+MAX_PROVIDER_COLLECTION_ITEMS = 100
+MAX_PROVIDER_STRING_CHARS = 16_384
+
 
 class ProviderConfigError(Exception):
     """Provider 配置读取/实例化失败。"""
+
+
+def _validate_bounded_json(value: object, *, path: str, depth: int = 0) -> None:
+    if depth > MAX_PROVIDER_JSON_DEPTH:
+        raise ProviderConfigError(f"{path} JSON 嵌套深度不能超过 {MAX_PROVIDER_JSON_DEPTH} 层。")
+    if isinstance(value, str):
+        if len(value) > MAX_PROVIDER_STRING_CHARS:
+            raise ProviderConfigError(f"{path} 字符串长度不能超过 {MAX_PROVIDER_STRING_CHARS}。")
+        return
+    if isinstance(value, dict):
+        if len(value) > MAX_PROVIDER_COLLECTION_ITEMS:
+            raise ProviderConfigError(
+                f"{path} 对象字段数不能超过 {MAX_PROVIDER_COLLECTION_ITEMS}。"
+            )
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ProviderConfigError(f"{path} 对象键必须是字符串。")
+            _validate_bounded_json(item, path=f"{path}.{key}", depth=depth + 1)
+        return
+    if isinstance(value, list):
+        if len(value) > MAX_PROVIDER_COLLECTION_ITEMS:
+            raise ProviderConfigError(f"{path} 集合长度不能超过 {MAX_PROVIDER_COLLECTION_ITEMS}。")
+        for index, item in enumerate(value):
+            _validate_bounded_json(item, path=f"{path}[{index}]", depth=depth + 1)
+
+
+def validate_provider_configuration(
+    presets: List[Dict[str, Any]],
+    current_provider: str,
+    fallback_chain: List[str],
+) -> None:
+    """整体校验 Provider 三元配置；只做本地装配，不发送网络请求。"""
+    if not presets or len(presets) > MAX_PROVIDER_PRESETS:
+        raise ProviderConfigError(f"provider_presets 必须包含 1 至 {MAX_PROVIDER_PRESETS} 个预置。")
+    if not current_provider or len(current_provider) > MAX_PROVIDER_STRING_CHARS:
+        raise ProviderConfigError("provider_current 必须是非空 Provider 名称。")
+    if len(fallback_chain) > MAX_FALLBACK_PROVIDERS:
+        raise ProviderConfigError(
+            f"provider_fallback_chain 不能超过 {MAX_FALLBACK_PROVIDERS} 个名称。"
+        )
+    _validate_bounded_json(presets, path=SETTING_KEY_PROVIDER_PRESETS)
+    _validate_bounded_json(fallback_chain, path=SETTING_KEY_FALLBACK_CHAIN)
+
+    names: List[str] = []
+    for index, preset in enumerate(presets):
+        if not isinstance(preset, dict):
+            raise ProviderConfigError(f"provider_presets[{index}] 必须是对象。")
+        name = preset.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ProviderConfigError(f"provider_presets[{index}].name 不能为空。")
+        names.append(name)
+        try:
+            default_registry.create(preset)
+        except ProviderError as error:
+            raise ProviderConfigError(str(error)) from error
+
+    if len(set(names)) != len(names):
+        raise ProviderConfigError("provider_presets 中的名称不能重复。")
+    if current_provider not in names:
+        raise ProviderConfigError("provider_current 必须引用 provider_presets 中的名称。")
+    if len(set(fallback_chain)) != len(fallback_chain):
+        raise ProviderConfigError("provider_fallback_chain 中的名称不能重复。")
+    unknown = [name for name in fallback_chain if name not in names]
+    if unknown:
+        raise ProviderConfigError("provider_fallback_chain 只能引用 provider_presets 中的名称。")
+
+
+def save_provider_configuration(
+    db: Session,
+    presets: List[Dict[str, Any]],
+    current_provider: str,
+    fallback_chain: List[str],
+) -> None:
+    """在调用方事务中保存已整体校验的 Provider 三元配置。"""
+    validate_provider_configuration(presets, current_provider, fallback_chain)
+    save_presets(db, presets)
+    _set_setting_value(db, SETTING_KEY_CURRENT_PROVIDER, current_provider)
+    _set_setting_value(
+        db,
+        SETTING_KEY_FALLBACK_CHAIN,
+        json.dumps(fallback_chain, ensure_ascii=False),
+    )
+
+
+def validate_stored_provider_configuration(db: Session) -> None:
+    """从 Setting 表读取并纯本地校验权威配置，不迁移或调用 Provider。"""
+    presets = get_presets(db, commit_migrations=False, migrate_plaintext=False)
+    current_provider = get_current_provider_name(db) or ""
+    fallback_chain = get_fallback_chain(db)
+    validate_provider_configuration(presets, current_provider, fallback_chain)
 
 
 def _get_setting_value(db: Session, key: str) -> Optional[str]:
@@ -78,6 +175,7 @@ def get_presets(
     db: Session,
     *,
     commit_migrations: bool = True,
+    migrate_plaintext: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     读取 Provider 预置清单；设置键不存在时返回空列表，malformed 数据抛错。
@@ -89,7 +187,12 @@ def get_presets(
         ProviderConfigError: JSON/结构非法，或密钥文件缺失、解密失败。
     """
     presets = _load_preset_structure(db)
-    return _decrypt_preset_keys(db, presets, commit_migrations=commit_migrations)
+    return _decrypt_preset_keys(
+        db,
+        presets,
+        commit_migrations=commit_migrations,
+        migrate_plaintext=migrate_plaintext,
+    )
 
 
 def _load_preset_structure(db: Session) -> List[Any]:
@@ -111,6 +214,7 @@ def _decrypt_preset_keys(
     presets: List[Any],
     *,
     commit_migrations: bool = True,
+    migrate_plaintext: bool = True,
 ) -> List[Dict[str, Any]]:
     """解密 preset 中所有敏感字段；存量明文顺手加密回写。"""
     migrated = False
@@ -127,7 +231,7 @@ def _decrypt_preset_keys(
                     return secret_store.decrypt_secret(value)
             except secret_store.SecretStoreError as e:
                 raise ProviderConfigError(str(e)) from e
-            migrated = True
+            migrated = migrate_plaintext
             return value
         if isinstance(value, dict):
             return {key: decrypt_value(item, str(key)) for key, item in value.items()}
@@ -146,6 +250,7 @@ def _decrypt_preset_keys(
 
 def save_presets(db: Session, presets: List[Dict[str, Any]]) -> None:
     """持久化 preset 清单：所有敏感字段入库前一律加密。"""
+
     def encrypt_value(value: object, field: str = "") -> object:
         if is_sensitive_field(field):
             if not isinstance(value, str):
@@ -191,9 +296,7 @@ def get_fallback_chain(db: Session) -> List[str]:
     try:
         chain = json.loads(raw)
     except (json.JSONDecodeError, TypeError) as e:
-        raise ProviderConfigError(
-            f"provider_fallback_chain setting is not valid JSON: {e}"
-        ) from e
+        raise ProviderConfigError(f"provider_fallback_chain setting is not valid JSON: {e}") from e
     if not isinstance(chain, list) or any(
         not isinstance(item, str) or not item.strip() for item in chain
     ):
@@ -377,9 +480,7 @@ def ensure_provider_settings(db: Session, *, commit: bool = True) -> bool:
         changed = True
     current = get_current_provider_name(db)
     if current is None or current not in names:
-        raise ProviderConfigError(
-            "provider_current setting must name an entry in provider_presets"
-        )
+        raise ProviderConfigError("provider_current setting must name an entry in provider_presets")
 
     if not _setting_exists(db, SETTING_KEY_FALLBACK_CHAIN):
         _set_setting_value(
