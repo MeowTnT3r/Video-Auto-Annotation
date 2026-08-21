@@ -160,4 +160,27 @@ describe('useVisionProviderSettings 保存快照', () => {
     expect(update.mock.calls[0]![0].presets[0]!.api_key).toBe('')
     expect(state.presets[0]!.api_key).toBe('')
   })
+
+  it('组件卸载后忽略迟到的保存结果', async () => {
+    let resolveSave!: () => void
+    vi.spyOn(settingsApi, 'updateProviderConfiguration').mockImplementation(() => (
+      new Promise<Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>>((resolve) => {
+        resolveSave = () => resolve({
+          data: { settings: initialSettings, total: initialSettings.length },
+        } as Awaited<ReturnType<typeof settingsApi.updateProviderConfiguration>>)
+      })
+    ))
+    const { wrapper, state } = await mountComposable()
+    state.presets[0]!.api_key = 'late-secret'
+
+    const savePromise = state.saveConfiguration()
+    await flushPromises()
+    wrapper.unmount()
+    resolveSave()
+    await savePromise
+    await flushPromises()
+
+    expect(state.saveSuccess).toBe('')
+    expect(state.presets[0]!.api_key).toBe('late-secret')
+  })
 })

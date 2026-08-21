@@ -197,16 +197,24 @@ class TestEncryptedPersistence:
             displayed[0]["name"] = "new-name"
 
             response = client.put(
-                "/api/settings/provider_presets",
-                json={"value": json.dumps(displayed, ensure_ascii=False)},
+                "/api/settings/provider-config",
+                json={
+                    "presets": displayed,
+                    "current_provider": "new-name",
+                    "fallback_chain": ["new-name"],
+                },
             )
             assert response.status_code == 200
 
             # 页面不重新加载时连续保存仍必须可用。
             displayed[0]["model"] = "m-next"
             response = client.put(
-                "/api/settings/provider_presets",
-                json={"value": json.dumps(displayed, ensure_ascii=False)},
+                "/api/settings/provider-config",
+                json={
+                    "presets": displayed,
+                    "current_provider": "new-name",
+                    "fallback_chain": ["new-name"],
+                },
             )
             assert response.status_code == 200
 
@@ -265,7 +273,14 @@ class TestEncryptedPersistence:
         app, session_factory = isolated_app
         with TestClient(app) as client:
             _clear_provider_settings(session_factory)
-            _write_settings(session_factory, {pr.SETTING_KEY_PROVIDER_PRESETS: "[]"})
+            _write_settings(
+                session_factory,
+                {
+                    pr.SETTING_KEY_PROVIDER_PRESETS: "[]",
+                    pr.SETTING_KEY_CURRENT_PROVIDER: "p1",
+                    pr.SETTING_KEY_FALLBACK_CHAIN: json.dumps(["p1"]),
+                },
+            )
             presets = [
                 {
                     "name": "p1",
@@ -411,7 +426,7 @@ class TestCreatePresetsEncrypted:
 
             presets = [
                 {
-                    "name": "p1",
+                    "name": pr.DEFAULT_PRESET_NAME,
                     "type": "openai_compatible",
                     "api_key": "plain-key-on-recreate",
                     "base_url": "https://x.example/v1",
@@ -443,9 +458,10 @@ class TestCreatePresetsEncrypted:
             client.delete(f"/api/settings/{pr.SETTING_KEY_PROVIDER_PRESETS}")
             presets = [
                 {
-                    "name": "p1",
+                    "name": pr.DEFAULT_PRESET_NAME,
                     "type": "openai_compatible",
                     "api_key": "another-plain-key",
+                    "base_url": "https://x.example/v1",
                     "model": "m",
                 }
             ]
@@ -649,6 +665,7 @@ class TestMaskedResubmitWhenExistingUnreadable:
                 "name": pr.DEFAULT_PRESET_NAME,
                 "type": "openai_compatible",
                 "api_key": "brand-new-complete-key",
+                "base_url": "https://provider.example/v1",
                 "model": "m",
             }
         ]

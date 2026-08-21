@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 
+import { useLatestRequestController } from '@/composables/useLatestRequestController'
 import { useSettingStore } from '@/stores/setting'
 import type { ProviderPreset } from '@/types'
 import { isCancelledRequest } from '@/utils/apiErrors'
@@ -37,8 +38,8 @@ export function useVisionProviderSettings() {
   const diagnostics = reactive(new Map<ProviderPreset, Diagnostic>())
   const savedSnapshot = ref('')
 
-  let loadController: AbortController | undefined
-  let saveController: AbortController | undefined
+  const loadRequest = useLatestRequestController()
+  const saveRequest = useLatestRequestController()
   const diagnosticControllers = new Map<ProviderPreset, AbortController>()
 
   const configuration = (): VisionProviderConfiguration => ({
@@ -78,13 +79,11 @@ export function useVisionProviderSettings() {
 
   async function loadConfiguration() {
     if (saving.value) return
-    loadController?.abort()
-    const controller = new AbortController()
-    loadController = controller
+    const controller = loadRequest.begin()
     loadError.value = ''
     try {
       await settingStore.fetchSettings(controller.signal)
-      if (controller.signal.aborted || loadController !== controller) return
+      if (!loadRequest.isCurrent(controller)) return
       const loaded = readVisionProviderConfiguration(settingStore.settings)
       presets.value = loaded.presets
       currentProvider.value = loaded.currentProvider
@@ -97,7 +96,7 @@ export function useVisionProviderSettings() {
       abortDiagnostics()
       diagnostics.clear()
     } catch (error) {
-      if (!isCancelledRequest(error) && loadController === controller) {
+      if (!isCancelledRequest(error) && loadRequest.isCurrent(controller)) {
         loadError.value = readableProviderError(
           error,
           '无法读取 Provider 设置，请稍后重试。',
@@ -105,7 +104,7 @@ export function useVisionProviderSettings() {
         )
       }
     } finally {
-      if (loadController === controller) loadController = undefined
+      loadRequest.finish(controller)
     }
   }
 
@@ -119,8 +118,7 @@ export function useVisionProviderSettings() {
     saving.value = true
     saveError.value = ''
     saveSuccess.value = ''
-    const controller = new AbortController()
-    saveController = controller
+    const controller = saveRequest.begin()
     try {
       await settingStore.updateProviderConfiguration(
         {
@@ -130,6 +128,7 @@ export function useVisionProviderSettings() {
         },
         controller.signal,
       )
+      if (!saveRequest.isCurrent(controller)) return
       const canMaskSubmittedSecrets = formMatchesSubmission(submission)
       if (canMaskSubmittedSecrets) maskPlaintextSecrets(presets.value)
       savedSnapshot.value = submission.savedSnapshot
@@ -137,7 +136,7 @@ export function useVisionProviderSettings() {
         ? 'Provider 设置已保存。'
         : '保存开始时的 Provider 设置已保存；后续修改仍未保存。'
     } catch (error) {
-      if (!isCancelledRequest(error)) {
+      if (!isCancelledRequest(error) && saveRequest.isCurrent(controller)) {
         saveError.value = readableProviderError(
           error,
           '无法保存 Provider 设置，请检查配置后重试。',
@@ -145,8 +144,7 @@ export function useVisionProviderSettings() {
         )
       }
     } finally {
-      if (saveController === controller) saveController = undefined
-      saving.value = false
+      if (saveRequest.finish(controller)) saving.value = false
     }
   }
 
@@ -244,8 +242,6 @@ export function useVisionProviderSettings() {
   }
 
   onBeforeUnmount(() => {
-    loadController?.abort()
-    saveController?.abort()
     abortDiagnostics()
   })
 

@@ -317,6 +317,37 @@ class TestProviderConnectionRoute:
 
 
 class TestAuthoritativeProviderConfigurationWrite:
+    def test_legacy_single_key_write_cross_validates_without_partial_write(self, isolated_app):
+        app, session_factory = isolated_app
+        with TestClient(app) as client:
+            before = {
+                key: _get_setting(session_factory, key)
+                for key in (
+                    pr.SETTING_KEY_PROVIDER_PRESETS,
+                    pr.SETTING_KEY_CURRENT_PROVIDER,
+                    pr.SETTING_KEY_FALLBACK_CHAIN,
+                )
+            }
+            response = client.put(
+                f"/api/settings/{pr.SETTING_KEY_CURRENT_PROVIDER}",
+                json={"value": "missing"},
+            )
+
+            assert response.status_code == 400
+            after = {key: _get_setting(session_factory, key) for key in before}
+            assert after == before
+
+    def test_settings_body_limit_rejects_oversized_body_before_json_parse(self, isolated_app):
+        app, _session_factory = isolated_app
+        with TestClient(app) as client:
+            response = client.put(
+                "/api/settings/provider-config",
+                content=b" " * (512 * 1024 + 1),
+                headers={"content-type": "application/json"},
+            )
+
+        assert response.status_code == 413
+
     def test_bundle_rejects_cross_reference_without_partial_write(self, isolated_app):
         app, session_factory = isolated_app
         with TestClient(app) as client:
@@ -365,9 +396,7 @@ class TestAuthoritativeProviderConfigurationWrite:
             )
             db = session_factory()
             try:
-                row = db.query(Setting).filter(
-                    Setting.key == pr.SETTING_KEY_PROVIDER_PRESETS
-                ).one()
+                row = db.query(Setting).filter(Setting.key == pr.SETTING_KEY_PROVIDER_PRESETS).one()
                 row.value = legacy_raw
                 db.commit()
             finally:

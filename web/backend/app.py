@@ -15,6 +15,7 @@ from .models import Task, VideoAnnotationRecord, Tag, Setting
 from .services.ws_manager import ws_manager
 from .services.keyframe_assets import reconcile_staged_deletions
 from .request_origin import RequestOriginProtectionMiddleware
+from .request_body_limit import SettingsRequestBodyLimitMiddleware
 from .component_status import (
     AGENT_DEPENDENCIES_UNAVAILABLE,
     AGENT_RUNTIME_UNAVAILABLE,
@@ -202,6 +203,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(SettingsRequestBodyLimitMiddleware)
 app.add_middleware(
     RequestOriginProtectionMiddleware,
     allowed_origins=CORS_ALLOWED_ORIGINS,
