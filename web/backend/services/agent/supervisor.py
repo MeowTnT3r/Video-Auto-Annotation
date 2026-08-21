@@ -203,6 +203,17 @@ def _bounded_tool_prompt(
     while len(retained) > 1:
         candidate = "\n\n".join([base_prompt, *retained])
         if len(candidate) <= MAX_MODEL_CONTEXT_CHARS:
+            if omitted or rendered_result_truncated:
+                logger.info(
+                    "agent_tool_context_truncated",
+                    extra={
+                        "retained_tool_result_count": len(retained),
+                        "tool_result_truncated": rendered_result_truncated,
+                        "older_tool_results_omitted": omitted,
+                        "tool_result_character_limit": MAX_TOOL_RESULT_CONTEXT_CHARS,
+                        "model_context_character_limit": MAX_MODEL_CONTEXT_CHARS,
+                    },
+                )
             return candidate, retained
         retained.pop(0)
         omitted = True

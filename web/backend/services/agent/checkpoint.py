@@ -134,6 +134,15 @@ class _CheckpointLifecycle:
                 ON agent_checkpoint_threads(last_active_at);
             CREATE INDEX IF NOT EXISTS ix_agent_checkpoint_tombstones_expired
                 ON agent_checkpoint_tombstones(expired_at);
+            CREATE TABLE IF NOT EXISTS agent_checkpoint_entries (
+                thread_id TEXT NOT NULL,
+                checkpoint_ns TEXT NOT NULL,
+                checkpoint_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+            );
+            CREATE INDEX IF NOT EXISTS ix_agent_checkpoint_entries_created
+                ON agent_checkpoint_entries(created_at);
             CREATE TABLE IF NOT EXISTS agent_checkpoint_retention_state (
                 singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
                 removed_thread_filter BLOB NOT NULL
@@ -151,6 +160,15 @@ class _CheckpointLifecycle:
             """
             INSERT OR IGNORE INTO agent_checkpoint_threads (thread_id, last_active_at)
             SELECT DISTINCT thread_id, ? FROM checkpoints
+            """,
+            (self.clock(),),
+        )
+        self.saver.conn.execute(
+            """
+            INSERT OR IGNORE INTO agent_checkpoint_entries (
+                thread_id, checkpoint_ns, checkpoint_id, created_at
+            )
+            SELECT thread_id, checkpoint_ns, checkpoint_id, ? FROM checkpoints
             """,
             (self.clock(),),
         )
@@ -244,6 +262,11 @@ class _CheckpointLifecycle:
             "AND checkpoint_id = ?",
             key,
         )
+        self.saver.conn.execute(
+            "DELETE FROM agent_checkpoint_entries WHERE thread_id = ? AND checkpoint_ns = ? "
+            "AND checkpoint_id = ?",
+            key,
+        )
 
     def _delete_thread_locked(self, thread_id: str, reason: str, now: float) -> int:
         count = int(
@@ -253,6 +276,9 @@ class _CheckpointLifecycle:
         )
         self.saver.conn.execute("DELETE FROM writes WHERE thread_id = ?", (thread_id,))
         self.saver.conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
+        self.saver.conn.execute(
+            "DELETE FROM agent_checkpoint_entries WHERE thread_id = ?", (thread_id,)
+        )
         self.saver.conn.execute(
             "DELETE FROM agent_checkpoint_threads WHERE thread_id = ?", (thread_id,)
         )
@@ -280,18 +306,45 @@ class _CheckpointLifecycle:
             """).fetchall()
         victims: dict[str, str] = {}
         cutoff = now - self.policy.max_age_seconds
-        for thread_id, last_active_at, _count in rows:
-            if thread_id not in active_threads and last_active_at < cutoff:
-                victims[thread_id] = "age"
+        aged_checkpoints = self.saver.conn.execute(
+            """
+            SELECT thread_id, checkpoint_ns, checkpoint_id
+            FROM agent_checkpoint_entries
+            WHERE created_at < ?
+            ORDER BY created_at, thread_id, checkpoint_ns, checkpoint_id
+            """,
+            (cutoff,),
+        ).fetchall()
+        deleted = 0
+        aged_threads: set[str] = set()
+        for thread_id, checkpoint_ns, checkpoint_id in aged_checkpoints:
+            if thread_id in active_threads:
+                continue
+            self._delete_checkpoint_locked((thread_id, checkpoint_ns, checkpoint_id))
+            aged_threads.add(thread_id)
+            deleted += 1
+        for thread_id in aged_threads:
+            still_exists = self.saver.conn.execute(
+                "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1", (thread_id,)
+            ).fetchone()
+            if still_exists is None:
+                self._delete_thread_locked(thread_id, "age", now)
 
-        retained_rows = [row for row in rows if row[0] not in victims]
+        rows = self.saver.conn.execute("""
+            SELECT t.thread_id, t.last_active_at, COUNT(c.checkpoint_id)
+            FROM agent_checkpoint_threads AS t
+            JOIN checkpoints AS c ON c.thread_id = t.thread_id
+            GROUP BY t.thread_id, t.last_active_at
+            ORDER BY t.last_active_at DESC, t.thread_id DESC
+            """).fetchall()
+
+        retained_rows = list(rows)
         excess_threads = max(0, len(retained_rows) - self.policy.max_threads)
         if excess_threads:
             candidates = [row for row in reversed(retained_rows) if row[0] not in active_threads]
             for thread_id, _last_active_at, _count in candidates[:excess_threads]:
                 victims[thread_id] = "thread_capacity"
 
-        deleted = 0
         for thread_id, reason in victims.items():
             deleted += self._delete_thread_locked(thread_id, reason, now)
 

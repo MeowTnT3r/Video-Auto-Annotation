@@ -323,6 +323,82 @@ def test_checkpoint_retention_bounds_threads_age_and_total_capacity(tmp_path, ca
         checkpointer.close()
 
 
+def test_checkpoint_max_age_applies_inside_continuously_used_thread(tmp_path) -> None:
+    now = [100.0]
+    checkpointer = create_agent_checkpointer(
+        tmp_path / "checkpoint-age.db",
+        policy=CheckpointRetentionPolicy(
+            max_checkpoints_per_thread=8,
+            max_threads=2,
+            max_age_seconds=10,
+            max_total_checkpoints=16,
+            max_tombstones=4,
+        ),
+        clock=lambda: now[0],
+    )
+    try:
+        first = build_agent_service(
+            RecordingStreamingChatModel("旧回答"), checkpointer=checkpointer.saver
+        )
+        list(first.stream_reply("旧问题", "thread-continuous"))
+        assert (
+            checkpointer.saver.conn.execute(
+                "SELECT COUNT(*) FROM agent_checkpoint_entries WHERE created_at = 100"
+            ).fetchone()[0]
+            > 0
+        )
+
+        now[0] = 111.0
+        second_model = RecordingStreamingChatModel("新回答")
+        second = build_agent_service(second_model, checkpointer=checkpointer.saver)
+        list(second.stream_reply("继续", "thread-continuous"))
+
+        assert "旧问题" in second_model.prompts[0]
+        assert (
+            checkpointer.saver.conn.execute(
+                "SELECT COUNT(*) FROM agent_checkpoint_entries WHERE created_at < 101"
+            ).fetchone()[0]
+            == 0
+        )
+        assert checkpointer.recovery_status("thread-continuous") == "complete"
+    finally:
+        checkpointer.close()
+
+
+def test_checkpoint_total_capacity_path_removes_oldest_complete_thread(tmp_path) -> None:
+    now = [100.0]
+    checkpointer = create_agent_checkpointer(
+        tmp_path / "checkpoint-total.db",
+        policy=CheckpointRetentionPolicy(
+            max_checkpoints_per_thread=2,
+            max_threads=3,
+            max_age_seconds=3600,
+            max_total_checkpoints=3,
+            max_tombstones=4,
+        ),
+        clock=lambda: now[0],
+    )
+    try:
+        service = build_agent_service(
+            RecordingStreamingChatModel("回答"), checkpointer=checkpointer.saver
+        )
+        list(service.stream_reply("问题一", "thread-oldest"))
+        now[0] = 101.0
+        list(service.stream_reply("问题二", "thread-newest"))
+
+        assert (
+            checkpointer.saver.conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0] <= 3
+        )
+        assert checkpointer.recovery_status("thread-oldest") == "history_gap"
+        assert checkpointer.saver.conn.execute(
+            "SELECT reason FROM agent_checkpoint_tombstones WHERE thread_id = ?",
+            ("thread-oldest",),
+        ).fetchone() == ("total_capacity",)
+        assert checkpointer.recovery_status("thread-newest") == "complete"
+    finally:
+        checkpointer.close()
+
+
 def test_checkpoint_cleanup_preserves_active_thread_and_is_concurrency_safe(tmp_path) -> None:
     started = Event()
     release = Event()

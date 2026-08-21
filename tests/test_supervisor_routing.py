@@ -150,6 +150,34 @@ def test_tool_results_are_bounded_without_dropping_current_user_intent(caplog) -
     assert "结果结果结果" not in caplog.text
 
 
+def test_truncated_tool_result_logs_when_prior_result_is_still_retained(caplog) -> None:
+    caplog.set_level("INFO", logger="web.backend.services.agent.supervisor")
+    model = ScriptedSupervisorModel(
+        routes=["task"],
+        tool_calls=[
+            [ToolCall("get_task", {"task_id": 1})],
+            [ToolCall("list_tasks", {})],
+            [],
+        ],
+        answers=[["完成"]],
+    )
+    tools = StubToolSet(
+        {
+            "get_task": {"ok": True, "data": {"task_id": 1}},
+            "list_tasks": {"ok": True, "data": {"description": "结果" * 50_000}},
+        }
+    )
+    service = build_supervisor_agent_service(model, tools)
+
+    list(service.stream_reply("保留当前意图", "thread-large-second-tool"))
+
+    final_prompt = model.stream_prompts[0]
+    assert "工具 get_task 调用成功" in final_prompt
+    assert "工具结果已按上下文预算截断" in final_prompt
+    assert "agent_tool_context_truncated" in caplog.text
+    assert "结果结果结果" not in caplog.text
+
+
 def test_tool_prompt_bounds_large_memory_before_adding_tool_result(monkeypatch) -> None:
     monkeypatch.setattr(
         "web.backend.services.agent.supervisor.recall_memories",

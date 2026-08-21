@@ -163,17 +163,22 @@ class AgentService:
         validate_chat_message(message)
         validate_thread_id(thread_id)
         lifecycle = getattr(self._checkpointer, "_va_checkpoint_lifecycle", None)
-        recovery_status = lifecycle.recovery_status(thread_id) if lifecycle is not None else "new"
-        messages: list[ChatTurn] = [{"role": "user", "content": message}]
-        if recovery_status == "history_gap":
-            messages.insert(0, {"role": "assistant", "content": CHECKPOINT_RECOVERY_GAP_NOTICE})
-            logger.info(
-                "conversation_checkpoint_recovery_gap",
-                extra={"checkpoint_recovery_status": recovery_status},
-            )
         try:
             scope = lifecycle.track(thread_id) if lifecycle is not None else nullcontext()
             with scope:
+                recovery_status = (
+                    lifecycle.recovery_status(thread_id) if lifecycle is not None else "new"
+                )
+                messages: list[ChatTurn] = [{"role": "user", "content": message}]
+                if recovery_status == "history_gap":
+                    messages.insert(
+                        0,
+                        {"role": "assistant", "content": CHECKPOINT_RECOVERY_GAP_NOTICE},
+                    )
+                    logger.info(
+                        "conversation_checkpoint_recovery_gap",
+                        extra={"checkpoint_recovery_status": recovery_status},
+                    )
                 stream = iter(
                     self._graph.stream(
                         {"messages": messages},
