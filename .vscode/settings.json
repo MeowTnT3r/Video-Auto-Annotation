@@ -43,5 +43,6 @@
     "python.analysis.typeCheckingMode": "basic",
     "python.analysis.extraPaths": [
         "${workspaceFolder}/src"
-    ]
+    ],
+    "python-envs.defaultEnvManager": "ms-python.python:system"
 }

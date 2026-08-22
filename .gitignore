@@ -156,3 +156,10 @@ web/data/uploads/
 
 # 嵌入模型本地缓存（演示时 HF_HOME 指向工作区内避免沙箱写限制）
 .scratch/hf-cache/
+
+# Pytest basetemp directories created by focused review/acceptance runs
+.scratch/pytest-*-basetemp/
+
+#codex
+.codex-p2deps/
+.codex-p2deps312/
