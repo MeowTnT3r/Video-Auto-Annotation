@@ -16,6 +16,7 @@ from web.backend.services.agent import (
     create_agent_checkpointer,
 )
 from web.backend.services.agent.service import (
+    CHECKPOINT_RECOVERY_GAP_NOTICE,
     CONTEXT_TRUNCATION_NOTICE,
     TURN_TRUNCATION_NOTICE,
     merge_bounded_conversation_messages,
@@ -244,6 +245,23 @@ def test_single_turn_over_context_budget_is_deterministically_truncated() -> Non
     assert rendered_cost <= MAX_CONVERSATION_CONTEXT_CHARS
 
 
+def test_oversized_assistant_update_preserves_current_user_intent() -> None:
+    user_turn = {"role": "user", "content": "必须保留的当前意图"}
+    assistant_turn = {
+        "role": "assistant",
+        "content": "开" + ("答" * MAX_CONVERSATION_CONTEXT_CHARS) + "终",
+    }
+
+    bounded = merge_bounded_conversation_messages([user_turn], [assistant_turn])
+
+    assert user_turn in bounded
+    assert bounded[-1]["role"] == "assistant"
+    assert TURN_TRUNCATION_NOTICE in bounded[-1]["content"]
+    assert sum(len(turn["content"]) + 6 for turn in bounded) + 4 <= (
+        MAX_CONVERSATION_CONTEXT_CHARS
+    )
+
+
 def test_single_turn_at_context_budget_plus_one_is_truncated() -> None:
     content = "答" * (MAX_CONVERSATION_CONTEXT_CHARS - 9)
 
@@ -353,7 +371,8 @@ def test_checkpoint_max_age_applies_inside_continuously_used_thread(tmp_path) ->
         second = build_agent_service(second_model, checkpointer=checkpointer.saver)
         list(second.stream_reply("继续", "thread-continuous"))
 
-        assert "旧问题" in second_model.prompts[0]
+        assert "旧问题" not in second_model.prompts[0]
+        assert CHECKPOINT_RECOVERY_GAP_NOTICE in second_model.prompts[0]
         assert (
             checkpointer.saver.conn.execute(
                 "SELECT COUNT(*) FROM agent_checkpoint_entries WHERE created_at < 101"
@@ -441,6 +460,31 @@ def test_checkpoint_cleanup_preserves_active_thread_and_is_concurrency_safe(tmp_
         release.set()
         worker.join(5)
         checkpointer.close()
+
+
+def test_retention_cleanup_holds_active_lock_until_sqlite_cleanup_finishes(
+    tmp_path, monkeypatch
+) -> None:
+    checkpointer = create_agent_checkpointer(tmp_path / "lock-order.db")
+    saver = checkpointer.saver
+    lifecycle = saver._va_checkpoint_lifecycle
+    service = build_agent_service(RecordingStreamingChatModel("回答"), checkpointer=saver)
+    list(service.stream_reply("初始化", "thread-existing"))
+    original_cleanup = lifecycle._cleanup_locked
+    cleanup_calls = []
+
+    def asserting_cleanup(active_threads, **kwargs):
+        assert lifecycle._active_lock.locked()
+        cleanup_calls.append(set(active_threads))
+        return original_cleanup(active_threads, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "_cleanup_locked", asserting_cleanup)
+    lifecycle.recovery_status("thread-existing")
+    lifecycle.complete_run("thread-existing")
+    lifecycle.cleanup()
+
+    assert len(cleanup_calls) == 3
+    checkpointer.close()
 
 
 def test_cleaned_thread_resumes_with_explicit_history_gap_notice(tmp_path) -> None:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import os
+from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -16,6 +18,7 @@ from web.backend.routes.knowledge import get_knowledge_service
 from web.backend.services import task_manager as task_manager_module
 
 app_module = importlib.import_module("web.backend.app")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_schema_migration_failure_is_not_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,9 +46,12 @@ def test_core_default_initialization_failure_aborts_startup(
 
     monkeypatch.setattr(app_module, "_init_default_data", fail_defaults)
 
-    with pytest.raises(RuntimeError, match="provider settings unavailable"):
-        with TestClient(app_module.app):
+    async def start_application() -> None:
+        async with app_module.lifespan(app_module.app):
             pass
+
+    with pytest.raises(RuntimeError, match="provider settings unavailable"):
+        asyncio.run(start_application())
 
 
 def test_replay_store_failure_degrades_chat_without_stopping_core_routes(
@@ -154,8 +160,12 @@ with TestClient(app) as client:
     assert response.json()["detail"]["code"] == "agent_dependencies_unavailable"
 """
     env = os.environ.copy()
+    source_path = str(PROJECT_ROOT)
+    if existing_pythonpath := env.get("PYTHONPATH"):
+        source_path = os.pathsep.join((source_path, existing_pythonpath))
     env.update(
         {
+            "PYTHONPATH": source_path,
             "VA_DB_PATH": str(tmp_path / "core.db"),
             "VA_AGENT_STATE_PATH": str(tmp_path / "agent.db"),
             "VA_SECRET_KEY_FILE": str(tmp_path / ".secret_key"),

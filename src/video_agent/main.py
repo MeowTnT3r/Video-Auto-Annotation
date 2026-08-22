@@ -26,17 +26,16 @@ from src.video_agent.utils.security_utils import SensitiveDataFilter
 def setup_logging() -> None:
     """Configures logging based on settings."""
     log_format = "%(asctime)s - %(levelname)s - %(name)s - %(message)s"
-
-    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
-
-    if settings.log_file:
-        handlers.append(logging.FileHandler(settings.log_file))
-
-    logging.basicConfig(
-        level=getattr(logging, settings.log_level.upper(), logging.INFO),
-        format=log_format,
-        handlers=handlers,
-    )
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+        if settings.log_file:
+            handlers.append(logging.FileHandler(settings.log_file))
+        logging.basicConfig(
+            level=getattr(logging, settings.log_level.upper(), logging.INFO),
+            format=log_format,
+            handlers=handlers,
+        )
     from .utils.security_utils import install_sensitive_logging_filter
 
     install_sensitive_logging_filter()

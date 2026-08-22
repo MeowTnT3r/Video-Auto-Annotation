@@ -97,14 +97,31 @@ def merge_bounded_conversation_messages(
     kept_reversed: list[ChatTurn] = []
     truncated_message_count = 0
     remaining_chars = MAX_CONVERSATION_CONTEXT_CHARS - len(CONTEXT_TRUNCATION_NOTICE) - 16
-    for turn in reversed(combined):
+    latest_user_index = next(
+        (index for index in range(len(combined) - 1, -1, -1) if combined[index]["role"] == "user"),
+        None,
+    )
+    for index in range(len(combined) - 1, -1, -1):
+        turn = combined[index]
         turn_cost = len(turn["content"]) + 6
-        if len(kept_reversed) >= MAX_CONVERSATION_CONTEXT_MESSAGES - 1:
+        user_is_pending = latest_user_index is not None and index > latest_user_index
+        reserved_user_cost = (
+            min(len(combined[latest_user_index]["content"]) + 6, remaining_chars)
+            if user_is_pending and latest_user_index is not None
+            else 0
+        )
+        reserved_user_slot = 1 if user_is_pending else 0
+        available_slots = (
+            MAX_CONVERSATION_CONTEXT_MESSAGES - 1 - len(kept_reversed) - reserved_user_slot
+        )
+        available_chars = remaining_chars - reserved_user_cost
+        if available_slots <= 0 or available_chars <= 6:
+            if user_is_pending:
+                truncated_message_count += 1
+                continue
             break
-        if turn_cost > remaining_chars:
-            if kept_reversed:
-                break
-            content_budget = max(0, remaining_chars - 6)
+        if turn_cost > available_chars:
+            content_budget = max(0, available_chars - 6)
             notice_budget = len(TURN_TRUNCATION_NOTICE)
             if content_budget <= notice_budget:
                 content = TURN_TRUNCATION_NOTICE[:content_budget]
@@ -117,6 +134,8 @@ def merge_bounded_conversation_messages(
             kept_reversed.append({"role": turn["role"], "content": content})
             remaining_chars -= len(content) + 6
             truncated_message_count += 1
+            if user_is_pending:
+                continue
             break
         kept_reversed.append(turn)
         remaining_chars -= turn_cost
@@ -164,11 +183,8 @@ class AgentService:
         validate_thread_id(thread_id)
         lifecycle = getattr(self._checkpointer, "_va_checkpoint_lifecycle", None)
         try:
-            scope = lifecycle.track(thread_id) if lifecycle is not None else nullcontext()
-            with scope:
-                recovery_status = (
-                    lifecycle.recovery_status(thread_id) if lifecycle is not None else "new"
-                )
+            scope = lifecycle.track(thread_id) if lifecycle is not None else nullcontext("new")
+            with scope as recovery_status:
                 messages: list[ChatTurn] = [{"role": "user", "content": message}]
                 if recovery_status == "history_gap":
                     messages.insert(

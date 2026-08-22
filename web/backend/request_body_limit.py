@@ -1,7 +1,6 @@
 """ASGI request-body limit applied before FastAPI parses settings JSON."""
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 MAX_SETTINGS_REQUEST_BYTES = 512 * 1024
 
@@ -9,15 +8,15 @@ MAX_SETTINGS_REQUEST_BYTES = 512 * 1024
 class SettingsRequestBodyLimitMiddleware:
     """Buffer bounded settings writes and reject oversized bodies before parsing."""
 
-    def __init__(self, app: Any, max_body_bytes: int = MAX_SETTINGS_REQUEST_BYTES) -> None:
+    def __init__(self, app: ASGIApp, max_body_bytes: int = MAX_SETTINGS_REQUEST_BYTES) -> None:
         self.app = app
         self.max_body_bytes = max_body_bytes
 
     async def __call__(
         self,
-        scope: dict[str, Any],
-        receive: Callable[[], Awaitable[dict[str, Any]]],
-        send: Callable[[dict[str, Any]], Awaitable[None]],
+        scope: Scope,
+        receive: Receive,
+        send: Send,
     ) -> None:
         if (
             scope.get("type") != "http"
@@ -27,7 +26,7 @@ class SettingsRequestBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        messages: list[dict[str, Any]] = []
+        messages: list[Message] = []
         total = 0
         more_body = True
         while more_body:
@@ -44,7 +43,7 @@ class SettingsRequestBodyLimitMiddleware:
 
         index = 0
 
-        async def replay_receive() -> dict[str, Any]:
+        async def replay_receive() -> Message:
             nonlocal index
             if index < len(messages):
                 message = messages[index]
@@ -55,9 +54,7 @@ class SettingsRequestBodyLimitMiddleware:
         await self.app(scope, replay_receive, send)
 
     @staticmethod
-    async def _send_too_large(
-        send: Callable[[dict[str, Any]], Awaitable[None]],
-    ) -> None:
+    async def _send_too_large(send: Send) -> None:
         body = '{"detail":"设置请求体不能超过 524288 字节。"}'.encode("utf-8")
         await send(
             {

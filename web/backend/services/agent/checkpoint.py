@@ -101,11 +101,24 @@ class _CheckpointLifecycle:
         self._active_threads: dict[str, int] = {}
 
     @contextmanager
-    def track(self, thread_id: str) -> Iterator[None]:
+    def track(self, thread_id: str) -> Iterator[CheckpointRecoveryStatus]:
         with self._active_lock:
-            self._active_threads[thread_id] = self._active_threads.get(thread_id, 0) + 1
+            active_count = self._active_threads.get(thread_id, 0)
+            self._active_threads[thread_id] = active_count + 1
+            if active_count == 0:
+                with self.saver.lock:
+                    self._setup_locked()
+                    self._cleanup_locked(
+                        set(self._active_threads), expire_active_thread=thread_id
+                    )
+                    recovery_status = self._recovery_status_locked(thread_id)
+                    self.saver.conn.commit()
+            else:
+                recovery_status = None
+        if recovery_status is None:
+            recovery_status = self.recovery_status(thread_id)
         try:
-            yield
+            yield recovery_status
         finally:
             with self._active_lock:
                 remaining = self._active_threads[thread_id] - 1
@@ -114,9 +127,12 @@ class _CheckpointLifecycle:
                 else:
                     self._active_threads.pop(thread_id, None)
 
-    def _active_snapshot(self) -> set[str]:
+    @contextmanager
+    def _retention_guard(self) -> Iterator[set[str]]:
         with self._active_lock:
-            return set(self._active_threads)
+            active_threads = set(self._active_threads)
+            with self.saver.lock:
+                yield active_threads
 
     def _setup_locked(self) -> None:
         self.saver.setup()
@@ -207,23 +223,29 @@ class _CheckpointLifecycle:
             for offset in self._filter_offsets(thread_id)
         )
 
+    def _recovery_status_locked(self, thread_id: str) -> CheckpointRecoveryStatus:
+        exists = self.saver.conn.execute(
+            "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1", (thread_id,)
+        ).fetchone()
+        if exists is not None:
+            return "complete"
+        tombstone = self.saver.conn.execute(
+            "SELECT 1 FROM agent_checkpoint_tombstones WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        if tombstone is not None or self._was_removed_locked(thread_id):
+            return "history_gap"
+        return "new"
+
     def recovery_status(self, thread_id: str) -> CheckpointRecoveryStatus:
-        with self.saver.lock:
+        with self._retention_guard() as active_threads:
             self._setup_locked()
-            exists = self.saver.conn.execute(
-                "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1", (thread_id,)
-            ).fetchone()
-            if exists is not None:
-                return "complete"
-            tombstone = self.saver.conn.execute(
-                "SELECT 1 FROM agent_checkpoint_tombstones WHERE thread_id = ?", (thread_id,)
-            ).fetchone()
-            if tombstone is not None or self._was_removed_locked(thread_id):
-                return "history_gap"
-            return "new"
+            self._cleanup_locked(active_threads)
+            status = self._recovery_status_locked(thread_id)
+            self.saver.conn.commit()
+            return status
 
     def complete_run(self, thread_id: str) -> int:
-        with self.saver.lock:
+        with self._retention_guard() as active_threads:
             self._setup_locked()
             exists = self.saver.conn.execute(
                 "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1", (thread_id,)
@@ -240,13 +262,12 @@ class _CheckpointLifecycle:
                 self.saver.conn.execute(
                     "DELETE FROM agent_checkpoint_tombstones WHERE thread_id = ?", (thread_id,)
                 )
-            deleted = self._cleanup_locked(self._active_snapshot())
+            deleted = self._cleanup_locked(active_threads)
             self.saver.conn.commit()
             return deleted
 
     def cleanup(self) -> int:
-        active_threads = self._active_snapshot()
-        with self.saver.lock:
+        with self._retention_guard() as active_threads:
             self._setup_locked()
             deleted = self._cleanup_locked(active_threads)
             self.saver.conn.commit()
@@ -295,7 +316,12 @@ class _CheckpointLifecycle:
         self._remember_removed_thread_locked(thread_id)
         return count
 
-    def _cleanup_locked(self, active_threads: set[str]) -> int:
+    def _cleanup_locked(
+        self,
+        active_threads: set[str],
+        *,
+        expire_active_thread: str | None = None,
+    ) -> int:
         now = self.clock()
         rows = self.saver.conn.execute("""
             SELECT t.thread_id, t.last_active_at, COUNT(c.checkpoint_id)
@@ -318,7 +344,7 @@ class _CheckpointLifecycle:
         deleted = 0
         aged_threads: set[str] = set()
         for thread_id, checkpoint_ns, checkpoint_id in aged_checkpoints:
-            if thread_id in active_threads:
+            if thread_id in active_threads and thread_id != expire_active_thread:
                 continue
             self._delete_checkpoint_locked((thread_id, checkpoint_ns, checkpoint_id))
             aged_threads.add(thread_id)

@@ -92,6 +92,7 @@ def test_built_wheel_contains_cli_runtime_without_local_artifacts(tmp_path: Path
             ".",
             "--no-deps",
             "--no-build-isolation",
+            "--no-cache-dir",
             "--wheel-dir",
             str(wheel_dir),
         ],
