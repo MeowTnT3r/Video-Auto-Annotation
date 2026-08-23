@@ -39,7 +39,6 @@ Video-Auto-Annotation/
 └── README.md
 ```
 
-`data/`、`web/frontend/dist/`、依赖目录、缓存和本地开发文档不会提交到仓库，它们会在安装、构建或运行时生成。
 
 ## 环境要求
 
