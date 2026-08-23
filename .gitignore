@@ -127,22 +127,21 @@ dmypy.json
 .pyre/
 
 # IDE
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
+.vscode/
 .idea/
 *.swp
 *.swo
 *~
 
+# Local project data and development documents
+/data/
+/docs/
+/.scratch/
+/AGENTS.md
+/CONTEXT.md
+/skills-lock.json
+
 # Project specific
-data/input/*
-!data/input/.gitkeep
-data/output/*
-data/temp_keyframes/*
-!data/output/.gitkeep
-!data/temp_keyframes/.gitkeep
 *.log
 
 # Web application
@@ -151,15 +150,8 @@ web/frontend/dist/
 web/data/uploads/
 *.db
 
-# Agent scratch 冒烟产物（可用 .scratch/p0-foundation/make_smoke_video.py 重新生成）
-.scratch/**/smoke_input/
-
-# 嵌入模型本地缓存（演示时 HF_HOME 指向工作区内避免沙箱写限制）
-.scratch/hf-cache/
-
-# Pytest basetemp directories created by focused review/acceptance runs
-.scratch/pytest-*-basetemp/
-
-#codex
+# Local build and verification dependencies
+.tmp/
+.uploads/
 .codex-p2deps/
 .codex-p2deps312/

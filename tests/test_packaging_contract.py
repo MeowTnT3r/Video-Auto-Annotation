@@ -78,7 +78,7 @@ def test_requirements_file_is_a_compatibility_entrypoint_not_a_second_manifest()
         if line.strip() and not line.lstrip().startswith("#")
     ]
 
-    assert meaningful_lines == ["-e .[web,dev]"]
+    assert meaningful_lines == ["-e .[web]"]
 
 
 def test_built_wheel_contains_cli_runtime_without_local_artifacts(tmp_path: Path) -> None:

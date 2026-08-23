@@ -2,6 +2,7 @@
   position: relative;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
+  height: 100dvh;
   min-height: 100dvh;
   isolation: isolate;
   overflow: hidden;
