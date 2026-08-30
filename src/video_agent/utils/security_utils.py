@@ -436,13 +436,27 @@ class SensitiveDataFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Redact the final message and cached traceback before a handler emits it."""
+        is_structured_uvicorn_record = (
+            record.name.startswith("uvicorn.") and isinstance(record.args, tuple)
+        )
         record.msg = redact_sensitive_fields(record.msg, mask=SENSITIVE_VALUE_MASK)
         record.args = cast(
             tuple[object, ...] | Mapping[str, object] | None,
             redact_sensitive_fields(record.args, mask=SENSITIVE_VALUE_MASK),
         )
-        record.msg = self.filter_sensitive_data(record.getMessage())
-        record.args = ()
+        if is_structured_uvicorn_record:
+            # Uvicorn formatters consume the original arguments after filters run:
+            # AccessFormatter unpacks five fields, while DefaultFormatter applies
+            # them to its optional color_message template. Preserve that contract
+            # while redacting string fields such as the request URL.
+            record.msg = self.filter_sensitive_data(str(record.msg))
+            record.args = tuple(
+                self.filter_sensitive_data(item) if isinstance(item, str) else item
+                for item in cast(tuple[object, ...], record.args)
+            )
+        else:
+            record.msg = self.filter_sensitive_data(record.getMessage())
+            record.args = ()
         if record.exc_info:
             traceback_text = record.exc_text or logging.Formatter().formatException(
                 record.exc_info

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from collections.abc import Iterator
 
 import pytest
+from uvicorn.logging import AccessFormatter, DefaultFormatter
 
 import web.backend.routes.settings as settings_routes
 from web.backend.services.agent.tool_execution import execute_tool_with_events
@@ -138,6 +139,54 @@ def test_third_party_handler_created_after_initialization_is_also_protected() ->
     assert "third-party-secret" not in rendered
     assert "authorization: ***REDACTED***" in rendered
     assert "model=vision-1" in rendered
+
+
+def test_uvicorn_access_formatter_keeps_structured_arguments_and_redacts_path() -> None:
+    record = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=0,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=(
+            "127.0.0.1:8000",
+            "GET",
+            "/api/search?q=vehicles&api_key=access-log-secret",
+            "1.1",
+            200,
+        ),
+        exc_info=None,
+    )
+
+    assert SensitiveDataFilter().filter(record) is True
+    rendered = AccessFormatter(
+        '%(client_addr)s - "%(request_line)s" %(status_code)s'
+    ).format(record)
+
+    assert "access-log-secret" not in rendered
+    assert "GET /api/search?q=vehicles&api_key=***REDACTED*** HTTP/1.1" in rendered
+    assert "200 OK" in rendered
+
+
+def test_uvicorn_default_formatter_keeps_arguments_for_colored_message() -> None:
+    record = logging.LogRecord(
+        name="uvicorn.error",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=0,
+        msg="Started server process [%d]",
+        args=(4321,),
+        exc_info=None,
+    )
+    record.__dict__["color_message"] = "Started server process [\x1b[36m%d\x1b[0m]"
+
+    assert SensitiveDataFilter().filter(record) is True
+    rendered = DefaultFormatter(
+        "%(levelprefix)s %(message)s", use_colors=True
+    ).format(record)
+
+    assert "%d" not in rendered
+    assert "4321" in rendered
 
 
 def test_secure_logger_uses_the_same_text_rules_without_double_masking() -> None:

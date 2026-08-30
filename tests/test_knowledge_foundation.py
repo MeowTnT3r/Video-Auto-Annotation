@@ -11,6 +11,7 @@ P1 工单 01 — 嵌入与向量存储地基测试。
 """
 import os
 import sys
+import warnings
 
 import pytest
 from sqlalchemy import create_engine
@@ -78,6 +79,14 @@ class _FakeSentenceTransformer:
         return [[float(text[0] == c) for c in "abc"] for text in texts]
 
     def get_sentence_embedding_dimension(self):
+        warnings.warn(
+            "get_sentence_embedding_dimension is deprecated",
+            FutureWarning,
+            stacklevel=2,
+        )
+        return 3
+
+    def get_embedding_dimension(self):
         return 3
 
 
@@ -163,8 +172,20 @@ class TestEmbedderLazyLoading:
 
     def test_dimension_triggers_load_and_reports_model_dimension(self, fake_st):
         embedder = SentenceTransformerEmbedder("bge-small-zh-v1.5")
-        assert embedder.dimension() == 3
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            assert embedder.dimension() == 3
         assert fake_st.init_calls == ["bge-small-zh-v1.5"]
+
+    def test_dimension_supports_legacy_sentence_transformer_api(self):
+        class LegacyDimensionModel:
+            def get_sentence_embedding_dimension(self):
+                return 3
+
+        embedder = SentenceTransformerEmbedder("legacy-model")
+        embedder._model = LegacyDimensionModel()
+
+        assert embedder.dimension() == 3
 
     def test_load_failure_raises_embedder_error_and_can_retry(self, monkeypatch, fake_st):
         import sentence_transformers

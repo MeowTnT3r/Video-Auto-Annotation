@@ -93,7 +93,15 @@ class SentenceTransformerEmbedder(BaseEmbedder):
         return [list(map(float, vector)) for vector in vectors]
 
     def dimension(self) -> int:
-        dim = self._load().get_sentence_embedding_dimension()
+        model = self._load()
+        get_dimension = getattr(model, "get_embedding_dimension", None)
+        if not callable(get_dimension):
+            get_dimension = getattr(model, "get_sentence_embedding_dimension", None)
+        if not callable(get_dimension):
+            raise EmbedderError(
+                f"嵌入模型 '{self._model_name}' 无法提供向量维度"
+            )
+        dim = get_dimension()
         if not dim:
             raise EmbedderError(
                 f"嵌入模型 '{self._model_name}' 无法提供向量维度"
