@@ -47,7 +47,7 @@
 
 .chat-session {
   display: grid;
-  grid-template-rows: minmax(260px, 1fr) auto auto;
+  grid-template-rows: auto minmax(260px, 1fr) auto auto;
   gap: 16px;
   min-height: 0;
 }
@@ -55,11 +55,33 @@
 .chat-history-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding-right: 16px; border-right: 1px solid var(--color-border-subtle); }
 .chat-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--color-text-primary); }
 .chat-history-heading span { color: var(--color-text-muted); font-family: var(--font-mono); font-size: 11px; }
+.chat-folder-create-toggle { min-height: 32px; padding: 0; border: 0; background: transparent; color: var(--color-accent-strong); text-align: left; font-size: 12px; font-weight: 700; cursor: pointer; }
+.chat-folder-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.chat-folder-form input { min-width: 0; height: 34px; padding: 0 9px; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface-primary); color: var(--color-text-primary); }
+.chat-folder-form button { min-height: 34px; padding: 0 10px; border: 0; border-radius: var(--radius-control); background: var(--color-accent); color: var(--color-accent-ink); font-weight: 700; cursor: pointer; }
 .chat-history-empty { margin: 0; color: var(--color-text-muted); font-size: 12px; line-height: 1.55; }
+.chat-history-groups { display: grid; gap: 12px; min-height: 0; overflow-y: auto; }
 .chat-history-list { display: grid; gap: 6px; }
-.chat-history-item { width: 100%; min-height: 40px; overflow: hidden; padding: 8px 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text-secondary); text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.chat-history-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px; }
+.chat-history-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; min-height: 40px; overflow: hidden; padding: 8px 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text-secondary); text-align: left; cursor: pointer; }
+.chat-history-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-history-item small { flex: none; color: var(--color-accent-strong); font-size: 10px; }
 .chat-history-item[aria-current="true"] { background: var(--color-surface-subtle); color: var(--color-text-primary); }
 .chat-history-item:disabled { cursor: not-allowed; opacity: 0.48; }
+.chat-history-delete { width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text-muted); font-size: 18px; cursor: pointer; opacity: 0; transition: opacity var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard); }
+.chat-history-row:hover .chat-history-delete, .chat-history-delete:focus-visible { opacity: 1; }
+.chat-history-delete:hover:not(:disabled) { background: var(--color-surface-subtle); color: var(--color-error); }
+.chat-history-delete:disabled { cursor: not-allowed; opacity: 0.28; }
+.chat-history-delete-confirmation { display: flex; align-items: center; gap: 2px; }
+.chat-history-delete-confirmation button { min-height: 28px; padding: 0 6px; border: 0; border-radius: var(--radius-control); background: var(--color-surface-subtle); color: var(--color-text-muted); font-size: 11px; cursor: pointer; }
+.chat-history-delete-confirmation button[data-testid="chat-delete-confirm"] { color: var(--color-error); font-weight: 700; }
+.chat-folder { display: grid; gap: 6px; min-height: 42px; padding: 8px; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); }
+.chat-folder-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; color: var(--color-text-secondary); font-size: 12px; }
+.chat-folder-heading span { color: var(--color-text-muted); font-family: var(--font-mono); font-size: 10px; }
+.chat-folder-actions { display: flex; align-items: center; gap: 3px; }
+.chat-folder-actions button { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text-muted); font-size: 16px; cursor: pointer; }
+.chat-folder-actions button:hover { background: var(--color-surface-subtle); color: var(--color-accent-strong); }
+.chat-folder-actions button[data-testid="chat-delete-folder"]:hover { color: var(--color-error); }
 .chat-clear-history { margin-top: auto; min-height: 36px; padding: 0; border: 0; background: transparent; color: var(--color-text-muted); font-size: 12px; text-align: left; cursor: pointer; }
 .chat-clear-history:disabled { cursor: not-allowed; opacity: 0.48; }
 
@@ -73,6 +95,9 @@
   padding: 8px max(4px, calc((100% - 860px) / 2));
   scrollbar-gutter: stable;
 }
+
+.chat-current-location { display: flex; align-items: center; gap: 8px; width: min(100%, 860px); margin: 0 auto; color: var(--color-text-muted); font-size: 12px; }
+.chat-current-location strong { padding: 5px 9px; border-radius: var(--radius-status); background: var(--color-surface-subtle); color: var(--color-text-primary); }
 
 .chat-empty-state { align-self: center; padding: 48px 24px; text-align: center; color: var(--color-text-secondary); }
 .chat-empty-state p { margin: 8px 0 0; color: var(--color-text-muted); }
@@ -151,6 +176,8 @@
   .chat-workspace { grid-template-columns: minmax(0, 1fr); }
   .chat-history-panel { padding: 0 0 12px; border-right: 0; border-bottom: 1px solid var(--color-border-subtle); }
   .chat-history-list { display: flex; overflow-x: auto; padding-bottom: 2px; }
-  .chat-history-item { flex: 0 0 min(240px, 72vw); }
+  .chat-history-groups { overflow: visible; }
+  .chat-history-row { flex: 0 0 min(260px, 78vw); }
+  .chat-folder .chat-history-list { display: grid; overflow: visible; }
   .chat-clear-history { margin-top: 0; }
 }

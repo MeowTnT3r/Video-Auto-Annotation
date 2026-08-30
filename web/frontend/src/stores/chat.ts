@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 
 import { chatApi } from '@/api'
 import {
@@ -15,7 +15,7 @@ import {
   loadChatHistory,
   saveChatHistory,
 } from '@/services/chatHistory'
-import type { ChatConversation } from '@/services/chatHistory'
+import type { ChatConversation, ChatFolder } from '@/services/chatHistory'
 import type { ChatSseEvent } from '@/types'
 import {
   redactSensitiveData,
@@ -106,17 +106,34 @@ function matchingToolCall(
 export const useChatStore = defineStore('chat', () => {
   const restoredHistory = loadChatHistory()
   const conversations = ref<ChatConversation[]>(restoredHistory.conversations)
+  const folders = ref<ChatFolder[]>(restoredHistory.folders)
   const currentConversationId = ref(restoredHistory.currentConversationId)
   const restoredConversation = conversations.value.find(
     (conversation) => conversation.id === currentConversationId.value,
   )
   const threadId = ref<string | undefined>(restoredConversation?.threadId)
   const messages = ref<ChatMessage[]>(restoredConversation?.messages ?? [])
-  const activeRunId = ref<string>()
-  const visibleError = ref('')
-  const visibleNotice = ref('')
-  const isStopping = ref(false)
+  const pendingFolderId = ref<string>()
+  const activeRuns = reactive(new Map<string, { runId: string, threadId: string, stopping: boolean }>())
+  const feedback = reactive(new Map<string, { error: string, notice: string }>())
+  const activeRunId = computed(() => currentConversationId.value
+    ? activeRuns.get(currentConversationId.value)?.runId
+    : undefined)
+  const isStopping = computed(() => currentConversationId.value
+    ? Boolean(activeRuns.get(currentConversationId.value)?.stopping)
+    : false)
   const isRunning = computed(() => activeRunId.value !== undefined)
+  const hasRunningConversations = computed(() => activeRuns.size > 0)
+  const visibleError = computed(() => currentConversationId.value
+    ? feedback.get(currentConversationId.value)?.error ?? ''
+    : '')
+  const visibleNotice = computed(() => currentConversationId.value
+    ? feedback.get(currentConversationId.value)?.notice ?? ''
+    : '')
+  const currentFolderId = computed(() => {
+    if (!currentConversationId.value) return pendingFolderId.value
+    return conversations.value.find((item) => item.id === currentConversationId.value)?.folderId
+  })
   const activeMessage = computed(() => messages.value.find(
     (message) => message.role === 'assistant' && message.runId === activeRunId.value,
   ))
@@ -131,6 +148,15 @@ export const useChatStore = defineStore('chat', () => {
     (latest, conversation) => Math.max(latest, Date.parse(conversation.updatedAt) || 0),
     0,
   )
+  let lastPosition = conversations.value.reduce(
+    (latest, conversation) => Math.max(
+      latest,
+      Number.isFinite(conversation.position)
+        ? conversation.position!
+        : Date.parse(conversation.updatedAt) || 0,
+    ),
+    0,
+  )
 
   function nextUpdatedAt() {
     lastUpdatedAt = Math.max(Date.now(), lastUpdatedAt + 1)
@@ -141,7 +167,17 @@ export const useChatStore = defineStore('chat', () => {
     saveChatHistory({
       currentConversationId: currentConversationId.value,
       conversations: conversations.value,
+      folders: folders.value,
     })
+  }
+
+  function nextPosition() {
+    lastPosition = Math.max(Date.now(), lastPosition + 1)
+    return lastPosition
+  }
+
+  function setFeedback(conversationId: string, error = '', notice = '') {
+    feedback.set(conversationId, { error, notice })
   }
 
   function persistCurrentConversation() {
@@ -170,9 +206,7 @@ export const useChatStore = defineStore('chat', () => {
         messages: messages.value,
       })
     }
-    conversations.value = [...conversations.value]
-      .sort(compareRecentConversations)
-      .slice(0, CHAT_HISTORY_LIMITS.conversations)
+    conversations.value = [...conversations.value].sort(compareRecentConversations)
     saveHistory()
   }
 
@@ -188,9 +222,21 @@ export const useChatStore = defineStore('chat', () => {
   }
   if (recoveredInterruptedRun) saveHistory()
 
-  function applyEvent(message: ChatMessage, event: ChatSseEvent) {
+  function persistConversation(conversationId: string) {
+    const conversation = conversations.value.find((item) => item.id === conversationId)
+    if (!conversation) return
+    const firstUserMessage = conversation.messages.find((message) => message.role === 'user')
+    conversation.title = conversation.title || firstUserMessage?.text.trim().slice(0, 40) || '新对话'
+    conversation.updatedAt = nextUpdatedAt()
+    conversations.value = [...conversations.value]
+    saveHistory()
+  }
+
+  function applyEvent(conversationId: string, message: ChatMessage, event: ChatSseEvent) {
     const replayState = replayStates.get(message.runId)
-    threadId.value = event.thread_id
+    const conversation = conversations.value.find((item) => item.id === conversationId)
+    if (conversation) conversation.threadId = event.thread_id
+    if (currentConversationId.value === conversationId) threadId.value = event.thread_id
     message.threadId = event.thread_id
     if (event.type === 'text_delta') {
       if (replayState && !replayState.receivedDelta) {
@@ -232,12 +278,12 @@ export const useChatStore = defineStore('chat', () => {
         : event.code === 'tool_failure'
           ? 'tool_failure'
           : 'server'
-      visibleError.value = event.message
+      setFeedback(conversationId, event.message)
     }
-    if (!replayState || event.type === 'final_answer') persistCurrentConversation()
+    if (!replayState || event.type === 'final_answer') persistConversation(conversationId)
   }
 
-  async function executeRun(currentAssistantMessage: ChatMessage) {
+  async function executeRun(conversationId: string, currentAssistantMessage: ChatMessage) {
     if (currentAssistantMessage.role !== 'assistant'
       || !currentAssistantMessage.requestText
       || !currentAssistantMessage.threadId) return false
@@ -246,9 +292,8 @@ export const useChatStore = defineStore('chat', () => {
     const requestThreadId = currentAssistantMessage.threadId
     const replayState = replayStates.get(runId)
     let receivedFinalAnswer = false
-    activeRunId.value = runId
-    visibleError.value = ''
-    visibleNotice.value = ''
+    activeRuns.set(conversationId, { runId, threadId: requestThreadId, stopping: false })
+    setFeedback(conversationId)
 
     try {
       const result = await streamChat(
@@ -259,18 +304,19 @@ export const useChatStore = defineStore('chat', () => {
         },
         (event) => {
           if (event.type === 'final_answer') receivedFinalAnswer = true
-          applyEvent(currentAssistantMessage, event)
+          applyEvent(conversationId, currentAssistantMessage, event)
         },
         globalThis.fetch,
         replayState ? `${requestThreadId}:${runId}:0` : undefined,
       )
-      threadId.value = result.threadId
+      const conversation = conversations.value.find((item) => item.id === conversationId)
+      if (conversation) conversation.threadId = result.threadId
+      if (currentConversationId.value === conversationId) threadId.value = result.threadId
       if (result.reason === 'cancelled') {
         currentAssistantMessage.status = 'cancelled'
         currentAssistantMessage.error = undefined
         currentAssistantMessage.errorKind = 'cancelled'
-        visibleError.value = ''
-        visibleNotice.value = '当前回答已停止，已保留收到的内容。'
+        setFeedback(conversationId, '', '当前回答已停止，已保留收到的内容。')
       } else {
         if (!currentAssistantMessage.error && !receivedFinalAnswer) {
           currentAssistantMessage.error = '本轮回答未完整结束：未返回权威正文。'
@@ -283,7 +329,7 @@ export const useChatStore = defineStore('chat', () => {
       currentAssistantMessage.status = 'incomplete'
       currentAssistantMessage.errorKind = failure.kind
       currentAssistantMessage.error = failure.message
-      visibleError.value = currentAssistantMessage.error
+      setFeedback(conversationId, currentAssistantMessage.error)
     } finally {
       const replayState = replayStates.get(runId)
       if (replayState
@@ -292,9 +338,8 @@ export const useChatStore = defineStore('chat', () => {
         currentAssistantMessage.text = replayState.preservedText
       }
       replayStates.delete(runId)
-      activeRunId.value = undefined
-      isStopping.value = false
-      persistCurrentConversation()
+      activeRuns.delete(conversationId)
+      persistConversation(conversationId)
     }
     return true
   }
@@ -306,7 +351,22 @@ export const useChatStore = defineStore('chat', () => {
     const runId = crypto.randomUUID()
     const requestThreadId = threadId.value ?? runId
     threadId.value = requestThreadId
-    currentConversationId.value ??= requestThreadId
+    if (!currentConversationId.value) {
+      currentConversationId.value = requestThreadId
+      conversations.value.push({
+        id: requestThreadId,
+        title: text.slice(0, 40) || '新对话',
+        updatedAt: nextUpdatedAt(),
+        position: nextPosition(),
+        threadId: requestThreadId,
+        ...(pendingFolderId.value ? { folderId: pendingFolderId.value } : {}),
+        messages: messages.value,
+      })
+      pendingFolderId.value = undefined
+    }
+    const conversationId = currentConversationId.value
+    const conversation = conversations.value.find((item) => item.id === conversationId)
+    if (conversation) conversation.position = nextPosition()
     const userMessage: ChatMessage = {
       id: `${runId}:user`,
       role: 'user',
@@ -329,7 +389,7 @@ export const useChatStore = defineStore('chat', () => {
     persistCurrentConversation()
     const currentAssistantMessage = messages.value[messages.value.length - 1]
     if (!currentAssistantMessage) return false
-    return executeRun(currentAssistantMessage)
+    return executeRun(conversationId, currentAssistantMessage)
   }
 
   function canRetry(message: ChatMessage) {
@@ -342,30 +402,34 @@ export const useChatStore = defineStore('chat', () => {
 
   async function cancelActive() {
     const message = activeMessage.value
-    if (!message?.threadId || !isRunning.value || isStopping.value) return false
-    isStopping.value = true
-    visibleError.value = ''
-    visibleNotice.value = '正在请求停止当前回答。'
+    const conversationId = currentConversationId.value
+    const activeRun = conversationId ? activeRuns.get(conversationId) : undefined
+    if (!conversationId || !activeRun || !message?.threadId || activeRun.stopping) return false
+    activeRun.stopping = true
+    setFeedback(conversationId, '', '正在请求停止当前回答。')
     try {
       const response = await chatApi.cancel({ thread_id: message.threadId })
       if (!response.data.cancelled) {
-        isStopping.value = false
-        visibleNotice.value = ''
-        visibleError.value = '当前回答已经结束或不再可取消。'
+        activeRun.stopping = false
+        setFeedback(conversationId, '当前回答已经结束或不再可取消。')
         return false
       }
-      visibleNotice.value = '已发送停止请求，正在等待当前回答结束。'
+      setFeedback(conversationId, '', '已发送停止请求，正在等待当前回答结束。')
       return true
     } catch (error) {
-      isStopping.value = false
-      visibleNotice.value = ''
-      visibleError.value = error instanceof Error ? error.message : '停止当前回答失败。'
+      activeRun.stopping = false
+      setFeedback(
+        conversationId,
+        error instanceof Error ? error.message : '停止当前回答失败。',
+      )
       return false
     }
   }
 
   async function retry(runId: string) {
     if (isRunning.value) return false
+    const conversationId = currentConversationId.value
+    if (!conversationId) return false
     const message = messages.value.find((item) => item.role === 'assistant' && item.runId === runId)
     if (!message || !canRetry(message) || !message.threadId || !message.requestText) return false
 
@@ -379,43 +443,107 @@ export const useChatStore = defineStore('chat', () => {
     message.error = undefined
     message.errorKind = undefined
     persistCurrentConversation()
-    return executeRun(message)
+    return executeRun(conversationId, message)
   }
 
-  function newConversation() {
-    if (isRunning.value) return false
-    persistCurrentConversation()
+  function newConversation(folderId?: string) {
+    if (folderId && !folders.value.some((folder) => folder.id === folderId)) return false
     currentConversationId.value = undefined
     threadId.value = undefined
     messages.value = []
-    visibleError.value = ''
-    visibleNotice.value = ''
+    pendingFolderId.value = folderId
     saveHistory()
     return true
   }
 
   function selectConversation(id: string) {
-    if (isRunning.value || id === currentConversationId.value) return false
-    persistCurrentConversation()
     const conversation = conversations.value.find((item) => item.id === id)
     if (!conversation) return false
     currentConversationId.value = conversation.id
     threadId.value = conversation.threadId
     messages.value = conversation.messages
-    visibleError.value = ''
-    visibleNotice.value = ''
+    pendingFolderId.value = undefined
     saveHistory()
     return true
   }
 
+  function deleteConversation(id: string) {
+    if (activeRuns.has(id)) return false
+    const index = conversations.value.findIndex((item) => item.id === id)
+    if (index < 0) return false
+    conversations.value.splice(index, 1)
+    if (currentConversationId.value === id) {
+      const next = [...conversations.value].sort(compareRecentConversations)[0]
+      currentConversationId.value = next?.id
+      threadId.value = next?.threadId
+      messages.value = next?.messages ?? []
+    }
+    feedback.delete(id)
+    saveHistory()
+    return true
+  }
+
+  function createFolder(source: string) {
+    const name = source.trim()
+    if (!name) return false
+    folders.value.push({ id: crypto.randomUUID(), name: name.slice(0, 60), createdAt: new Date().toISOString() })
+    saveHistory()
+    return true
+  }
+
+  function deleteFolder(id: string) {
+    const index = folders.value.findIndex((folder) => folder.id === id)
+    if (index < 0) return false
+    folders.value.splice(index, 1)
+    for (const conversation of conversations.value) {
+      if (conversation.folderId === id) conversation.folderId = undefined
+    }
+    if (pendingFolderId.value === id) pendingFolderId.value = undefined
+    saveHistory()
+    return true
+  }
+
+  function moveConversationToFolder(conversationId: string, folderId?: string) {
+    const conversation = conversations.value.find((item) => item.id === conversationId)
+    if (!conversation || (folderId && !folders.value.some((folder) => folder.id === folderId))) return false
+    conversation.folderId = folderId
+    conversation.position = nextPosition()
+    saveHistory()
+    return true
+  }
+
+  function reorderConversation(conversationId: string, targetId: string, folderId?: string) {
+    const conversation = conversations.value.find((item) => item.id === conversationId)
+    const target = conversations.value.find((item) => item.id === targetId)
+    if (!conversation || !target || target.folderId !== folderId) return false
+    conversation.folderId = folderId
+    const ordered = conversationsInFolder(folderId).filter((item) => item.id !== conversationId)
+    const targetIndex = ordered.findIndex((item) => item.id === targetId)
+    if (targetIndex < 0) return false
+    ordered.splice(targetIndex, 0, conversation)
+    lastPosition = nextPosition() + ordered.length
+    ordered.forEach((item, index) => { item.position = lastPosition - index })
+    saveHistory()
+    return true
+  }
+
+  function conversationsInFolder(folderId?: string) {
+    return recentConversations.value.filter((conversation) => conversation.folderId === folderId)
+  }
+
+  function isConversationRunning(id: string) {
+    return activeRuns.has(id)
+  }
+
   function clearLocalHistory() {
-    if (isRunning.value) return false
+    if (hasRunningConversations.value) return false
     conversations.value = []
+    folders.value = []
     currentConversationId.value = undefined
     threadId.value = undefined
     messages.value = []
-    visibleError.value = ''
-    visibleNotice.value = ''
+    pendingFolderId.value = undefined
+    feedback.clear()
     clearChatHistory()
     return true
   }
@@ -428,11 +556,15 @@ export const useChatStore = defineStore('chat', () => {
     threadId,
     messages,
     recentConversations,
+    folders,
+    pendingFolderId,
     currentConversationId,
+    currentFolderId,
     activeRunId,
     visibleError,
     visibleNotice,
     isRunning,
+    hasRunningConversations,
     isStopping,
     canStop,
     send,
@@ -440,6 +572,13 @@ export const useChatStore = defineStore('chat', () => {
     retry,
     newConversation,
     selectConversation,
+    deleteConversation,
+    createFolder,
+    deleteFolder,
+    moveConversationToFolder,
+    reorderConversation,
+    conversationsInFolder,
+    isConversationRunning,
     clearLocalHistory,
     canRetry,
     failureLabel,

@@ -4,21 +4,29 @@ import { redactSecretText } from '@/utils/secretRedaction'
 export const CHAT_HISTORY_STORAGE_KEY = 'video-auto-annotation.chat-history'
 export const CHAT_HISTORY_VERSION = 1
 export const CHAT_HISTORY_LIMITS = {
-  conversations: 12,
   messagesPerConversation: 80,
 } as const
+
+export interface ChatFolder {
+  id: string
+  name: string
+  createdAt: string
+}
 
 export interface ChatConversation {
   id: string
   title: string
   updatedAt: string
+  position?: number
   threadId?: string
+  folderId?: string
   messages: ChatMessage[]
 }
 
 export interface ChatHistoryState {
   currentConversationId?: string
   conversations: ChatConversation[]
+  folders: ChatFolder[]
 }
 
 interface PersistedChatMessage {
@@ -37,7 +45,9 @@ interface PersistedChatConversation {
   id: string
   title: string
   updatedAt: string
+  position?: number
   threadId?: string
+  folderId?: string
   messages: PersistedChatMessage[]
 }
 
@@ -45,6 +55,7 @@ interface PersistedChatHistory {
   version: typeof CHAT_HISTORY_VERSION
   currentConversationId?: string
   conversations: PersistedChatConversation[]
+  folders?: ChatFolder[]
 }
 
 const MESSAGE_STATUSES = new Set<ChatMessageStatus>([
@@ -71,10 +82,12 @@ function optionalString(value: unknown) {
 }
 
 export function compareRecentConversations(
-  first: { updatedAt: string, id: string },
-  second: { updatedAt: string, id: string },
+  first: { updatedAt: string, id: string, position?: number },
+  second: { updatedAt: string, id: string, position?: number },
 ) {
-  return second.updatedAt.localeCompare(first.updatedAt) || first.id.localeCompare(second.id)
+  const firstPosition = Number.isFinite(first.position) ? first.position! : Date.parse(first.updatedAt)
+  const secondPosition = Number.isFinite(second.position) ? second.position! : Date.parse(second.updatedAt)
+  return secondPosition - firstPosition || first.id.localeCompare(second.id)
 }
 
 function redactPersistedText(text: string) {
@@ -118,7 +131,9 @@ function parseConversation(value: unknown): ChatConversation | undefined {
     || typeof value.title !== 'string'
     || typeof value.updatedAt !== 'string'
     || !Number.isFinite(Date.parse(value.updatedAt))
+    || (value.position !== undefined && (typeof value.position !== 'number' || !Number.isFinite(value.position)))
     || !optionalString(value.threadId)
+    || !optionalString(value.folderId)
     || !Array.isArray(value.messages)) return undefined
 
   const messages = value.messages.map(parseMessage)
@@ -127,9 +142,21 @@ function parseConversation(value: unknown): ChatConversation | undefined {
     id: value.id,
     title: value.title,
     updatedAt: value.updatedAt,
+    ...(typeof value.position === 'number' ? { position: value.position } : {}),
     messages: (messages as ChatMessage[]).slice(-CHAT_HISTORY_LIMITS.messagesPerConversation),
     ...(typeof value.threadId === 'string' ? { threadId: value.threadId } : {}),
+    ...(typeof value.folderId === 'string' ? { folderId: value.folderId } : {}),
   }
+}
+
+function parseFolder(value: unknown): ChatFolder | undefined {
+  if (!isRecord(value)
+    || typeof value.id !== 'string'
+    || typeof value.name !== 'string'
+    || !value.name.trim()
+    || typeof value.createdAt !== 'string'
+    || !Number.isFinite(Date.parse(value.createdAt))) return undefined
+  return { id: value.id, name: value.name, createdAt: value.createdAt }
 }
 
 function persistedMessage(message: ChatMessage): PersistedChatMessage {
@@ -146,50 +173,53 @@ function persistedMessage(message: ChatMessage): PersistedChatMessage {
   }
 }
 
-function boundedConversations(conversations: ChatConversation[]) {
-  return [...conversations]
-    .sort(compareRecentConversations)
-    .slice(0, CHAT_HISTORY_LIMITS.conversations)
-}
-
 export function loadChatHistory(storage: Storage = localStorage): ChatHistoryState {
   try {
     const raw = storage.getItem(CHAT_HISTORY_STORAGE_KEY)
-    if (!raw) return { conversations: [] }
+    if (!raw) return { conversations: [], folders: [] }
     const value = JSON.parse(raw) as unknown
     if (!isRecord(value)
       || value.version !== CHAT_HISTORY_VERSION
       || !optionalString(value.currentConversationId)
-      || !Array.isArray(value.conversations)) return { conversations: [] }
+      || !Array.isArray(value.conversations)
+      || (value.folders !== undefined && !Array.isArray(value.folders))) {
+      return { conversations: [], folders: [] }
+    }
 
     const conversations = value.conversations.map(parseConversation)
-    if (conversations.some((conversation) => conversation === undefined)) {
-      return { conversations: [] }
+    const folders = (value.folders ?? []).map(parseFolder)
+    if (conversations.some((conversation) => conversation === undefined)
+      || folders.some((folder) => folder === undefined)) {
+      return { conversations: [], folders: [] }
     }
-    const bounded = boundedConversations(conversations as ChatConversation[])
+    const restoredConversations = (conversations as ChatConversation[]).sort(compareRecentConversations)
     const currentConversationId = typeof value.currentConversationId === 'string'
-      && bounded.some((conversation) => conversation.id === value.currentConversationId)
+      && restoredConversations.some((conversation) => conversation.id === value.currentConversationId)
       ? value.currentConversationId
       : undefined
     return {
-      conversations: bounded,
+      conversations: restoredConversations,
+      folders: folders as ChatFolder[],
       ...(currentConversationId ? { currentConversationId } : {}),
     }
   } catch {
-    return { conversations: [] }
+    return { conversations: [], folders: [] }
   }
 }
 
 export function saveChatHistory(state: ChatHistoryState, storage: Storage = localStorage) {
   try {
-    const conversations = boundedConversations(state.conversations)
+    const conversations = [...state.conversations].sort(compareRecentConversations)
     const payload: PersistedChatHistory = {
       version: CHAT_HISTORY_VERSION,
+      folders: state.folders,
       conversations: conversations.map((conversation) => ({
         id: conversation.id,
         title: redactPersistedText(conversation.title),
         updatedAt: conversation.updatedAt,
+        ...(Number.isFinite(conversation.position) ? { position: conversation.position } : {}),
         ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
+        ...(conversation.folderId ? { folderId: conversation.folderId } : {}),
         messages: conversation.messages
           .slice(-CHAT_HISTORY_LIMITS.messagesPerConversation)
           .map(persistedMessage),

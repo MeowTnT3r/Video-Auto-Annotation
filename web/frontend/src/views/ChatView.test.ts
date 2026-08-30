@@ -363,7 +363,235 @@ describe('基础流式对话路由流程', () => {
     expect(localStorage.getItem(CHAT_HISTORY_STORAGE_KEY)).toBeNull()
   })
 
-  it('按稳定上限淘汰最旧会话与当前会话最旧消息', async () => {
+  it('选择历史对话不改变排序，发送新一轮后才将当前对话置顶', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      currentConversationId: 'conversation-newer',
+      conversations: [
+        {
+          id: 'conversation-newer',
+          title: '较新的对话',
+          updatedAt: '2026-08-18T09:00:00.000Z',
+          threadId: 'conversation-newer',
+          messages: [{
+            id: 'newer:user', role: 'user', text: '较新的对话', status: 'complete', runId: 'newer',
+          }],
+        },
+        {
+          id: 'conversation-older',
+          title: '较早的对话',
+          updatedAt: '2026-08-18T08:00:00.000Z',
+          threadId: 'conversation-older',
+          messages: [{
+            id: 'older:user', role: 'user', text: '较早的对话', status: 'complete', runId: 'older',
+          }],
+        },
+      ],
+    }))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completedResponse('conversation-older')))
+    const wrapper = await mountChat()
+
+    const older = wrapper.findAll('[data-testid="chat-history-item"]')
+      .find((item) => item.text().includes('较早的对话'))
+    await older!.trigger('click')
+
+    expect(wrapper.findAll('[data-testid="chat-history-item"]')[0]?.text()).toContain('较新的对话')
+    expect(wrapper.get('[data-testid="chat-history-item"][aria-current="true"]').text())
+      .toContain('较早的对话')
+
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+    await input.setValue('开始新一轮')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    expect(wrapper.findAll('[data-testid="chat-history-item"]')[0]?.text()).toContain('较早的对话')
+  })
+
+  it('允许通过拖拽手动调整同一区域内的对话顺序', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      conversations: ['甲', '乙', '丙'].map((title, index) => ({
+        id: `manual-${index}`,
+        title: `对话${title}`,
+        updatedAt: `2026-08-18T0${9 - index}:00:00.000Z`,
+        threadId: `manual-${index}`,
+        messages: [{
+          id: `manual-${index}:user`, role: 'user', text: `对话${title}`, status: 'complete', runId: `manual-${index}`,
+        }],
+      })),
+    }))
+    vi.stubGlobal('fetch', vi.fn())
+    const wrapper = await mountChat()
+    const items = wrapper.findAll('[data-testid="chat-history-item"]')
+
+    await items[2]!.trigger('dragstart', { dataTransfer: new DataTransfer() })
+    await items[0]!.trigger('drop', { dataTransfer: new DataTransfer() })
+
+    expect(wrapper.findAll('[data-testid="chat-history-item"]').map((item) => item.text()))
+      .toEqual(['对话丙', '对话甲', '对话乙'])
+  })
+
+  it('回答在后台生成时仍可新建、查看并继续其他对话', async () => {
+    vi.mocked(globalThis.crypto.randomUUID)
+      .mockReturnValueOnce(TEST_RUN_ID)
+      .mockReturnValueOnce('00000000-0000-4000-8000-000000000099')
+    let firstController!: ReadableStreamDefaultController<Uint8Array>
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) { firstController = controller },
+        }),
+      } as Response)
+      .mockResolvedValueOnce(completedResponse('background-second'))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = await mountChat()
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+
+    await input.setValue('后台运行的主题')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+
+    expect(wrapper.get('[data-testid="chat-new"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="chat-new"]').trigger('click')
+    expect(wrapper.text()).toContain('开始一轮对话')
+
+    await input.setValue('并行的新主题')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+
+    const backgroundConversation = wrapper.findAll('[data-testid="chat-history-item"]')
+      .find((item) => item.text().includes('后台运行的主题'))
+    expect(backgroundConversation?.attributes('data-running')).toBe('true')
+    await backgroundConversation!.trigger('click')
+    expect(wrapper.get('[data-testid="user-message"]').text()).toContain('后台运行的主题')
+
+    firstController.enqueue(encodeSseEvent(1, 'final_answer', {
+      run_id: TEST_RUN_ID,
+      text: '后台回答完成',
+    }))
+    firstController.enqueue(encodeSseEvent(2, 'done', {}))
+    firstController.close()
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="assistant-message"]').text())
+      .toContain('后台回答完成'))
+  })
+
+  it('可以只删除一个对话而不影响其他历史', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      currentConversationId: 'keep-thread',
+      conversations: [
+        {
+          id: 'keep-thread', title: '保留对话', updatedAt: '2026-08-18T09:00:00.000Z',
+          threadId: 'keep-thread', messages: [{
+            id: 'keep:user', role: 'user', text: '保留对话', status: 'complete', runId: 'keep',
+          }],
+        },
+        {
+          id: 'delete-thread', title: '删除对话', updatedAt: '2026-08-18T08:00:00.000Z',
+          threadId: 'delete-thread', messages: [{
+            id: 'delete:user', role: 'user', text: '删除对话', status: 'complete', runId: 'delete',
+          }],
+        },
+      ],
+    }))
+    vi.stubGlobal('fetch', vi.fn())
+    const wrapper = await mountChat()
+
+    const deleteButton = wrapper.findAll('[data-testid="chat-delete-conversation"]')
+      .find((item) => item.attributes('aria-label')?.includes('：删除对话'))
+    await deleteButton!.trigger('click')
+
+    expect(wrapper.text()).toContain('删除对话')
+    expect(wrapper.get('[data-testid="chat-delete-confirm"]').text()).toContain('确认')
+    await wrapper.get('[data-testid="chat-delete-confirm"]').trigger('click')
+
+    expect(wrapper.text()).not.toContain('删除对话')
+    expect(wrapper.text()).toContain('保留对话')
+    expect(wrapper.get('[data-testid="user-message"]').text()).toContain('保留对话')
+  })
+
+  it('可新建项目文件夹并把历史对话拖入文件夹', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      currentConversationId: 'movable-thread',
+      conversations: [{
+        id: 'movable-thread', title: '待整理对话', updatedAt: '2026-08-18T09:00:00.000Z',
+        threadId: 'movable-thread', messages: [{
+          id: 'movable:user', role: 'user', text: '待整理对话', status: 'complete', runId: 'movable',
+        }],
+      }],
+    }))
+    vi.stubGlobal('fetch', vi.fn())
+    const wrapper = await mountChat()
+
+    await wrapper.get('[data-testid="chat-new-folder"]').trigger('click')
+    await wrapper.get('[data-testid="chat-folder-name"]').setValue('剪辑项目')
+    await wrapper.get('[data-testid="chat-create-folder"]').trigger('click')
+
+    const conversation = wrapper.get('[data-testid="chat-history-item"]')
+    expect(conversation.attributes('draggable')).toBe('true')
+    await conversation.trigger('dragstart', { dataTransfer: new DataTransfer() })
+    await wrapper.get('[data-testid="chat-folder"]').trigger('drop', { dataTransfer: new DataTransfer() })
+
+    expect(wrapper.get('[data-testid="chat-folder"]').text()).toContain('剪辑项目')
+    expect(wrapper.get('[data-testid="chat-folder"]').text()).toContain('待整理对话')
+  })
+
+  it('删除文件夹时保留其中的对话并移回未归档区', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      currentConversationId: 'folder-thread',
+      folders: [{ id: 'project-folder', name: '待删除项目', createdAt: '2026-08-18T08:00:00.000Z' }],
+      conversations: [{
+        id: 'folder-thread',
+        title: '文件夹内对话',
+        updatedAt: '2026-08-18T09:00:00.000Z',
+        threadId: 'folder-thread',
+        folderId: 'project-folder',
+        messages: [{
+          id: 'folder:user', role: 'user', text: '文件夹内对话', status: 'complete', runId: 'folder',
+        }],
+      }],
+    }))
+    vi.stubGlobal('fetch', vi.fn())
+    const wrapper = await mountChat()
+
+    expect(wrapper.get('[data-testid="chat-current-folder"]').text()).toContain('待删除项目')
+
+    await wrapper.get('[data-testid="chat-delete-folder"]').trigger('click')
+
+    expect(wrapper.find('[data-testid="chat-folder"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="chat-unfiled-conversations"]').text())
+      .toContain('文件夹内对话')
+    const stored = JSON.parse(localStorage.getItem(CHAT_HISTORY_STORAGE_KEY) ?? '{}')
+    expect(stored.folders).toEqual([])
+    expect(stored.conversations[0]).not.toHaveProperty('folderId')
+  })
+
+  it('可以从指定文件夹直接新建对话并持久化归属', async () => {
+    localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
+      version: CHAT_HISTORY_VERSION,
+      folders: [{ id: 'direct-folder', name: '纪录片项目', createdAt: '2026-08-18T08:00:00.000Z' }],
+      conversations: [],
+    }))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completedResponse(TEST_RUN_ID)))
+    const wrapper = await mountChat()
+
+    await wrapper.get('[data-testid="chat-new-conversation-in-folder"]').trigger('click')
+    expect(wrapper.get('[data-testid="chat-empty-heading"]').text()).toContain('纪录片项目')
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+    await input.setValue('文件夹中的新主题')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    expect(wrapper.get('[data-testid="chat-folder"]').text()).toContain('文件夹中的新主题')
+    const stored = JSON.parse(localStorage.getItem(CHAT_HISTORY_STORAGE_KEY) ?? '{}')
+    expect(stored.conversations[0]).toEqual(expect.objectContaining({ folderId: 'direct-folder' }))
+  })
+
+  it('保留全部对话历史，仅裁剪单个对话的最旧消息', async () => {
     const messages = Array.from({ length: CHAT_HISTORY_LIMITS.messagesPerConversation + 2 }, (_, index) => ({
       id: `bounded-${index}`,
       role: 'user',
@@ -371,12 +599,12 @@ describe('基础流式对话路由流程', () => {
       status: 'complete',
       runId: `run-${index}`,
     }))
-    const conversations = Array.from({ length: CHAT_HISTORY_LIMITS.conversations + 2 }, (_, index) => ({
+    const conversations = Array.from({ length: 30 }, (_, index) => ({
       id: `conversation-${index}`,
       title: `容量会话 ${index}`,
       updatedAt: `2026-08-${String(index + 1).padStart(2, '0')}T08:00:00.000Z`,
       threadId: `thread-${index}`,
-      messages: index === CHAT_HISTORY_LIMITS.conversations + 1
+      messages: index === 29
         ? messages
         : [{
             id: `message-${index}`,
@@ -386,7 +614,7 @@ describe('基础流式对话路由流程', () => {
             runId: `run-${index}`,
           }],
     }))
-    const currentConversationId = `conversation-${CHAT_HISTORY_LIMITS.conversations + 1}`
+    const currentConversationId = 'conversation-29'
     localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify({
       version: CHAT_HISTORY_VERSION,
       currentConversationId,
@@ -397,9 +625,9 @@ describe('基础流式对话路由流程', () => {
     const wrapper = await mountChat()
 
     const boundedHistory = wrapper.findAll('[data-testid="chat-history-item"]')
-    expect(boundedHistory).toHaveLength(CHAT_HISTORY_LIMITS.conversations)
-    expect(boundedHistory.map((item) => item.text())).not.toContain('容量会话 0')
-    expect(boundedHistory.map((item) => item.text())).not.toContain('容量会话 1')
+    expect(boundedHistory).toHaveLength(30)
+    expect(boundedHistory.map((item) => item.text())).toContain('容量会话 0')
+    expect(boundedHistory.map((item) => item.text())).toContain('容量会话 29')
     expect(wrapper.findAll('[data-testid="user-message"]'))
       .toHaveLength(CHAT_HISTORY_LIMITS.messagesPerConversation)
     expect(wrapper.text()).not.toContain('DROP-OLDEST')
