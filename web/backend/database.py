@@ -1,8 +1,10 @@
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from pathlib import Path
 import logging
 import os
+from typing import Any
 
 from src.video_agent.input_limits import (
     DEFAULT_TASK_MAX_WORKERS,
@@ -19,14 +21,44 @@ DB_PATH = Path(os.environ.get("VA_DB_PATH", str(DB_DIR / "video_annotation.db"))
 
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 SQLITE_BUSY_TIMEOUT_SECONDS = 5.0
+# P3.8 工单 03：busy_timeout 以毫秒落到每条连接的单一来源——主 engine 与
+# 向量/FTS 每操作新建的独立连接（knowledge/vector_store、fts_store）共用。
+SQLITE_BUSY_TIMEOUT_MS = int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000)
 
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
-    connect_args={
-        "check_same_thread": False,
-        "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
-    },
-)
+
+def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
+    """P3.8 工单 03：主 engine 每条新连接显式落定 busy_timeout 与 WAL。
+
+    必须先设 busy_timeout 再切 WAL：首次模式切换需要短暂独占锁，须有排队等待兜底。
+    WAL 是库文件级持久属性——新初始化的库与复制走的老库（回滚日志模式）都在首条
+    连接上落定，此后对已处于 WAL 的库为幂等 no-op。
+    """
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
+        cursor.execute("PRAGMA journal_mode = WAL")
+    finally:
+        cursor.close()
+
+
+def create_business_engine(database_url: str, **engine_kwargs: Any) -> Engine:
+    """创建业务库 engine：连接参数与 PRAGMA 注册集中于此，主 engine 与测试共用。"""
+    engine = create_engine(
+        database_url,
+        connect_args={
+            "check_same_thread": False,
+            "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+        },
+        **engine_kwargs,
+    )
+    # 内存库（sqlite://、sqlite:///:memory:）journal_mode 恒为 memory 且不可变更，
+    # 不注册 WAL，保持既有内存测试库行为不变。
+    if engine.url.database not in (None, "", ":memory:"):
+        event.listens_for(engine, "connect")(_apply_sqlite_pragmas)
+    return engine
+
+
+engine = create_business_engine(SQLALCHEMY_DATABASE_URL)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

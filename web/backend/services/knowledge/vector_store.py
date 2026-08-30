@@ -18,13 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Union, cast
 
-from ...database import SQLITE_BUSY_TIMEOUT_SECONDS
+from ...database import SQLITE_BUSY_TIMEOUT_MS
 
 logger = logging.getLogger(__name__)
-
-#: 每操作新建连接的显式 busy timeout（毫秒）：并发写下由 SQLite 排队等待
-#: 而非立即抛 database is locked（M3）
-_BUSY_TIMEOUT_MS = int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000)
 
 #: 向量粒度：视频级摘要向量 / 分段级向量
 GRANULARITY_VIDEO = "video"
@@ -51,7 +47,7 @@ def open_connection(db_path: Union[str, Path]) -> sqlite3.Connection:
     import sqlite_vec
 
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
-    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+    conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
