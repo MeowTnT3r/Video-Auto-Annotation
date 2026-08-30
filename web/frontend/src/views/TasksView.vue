@@ -75,10 +75,10 @@
           <n-button
             v-if="task.status === 'processing'"
             size="small"
-            :disabled="isTaskBusy(task.id)"
+            :disabled="isTaskBusy(task.id) || isCancelRequested(task.id)"
             @click="runLifecycleAction(task, 'cancel')"
           >
-            {{ taskAction(task.id) === 'cancel' ? '正在取消…' : '取消任务' }}
+            {{ taskAction(task.id) === 'cancel' ? '正在取消…' : isCancelRequested(task.id) ? '等待任务停止…' : '取消任务' }}
           </n-button>
           <n-button
             v-if="task.status === 'failed' || task.status === 'partial'"
@@ -201,12 +201,12 @@ import { formatDateTime, statusLabel } from '@/utils/presentation'
 
 type LifecycleAction = 'start' | 'cancel' | 'retry' | 'delete'
 type UserLifecycleAction = Exclude<LifecycleAction, 'delete'>
-type Feedback = { kind: 'success' | 'error'; text: string }
+type Feedback = { kind: 'success' | 'warning' | 'error'; text: string }
 type LifecycleDefinition = {
   run: (taskId: number) => Promise<void>
   success: string
   failure: string
-  nextStatus: Task['status']
+  nextStatus?: Task['status']
 }
 
 const router = useRouter()
@@ -216,6 +216,7 @@ const loadingTasks = ref(false)
 const listError = ref('')
 const pageFeedback = ref('')
 const activeActions = ref<Record<number, LifecycleAction | undefined>>({})
+const cancelRequestedTasks = ref<Record<number, boolean>>({})
 const taskFeedback = ref<Record<number, Feedback>>({})
 const createPanelOpen = ref(false)
 const creating = ref(false)
@@ -243,9 +244,8 @@ const lifecycleDefinitions: Record<UserLifecycleAction, LifecycleDefinition> = {
   },
   cancel: {
     run: (taskId) => taskStore.cancelTask(taskId),
-    success: '取消请求已发送。',
+    success: '取消请求已发送，等待当前处理安全停止。',
     failure: '取消任务失败，请重试。',
-    nextStatus: 'cancelled',
   },
   retry: {
     run: (taskId) => taskStore.retryTask(taskId),
@@ -262,6 +262,10 @@ function progressPercent(task: Task) {
 
 function isTaskBusy(taskId: number) {
   return Boolean(activeActions.value[taskId])
+}
+
+function isCancelRequested(taskId: number) {
+  return Boolean(cancelRequestedTasks.value[taskId])
 }
 
 function taskAction(taskId: number) {
@@ -461,6 +465,10 @@ async function loadTasks() {
   listError.value = ''
   try {
     await taskStore.fetchTasks()
+    const processingIds = new Set(taskStore.tasks.filter((item) => item.status === 'processing').map((item) => item.id))
+    for (const id of Object.keys(cancelRequestedTasks.value)) {
+      if (!processingIds.has(Number(id))) delete cancelRequestedTasks.value[Number(id)]
+    }
   } catch (error: unknown) {
     listError.value = apiErrorInfo(error, '无法读取任务，请检查后端连接后重试。').message
   } finally {
@@ -475,9 +483,18 @@ async function runLifecycleAction(task: Task, action: UserLifecycleAction) {
   delete taskFeedback.value[task.id]
   try {
     await definition.run(task.id)
-    taskStore.updateTaskInList({ id: task.id, status: definition.nextStatus })
+    if (definition.nextStatus !== undefined) {
+      taskStore.updateTaskInList({ id: task.id, status: definition.nextStatus })
+    }
+    if (action === 'cancel') {
+      // The backend only reports the request; the real `cancelled` status has
+      // to arrive from an authoritative read, never from an optimistic set.
+      cancelRequestedTasks.value[task.id] = true
+    } else {
+      delete cancelRequestedTasks.value[task.id]
+    }
     taskFeedback.value[task.id] = {
-      kind: 'success',
+      kind: action === 'cancel' ? 'warning' : 'success',
       text: definition.success,
     }
   } catch (error: unknown) {

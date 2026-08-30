@@ -1,4 +1,4 @@
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, toValue, type MaybeRefOrGetter } from 'vue'
 
 import type { TaskStatus, WsProgressData } from '@/types'
 
@@ -34,7 +34,7 @@ export function parseTaskProgressData(value: unknown): WsProgressData | null {
   return value as unknown as WsProgressData
 }
 
-export function useTaskProgressSocket(taskId: number) {
+export function useTaskProgressSocket(taskId: MaybeRefOrGetter<number>) {
   const connectionState = ref<TaskProgressConnectionState>('idle')
   const lastData = ref<WsProgressData | null>(null)
   const reconnectAttempt = ref(0)
@@ -82,7 +82,7 @@ export function useTaskProgressSocket(taskId: number) {
 
     connectionState.value = isReconnect ? 'reconnecting' : 'connecting'
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const activeSocket = new WebSocket(`${protocol}//${location.host}/api/ws/progress/${taskId}`)
+    const activeSocket = new WebSocket(`${protocol}//${location.host}/api/ws/progress/${toValue(taskId)}`)
     socket = activeSocket
 
     activeSocket.onopen = () => {
@@ -134,6 +134,9 @@ export function useTaskProgressSocket(taskId: number) {
     const activeSocket = socket
     socket = null
     connectionState.value = 'idle'
+    reconnectAttempt.value = 0
+    hasReconnected.value = false
+    connectedBefore = false
     activeSocket?.close()
   }
 

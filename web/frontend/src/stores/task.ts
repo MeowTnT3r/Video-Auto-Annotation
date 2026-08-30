@@ -20,13 +20,17 @@ export const useTaskStore = defineStore('task', () => {
     }
   }
 
+  let fetchTaskSeq = 0
+
   async function fetchTask(id: number) {
     loading.value = true
+    const seq = ++fetchTaskSeq
     try {
       const { data } = await tasksApi.get(id)
+      if (seq !== fetchTaskSeq) return
       currentTask.value = data
     } finally {
-      loading.value = false
+      if (seq === fetchTaskSeq) loading.value = false
     }
   }
 
@@ -49,9 +53,9 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   async function cancelTask(id: number) {
+    // The backend keeps the task `processing` until the worker observes the
+    // cancel flag; the real `cancelled` status must come from a later read.
     await tasksApi.cancel(id)
-    const task = tasks.value.find((t) => t.id === id)
-    if (task) task.status = 'cancelled'
   }
 
   async function retryTask(id: number) {

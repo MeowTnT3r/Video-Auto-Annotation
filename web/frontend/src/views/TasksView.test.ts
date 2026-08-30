@@ -284,6 +284,43 @@ describe('任务列表与创建流程', () => {
     wrapper.unmount()
   })
 
+  it('取消请求发送后列表保持真实处理中状态并进入等待停止，不乐观置为已取消', async () => {
+    let resolveCancel!: (value: Awaited<ReturnType<typeof tasksApi.cancel>>) => void
+    const pending = new Promise<Awaited<ReturnType<typeof tasksApi.cancel>>>((resolve) => { resolveCancel = resolve })
+    const cancel = vi.spyOn(tasksApi, 'cancel').mockReturnValue(pending)
+    const processingTask = task(31, 'processing')
+    vi.mocked(tasksApi.list).mockResolvedValue({
+      data: { tasks: [processingTask], total: 1 },
+    } as unknown as Awaited<ReturnType<typeof tasksApi.list>>)
+    const { wrapper } = await mountTasks([processingTask])
+
+    const cancelButton = wrapper.findAll('button').find((button) => button.text().includes('取消任务'))!
+    await cancelButton.trigger('click')
+    await cancelButton.trigger('click')
+    expect(cancel).toHaveBeenCalledTimes(1)
+
+    resolveCancel({ data: { message: 'cancellation requested', success: true } } as unknown as Awaited<ReturnType<typeof tasksApi.cancel>>)
+    await flushPromises()
+
+    const row = wrapper.get('[data-testid="task-row"]')
+    expect(row.text()).toContain('处理中')
+    expect(row.text()).not.toContain('已取消')
+    expect(row.text()).toContain('等待任务停止…')
+    expect(row.text()).toContain('取消请求已发送')
+    const waitingButton = wrapper.findAll('button').find((button) => button.text().includes('等待任务停止'))!
+    expect(waitingButton.attributes('disabled')).toBeDefined()
+
+    vi.mocked(tasksApi.list).mockResolvedValue({
+      data: { tasks: [task(31, 'cancelled')], total: 1 },
+    } as unknown as Awaited<ReturnType<typeof tasksApi.list>>)
+    await wrapper.findAll('button').find((button) => button.text().includes('刷新列表'))!.trigger('click')
+    await flushPromises()
+
+    const refreshedRow = wrapper.get('[data-testid="task-row"]')
+    expect(refreshedRow.text()).toContain('已取消')
+    expect(refreshedRow.text()).not.toContain('等待任务停止')
+  })
+
   it('任务页没有明显的自动可访问性违规', async () => {
     const { wrapper } = await mountTasks([])
     expect(await accessibilityViolationIds(wrapper.element)).toEqual([])

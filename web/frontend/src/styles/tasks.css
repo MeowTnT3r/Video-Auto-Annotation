@@ -39,6 +39,7 @@
 .task-delete-control:disabled { cursor: wait; opacity: .6; }
 .task-row__feedback { grid-column: 1 / -1; margin: -8px 0 0; padding: 9px 12px; border-radius: var(--radius-control); background: var(--color-surface-secondary); color: var(--color-text-secondary); font-size: 12px; }
 .task-row__feedback.is-success { border-left: 3px solid var(--color-success); }
+.task-row__feedback.is-warning { border-left: 3px solid var(--color-warning); }
 .task-row__feedback.is-error { border-left: 3px solid var(--color-error); }
 .task-dialog-overlay { position: fixed; inset: 0; z-index: var(--layer-overlay); display: grid; overflow-y: auto; place-items: center; padding: 24px; background: color-mix(in srgb, var(--color-canvas) 78%, transparent); }
 .task-dialog { width: min(100%, 680px); max-height: calc(100dvh - 48px); overflow-y: auto; border-radius: var(--radius-surface); background: var(--color-surface-primary); box-shadow: var(--shadow-overlay-medium); }

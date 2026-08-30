@@ -3,7 +3,7 @@
     <router-link class="task-detail-back" :to="{ name: 'Tasks' }">返回任务列表</router-link>
 
     <div v-if="initialLoading" class="task-detail-skeleton" aria-label="正在加载任务详情" />
-    <div v-else-if="loadError || !task" class="task-detail-state is-error" role="alert">
+    <div v-else-if="loadError || !effectiveTask" class="task-detail-state is-error" role="alert">
       <strong>任务详情加载失败</strong>
       <span>{{ loadError || '该任务可能已被删除。' }}</span>
       <n-button size="small" @click="loadTask">重试</n-button>
@@ -12,8 +12,8 @@
     <template v-else>
       <header class="task-detail-header">
         <div>
-          <p class="eyebrow">任务 #{{ task.id }}</p>
-          <h2 id="task-detail-heading">{{ task.name }}</h2>
+          <p class="eyebrow">任务 #{{ effectiveTask.id }}</p>
+          <h2 id="task-detail-heading">{{ effectiveTask.name }}</h2>
           <p>实时查看处理进度，并从产出记录继续复核关键帧与分段。</p>
         </div>
         <div class="task-detail-actions" aria-label="任务操作">
@@ -114,11 +114,11 @@
           <div><p class="eyebrow">执行配置</p><h3 id="task-information-heading">任务信息</h3></div>
         </div>
         <dl class="task-information-grid">
-          <div><dt>任务 ID</dt><dd>{{ task.id }}</dd></div>
-          <div><dt>并发数</dt><dd>{{ task.max_workers }}</dd></div>
-          <div><dt>创建时间</dt><dd>{{ formatDateTime(task.created_at) }}</dd></div>
-          <div><dt>开始时间</dt><dd>{{ formatDateTime(task.started_at) }}</dd></div>
-          <div><dt>完成时间</dt><dd>{{ formatDateTime(task.completed_at) }}</dd></div>
+          <div><dt>任务 ID</dt><dd>{{ effectiveTask.id }}</dd></div>
+          <div><dt>并发数</dt><dd>{{ effectiveTask.max_workers }}</dd></div>
+          <div><dt>创建时间</dt><dd>{{ formatDateTime(effectiveTask.created_at) }}</dd></div>
+          <div><dt>开始时间</dt><dd>{{ formatDateTime(effectiveTask.started_at) }}</dd></div>
+          <div><dt>完成时间</dt><dd>{{ formatDateTime(effectiveTask.completed_at) }}</dd></div>
         </dl>
       </section>
 
@@ -185,7 +185,7 @@
 
 <script setup lang="ts">
 import { NButton } from 'naive-ui'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 
 import { annotationsApi } from '@/api'
@@ -203,10 +203,11 @@ type LiveTaskPatch = Partial<Pick<Task,
 
 const AUTHORITY_REFRESH_THROTTLE_MS = 2_000
 const terminalStatuses: TaskStatus[] = ['completed', 'failed', 'cancelled', 'partial']
+const props = defineProps<{ id: string }>()
 const route = useRoute()
 const router = useRouter()
 const taskStore = useTaskStore()
-const taskId = Number(route.params.id)
+const taskId = computed(() => Number(props.id))
 const initialLoading = ref(true)
 const refreshing = ref(false)
 const loadError = ref('')
@@ -222,8 +223,8 @@ let liveRevision = 0
 let lastAuthorityRefreshAt = 0
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
-const task = computed(() => taskStore.currentTask?.id === taskId ? taskStore.currentTask : null)
-const effectiveTask = computed(() => ({ ...task.value!, ...livePatch.value }))
+const task = computed(() => taskStore.currentTask?.id === taskId.value ? taskStore.currentTask : null)
+const effectiveTask = computed<Task | null>(() => task.value ? { ...task.value, ...livePatch.value } : null)
 const videoFilter = computed<VideoFilter>(() => {
   const value = Array.isArray(route.query.video) ? route.query.video[0] : route.query.video
   return value === 'completed' || value === 'failed' || value === 'pending' ? value : 'all'
@@ -246,12 +247,16 @@ const progressPercentage = computed(() => {
   }
   if (Object.prototype.hasOwnProperty.call(livePatch.value, 'processed_videos')
     || Object.prototype.hasOwnProperty.call(livePatch.value, 'total_videos')) {
-    if (effectiveTask.value.total_videos <= 0) return 0
-    return clampProgress((effectiveTask.value.processed_videos / effectiveTask.value.total_videos) * 100)
+    const total = effectiveTask.value?.total_videos ?? 0
+    if (total <= 0) return 0
+    return clampProgress(((effectiveTask.value?.processed_videos ?? 0) / total) * 100)
   }
   return clampProgress(task.value?.progress ?? 0)
 })
-const currentVideoFallback = computed(() => terminalStatuses.includes(effectiveTask.value.status) ? '当前运行已结束' : '等待下一个视频')
+const currentVideoFallback = computed(() => {
+  const status = effectiveTask.value?.status
+  return status !== undefined && terminalStatuses.includes(status) ? '当前运行已结束' : '等待下一个视频'
+})
 
 const {
   connectionState,
@@ -267,7 +272,7 @@ const realtimeStatusText = computed(() => {
   if (connectionState.value === 'connected') return hasReconnected.value ? '实时连接已恢复' : '实时连接中'
   if (connectionState.value === 'reconnecting') return `实时连接已断开，正在重连（第 ${reconnectAttempt.value} 次）`
   if (connectionState.value === 'disconnected') return '实时连接已断开，请刷新详情后重试'
-  return effectiveTask.value.status === 'processing' ? '实时连接未启动' : '实时更新已结束'
+  return effectiveTask.value?.status === 'processing' ? '实时连接未启动' : '实时更新已结束'
 })
 
 function formatDuration(value: number | null) {
@@ -281,21 +286,27 @@ function clampProgress(value: number) {
 async function refreshAuthority(mode: 'initial' | 'manual' | 'scheduled') {
   if (refreshTimer !== undefined) clearTimeout(refreshTimer)
   refreshTimer = undefined
+  const requestedId = taskId.value
   const revisionAtStart = liveRevision
   if (mode === 'initial') initialLoading.value = true
   if (mode === 'manual') refreshing.value = true
   try {
-    await taskStore.fetchTask(taskId)
-    if (revisionAtStart === liveRevision) livePatch.value = {}
-    lastAuthorityRefreshAt = Date.now()
-    loadError.value = ''
+    await taskStore.fetchTask(requestedId)
   } catch (cause: unknown) {
+    if (taskId.value !== requestedId) return
     if (mode === 'initial') loadError.value = apiErrorMessage(cause, '无法读取该任务。')
     else actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '刷新任务详情失败，请稍后重试。') }
+    return
   } finally {
-    if (mode === 'initial') initialLoading.value = false
-    if (mode === 'manual') refreshing.value = false
+    if (taskId.value === requestedId) {
+      if (mode === 'initial') initialLoading.value = false
+      if (mode === 'manual') refreshing.value = false
+    }
   }
+  if (taskId.value !== requestedId) return
+  if (revisionAtStart === liveRevision) livePatch.value = {}
+  lastAuthorityRefreshAt = Date.now()
+  loadError.value = ''
 }
 
 function scheduleAuthorityRefresh() {
@@ -305,13 +316,17 @@ function scheduleAuthorityRefresh() {
 }
 
 async function loadTask() {
+  const requestedId = taskId.value
   await refreshAuthority('initial')
+  if (taskId.value !== requestedId) return
   if (task.value?.status === 'processing') connect()
 }
 
 async function manualRefresh() {
+  const requestedId = taskId.value
   await refreshAuthority('manual')
-  if (effectiveTask.value.status === 'processing') connect()
+  if (taskId.value !== requestedId) return
+  if (effectiveTask.value?.status === 'processing') connect()
 }
 
 function applyLivePatch(data: WsProgressData) {
@@ -326,11 +341,11 @@ function applyLivePatch(data: WsProgressData) {
   }
   liveRevision += 1
   livePatch.value = next
-  taskStore.updateTaskInList({ id: taskId, ...next })
+  taskStore.updateTaskInList({ id: taskId.value, ...next })
 }
 
 watch(wsProgress, (data) => {
-  if (!data || data.task_id !== taskId || !task.value) return
+  if (!data || data.task_id !== taskId.value || !task.value) return
   applyLivePatch(data)
   if (data.event === 'provider_fallback') {
     fallbackNotice.value = data.message || `${data.from_provider || '当前 Provider'} 已切换至 ${data.to_provider || '下一 Provider'}`
@@ -348,15 +363,17 @@ watch(wsProgress, (data) => {
 function setLiveStatus(status: TaskStatus) {
   liveRevision += 1
   livePatch.value = { ...livePatch.value, status }
-  taskStore.updateTaskInList({ id: taskId, status })
+  taskStore.updateTaskInList({ id: taskId.value, status })
 }
 
 async function handleStart() {
-  if (submittingAction.value || effectiveTask.value.status !== 'pending') return
+  if (submittingAction.value || effectiveTask.value?.status !== 'pending') return
   submittingAction.value = 'start'
   actionFeedback.value = null
+  const requestedId = taskId.value
   try {
-    await taskStore.startTask(taskId)
+    await taskStore.startTask(requestedId)
+    if (taskId.value !== requestedId) return
     setLiveStatus('processing')
     cancelRequested.value = false
     fallbackNotice.value = ''
@@ -364,33 +381,40 @@ async function handleStart() {
     connect()
     scheduleAuthorityRefresh()
   } catch (cause: unknown) {
+    if (taskId.value !== requestedId) return
     actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '启动任务失败。') }
   } finally {
-    submittingAction.value = null
+    if (taskId.value === requestedId) submittingAction.value = null
   }
 }
 
 async function handleCancel() {
-  if (submittingAction.value || cancelRequested.value || effectiveTask.value.status !== 'processing') return
+  if (submittingAction.value || cancelRequested.value || effectiveTask.value?.status !== 'processing') return
   submittingAction.value = 'cancel'
   actionFeedback.value = null
+  const requestedId = taskId.value
   try {
-    await taskStore.cancelTask(taskId)
+    await taskStore.cancelTask(requestedId)
+    if (taskId.value !== requestedId) return
     cancelRequested.value = true
     actionFeedback.value = { kind: 'warning', message: '任务取消请求已发送，等待当前处理安全停止。' }
   } catch (cause: unknown) {
+    if (taskId.value !== requestedId) return
     actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '取消任务失败。') }
   } finally {
-    submittingAction.value = null
+    if (taskId.value === requestedId) submittingAction.value = null
   }
 }
 
 async function handleRetry() {
-  if (submittingAction.value || !['failed', 'partial'].includes(effectiveTask.value.status)) return
+  if (submittingAction.value || !effectiveTask.value) return
+  if (!['failed', 'partial'].includes(effectiveTask.value.status)) return
   submittingAction.value = 'retry'
   actionFeedback.value = null
+  const requestedId = taskId.value
   try {
-    await taskStore.retryTask(taskId)
+    await taskStore.retryTask(requestedId)
+    if (taskId.value !== requestedId) return
     setLiveStatus('processing')
     cancelRequested.value = false
     fallbackNotice.value = ''
@@ -399,28 +423,34 @@ async function handleRetry() {
     connect()
     scheduleAuthorityRefresh()
   } catch (cause: unknown) {
+    if (taskId.value !== requestedId) return
     actionFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '重试任务失败。') }
   } finally {
-    submittingAction.value = null
+    if (taskId.value === requestedId) submittingAction.value = null
   }
 }
 
 async function handleDownload() {
   if (downloading.value) return
   downloading.value = true
+  const requestedId = taskId.value
   downloadFeedback.value = { kind: 'progress', message: '正在生成任务标注数据，请稍候。' }
   try {
-    const response = await annotationsApi.download(taskId)
+    const response = await annotationsApi.download(requestedId)
     const blob = new Blob([response.data], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `annotations_task_${taskId}.json`
+    anchor.download = `annotations_task_${requestedId}.json`
     anchor.click()
     URL.revokeObjectURL(url)
-    downloadFeedback.value = { kind: 'success', message: '下载已开始，请在浏览器下载列表中查看。' }
+    if (taskId.value === requestedId) {
+      downloadFeedback.value = { kind: 'success', message: '下载已开始，请在浏览器下载列表中查看。' }
+    }
   } catch (cause: unknown) {
-    downloadFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '下载任务标注数据失败。') }
+    if (taskId.value === requestedId) {
+      downloadFeedback.value = { kind: 'error', message: apiErrorMessage(cause, '下载任务标注数据失败。') }
+    }
   } finally {
     downloading.value = false
   }
@@ -450,14 +480,36 @@ function annotationDetailTarget(annotationId: number): RouteLocationRaw {
     name: 'AnnotationDetail',
     params: { id: annotationId },
     query: {
-      fromTask: String(taskId),
+      fromTask: String(taskId.value),
       taskFilter: videoFilter.value,
       taskAnnotation: String(expandedAnnotationId.value ?? annotationId),
     },
   }
 }
 
-onMounted(loadTask)
+function resetForTaskChange() {
+  if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  liveRevision += 1
+  livePatch.value = {}
+  lastAuthorityRefreshAt = 0
+  initialLoading.value = true
+  refreshing.value = false
+  loadError.value = ''
+  submittingAction.value = null
+  cancelRequested.value = false
+  actionFeedback.value = null
+  downloadFeedback.value = null
+  fallbackNotice.value = ''
+  retryNotice.value = ''
+  stop()
+}
+
+watch(() => props.id, () => {
+  resetForTaskChange()
+  void loadTask()
+}, { immediate: true })
+
 onBeforeUnmount(() => {
   if (refreshTimer !== undefined) clearTimeout(refreshTimer)
   stop()

@@ -105,7 +105,7 @@ Promise<{ wrapper: VueWrapper; router: Router }> {
     history: createMemoryHistory(),
     routes: [
       { path: '/tasks', name: 'Tasks', component: { template: '<p>任务列表</p>' } },
-      { path: '/tasks/:id', name: 'TaskDetail', component: TaskDetailView },
+      { path: '/tasks/:id', name: 'TaskDetail', component: TaskDetailView, props: true },
       { path: '/annotations/:id', name: 'AnnotationDetail', component: { template: '<p>标注记录复核</p>' } },
     ],
   })
@@ -340,5 +340,49 @@ describe('任务实时详情与标注记录衔接', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="download-feedback"]').text()).toContain('下载服务暂不可用')
     expect(wrapper.text()).toContain('夜间巡检任务')
+  })
+
+  it('路由复用切换任务时重新拉取数据并切换实时通道', async () => {
+    vi.mocked(tasksApi.get)
+      .mockResolvedValueOnce({ data: taskDetail() } as Awaited<ReturnType<typeof tasksApi.get>>)
+      .mockResolvedValueOnce({ data: taskDetail('processing', { id: 9, name: '白天巡检任务' }) } as Awaited<ReturnType<typeof tasksApi.get>>)
+    const { wrapper, router } = await mountTaskDetail('/tasks/7')
+    const firstSocket = latestSocket()
+    firstSocket.open()
+    expect(wrapper.text()).toContain('夜间巡检任务')
+
+    await router.push('/tasks/9')
+    await flushPromises()
+
+    expect(tasksApi.get).toHaveBeenLastCalledWith(9)
+    expect(wrapper.text()).toContain('白天巡检任务')
+    expect(wrapper.text()).not.toContain('夜间巡检任务')
+    expect(firstSocket.readyState).toBe(DeterministicWebSocket.CLOSED)
+    expect(latestSocket().url).toContain('/api/ws/progress/9')
+
+    firstSocket.emit({ type: 'progress', task_id: 7, status: 'processing', processed_videos: 99, progress: 99 })
+    await nextTick()
+    expect(wrapper.get('[data-testid="task-statistics"]').text()).toContain('已处理1')
+    expect(wrapper.get('[data-testid="task-statistics"]').text()).not.toContain('已处理99')
+  })
+
+  it('切换任务后旧请求的迟到响应不会覆盖新任务视图', async () => {
+    let resolveStale!: (value: Awaited<ReturnType<typeof tasksApi.get>>) => void
+    const staleRequest = new Promise<Awaited<ReturnType<typeof tasksApi.get>>>((resolve) => { resolveStale = resolve })
+    vi.mocked(tasksApi.get)
+      .mockReturnValueOnce(staleRequest)
+      .mockResolvedValueOnce({ data: taskDetail('processing', { id: 9, name: '白天巡检任务' }) } as Awaited<ReturnType<typeof tasksApi.get>>)
+    const { wrapper, router } = await mountTaskDetail('/tasks/7')
+    expect(wrapper.find('.task-detail-skeleton').exists()).toBe(true)
+
+    await router.push('/tasks/9')
+    await flushPromises()
+    expect(wrapper.text()).toContain('白天巡检任务')
+
+    resolveStale({ data: taskDetail() } as Awaited<ReturnType<typeof tasksApi.get>>)
+    await flushPromises()
+    expect(wrapper.text()).toContain('白天巡检任务')
+    expect(wrapper.text()).not.toContain('夜间巡检任务')
+    expect(wrapper.get('[data-testid="task-lifecycle"]').text()).toContain('处理中')
   })
 })
