@@ -135,8 +135,8 @@ dmypy.json
 
 # Local project data and development documents
 /data/
-#/docs/
-#/.scratch/
+/docs/
+/.scratch/
 /AGENTS.md
 /CONTEXT.md
 /skills-lock.json
@@ -156,8 +156,5 @@ web/data/uploads/
 .codex-p2deps/
 .codex-p2deps312/
 
-# Generated artifacts and local caches (tracker keeps only markdown specs/issues)
+# Generated artifacts
 /output/
-/.scratch/hf-cache/
-/.scratch/pytest-*-basetemp/
-/.scratch/utc-wheelhouse*/
