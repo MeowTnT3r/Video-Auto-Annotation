@@ -23,6 +23,10 @@ from sqlalchemy.pool import StaticPool
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+# 原子写验收建立在真实 sqlite-vec + FTS5 同库之上（工单 02：fake store 不足以
+# 作为验收依据）；扩展不可用时整体跳过而非报错
+pytest.importorskip("sqlite_vec", reason="原子写验收依赖真实 sqlite-vec 扩展")
+
 from tests.test_knowledge_ingest_search import (
     FakeEmbedder,
     FakeFTSStore,
@@ -309,6 +313,94 @@ class TestLegacyPathWithoutSharedDbPath:
         assert outcome.status == INGEST_INDEXED
         assert len(service._vector_store.records) == 1
         assert len(service._fts_store.records) == 1
+
+
+class TestInvalidateAnnotationAtomic:
+    def test_invalidate_removes_index_and_flag_together(self, colocated):
+        """失效路径：删向量、删 FTS 行与置未入库同一事务；挂起编辑一并落盘。"""
+        make_service, factory, db_path = colocated
+        record_id = _seed_record(factory)
+        outcome, _ = _ingest(factory, make_service(), record_id)
+        assert outcome.status == INGEST_INDEXED
+        assert _vec_rows(db_path) and _fts_rows(db_path)
+
+        db = factory()
+        try:
+            live = db.get(VideoAnnotationRecord, record_id)
+            live.description = "编辑后的描述"  # 路由同型：编辑挂起在会话上
+            make_service().invalidate_annotation(db, live)
+            assert live.indexed is False
+        finally:
+            db.close()
+
+        # 全新连接观察：索引清空、未入库、挂起编辑已随失效路径提交
+        assert _vec_rows(db_path) == []
+        assert _fts_rows(db_path) == []
+        assert _indexed_flag(db_path, record_id) is False
+        with closing(sqlite3.connect(db_path)) as conn:
+            row = conn.execute(
+                "SELECT description FROM video_annotations WHERE id = ?", (record_id,)
+            ).fetchone()
+        assert row[0] == "编辑后的描述"
+
+    def test_invalidate_failure_keeps_complete_old_state(self, colocated):
+        """失效中途故障（真实删除执行后注入）：全新连接观察均为完整旧态。"""
+        make_service, factory, db_path = colocated
+        record_id = _seed_record(factory)
+        outcome, _ = _ingest(factory, make_service(), record_id)
+        assert outcome.status == INGEST_INDEXED
+        old_vec, old_fts = _vec_rows(db_path), _fts_rows(db_path)
+
+        service = make_service()
+        _inject_failure_after_real_call(
+            service, "_fts_store", "delete_annotation", FTSError("FTS 删除失败")
+        )
+        db = factory()
+        try:
+            live = db.get(VideoAnnotationRecord, record_id)
+            live.description = "编辑后的描述"
+            with pytest.raises(FTSError):
+                service.invalidate_annotation(db, live)
+        finally:
+            db.close()  # 会话上挂起的编辑随关闭回滚
+
+        assert _vec_rows(db_path) == old_vec
+        assert _fts_rows(db_path) == old_fts
+        assert _indexed_flag(db_path, record_id) is True
+        with closing(sqlite3.connect(db_path)) as conn:
+            row = conn.execute(
+                "SELECT description FROM video_annotations WHERE id = ?", (record_id,)
+            ).fetchone()
+        assert row[0] == "旧内容车辆驶入"
+
+    def test_invalidate_legacy_path_keeps_self_managed_commits(self, memory_db):
+        """未配置 sqlite_db_path（假存储形态）的失效沿用既有自管提交路径。"""
+        service = KnowledgeService(FakeEmbedder(), FakeVectorStore(), FakeFTSStore())
+        db = memory_db()
+        try:
+            task = Task(name="legacy-invalidate", total_videos=1)
+            db.add(task)
+            db.commit()
+            db.refresh(task)
+            record = VideoAnnotationRecord(
+                task_id=task.id,
+                file_path="/tmp/v.mp4",
+                file_name="v.mp4",
+                status="completed",
+                description="夜间有车辆经过",
+                tags=[],
+            )
+            db.add(record)
+            db.commit()
+            db.refresh(record)
+            service.ingest_annotation(db, record)
+            assert len(service._vector_store.records) == 1
+            service.invalidate_annotation(db, record)
+            assert record.indexed is False
+            assert service._vector_store.records == []
+            assert service._fts_store.records == []
+        finally:
+            db.close()
 
 
 @pytest.fixture
