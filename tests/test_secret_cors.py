@@ -498,8 +498,8 @@ class TestCreatePresetsEncrypted:
 
 
 class TestPlaintextMigration:
-    def test_legacy_plaintext_preset_migrated_to_ciphertext(self, isolated_app):
-        """存量明文 preset 在读取路径上自动加密转换，转换后旧明文不可再被读出。"""
+    def test_read_paths_do_not_rewrite_plaintext_preset(self, isolated_app):
+        """L7：读取路径（含连通性测试）纯读——存量明文原样返回，不加密回写。"""
         app, session_factory = isolated_app
         with TestClient(app) as client:
             _setup_fake_provider(
@@ -517,7 +517,7 @@ class TestPlaintextMigration:
             assert resp.json()["success"] is True
 
             raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
-            assert "legacy-plaintext-key" not in raw, "转换后旧明文不可再被读出"
+            assert "legacy-plaintext-key" in raw, "读取路径不得回写加密存量明文"
 
             db = session_factory()
             try:
@@ -525,6 +525,37 @@ class TestPlaintextMigration:
             finally:
                 db.close()
             assert presets[0]["api_key"] == "legacy-plaintext-key"
+
+    def test_explicit_upgrade_path_migrates_plaintext_preset(self, isolated_app):
+        """L7：明文→密文迁移收敛到显式升级路径 ensure_secrets_encrypted。"""
+        app, session_factory = isolated_app
+        with TestClient(app):
+            # 启动迁移完成后才写入明文 preset，确保迁移由显式调用触发
+            _setup_fake_provider(
+                session_factory,
+                {
+                    "name": "legacy-p",
+                    "type": "fake_web",
+                    "api_key": "legacy-plaintext-key",
+                    "model": "legacy-model",
+                },
+            )
+
+            db = session_factory()
+            try:
+                pr.ensure_secrets_encrypted(db)
+            finally:
+                db.close()
+
+        raw = _get_setting_raw(session_factory, pr.SETTING_KEY_PROVIDER_PRESETS)
+        assert "legacy-plaintext-key" not in raw, "升级路径迁移后旧明文不可再被读出"
+
+        db = session_factory()
+        try:
+            presets = pr.get_presets(db)
+        finally:
+            db.close()
+        assert presets[0]["api_key"] == "legacy-plaintext-key"
 
     def test_startup_migrates_legacy_plaintext_rows(self, isolated_app, monkeypatch):
         """启动迁移路径：存量明文 preset / 旧 api_key 行均被加密转换。"""

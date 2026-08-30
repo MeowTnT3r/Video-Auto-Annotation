@@ -180,9 +180,7 @@ def _normalize_presets_value(value: str, db: Session) -> str:
         return value
     existing_unreadable = False
     try:
-        existing_presets = [
-            p for p in get_presets(db, commit_migrations=False) if isinstance(p, dict)
-        ]
+        existing_presets = [p for p in get_presets(db) if isinstance(p, dict)]
         existing = {p.get("name"): p for p in existing_presets if isinstance(p.get("name"), str)}
     except ProviderConfigError as e:
         logger.warning(
@@ -250,7 +248,7 @@ def _write_provider_setting_transaction(key: str, value: str, db: Session) -> Se
             normalized = _normalize_presets_value(value, db)
             presets = json.loads(normalized)
         else:
-            presets = get_presets(db, commit_migrations=False)
+            presets = get_presets(db)
             if key == SETTING_KEY_CURRENT_PROVIDER:
                 current_provider = value
             else:

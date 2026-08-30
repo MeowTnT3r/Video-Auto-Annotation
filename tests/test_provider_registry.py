@@ -388,5 +388,58 @@ class TestProviderConfigService:
             pr.get_fallback_chain(db_session)
 
 
+class TestPresetReadPurity:
+    """工单 12 / L7：get_presets 读取路径不带迁移写回与 commit 副作用。"""
+
+    def test_get_presets_returns_plaintext_without_write_back_or_commit(self, db_session):
+        from sqlalchemy import select
+
+        _write_setting(
+            db_session,
+            pr.SETTING_KEY_PROVIDER_PRESETS,
+            json.dumps([{"name": "p", "type": "openai_compatible", "api_key": "plain-key"}]),
+        )
+        pending = Setting(key="pending-row", value="uncommitted", encrypted=False)
+        db_session.add(pending)
+
+        presets = pr.get_presets(db_session)
+
+        assert presets[0]["api_key"] == "plain-key"
+
+        # getter 未提交调用方未决事务：回滚后未决行消失
+        db_session.rollback()
+        assert (
+            db_session.execute(
+                select(Setting).where(Setting.key == "pending-row")
+            ).scalar_one_or_none()
+            is None
+        )
+
+        # 存量明文未被加密回写
+        raw = db_session.execute(
+            select(Setting.value).where(Setting.key == pr.SETTING_KEY_PROVIDER_PRESETS)
+        ).scalar_one()
+        assert "plain-key" in raw
+
+    def test_ensure_secrets_encrypted_migrates_plaintext_preset(self, db_session):
+        from sqlalchemy import select
+
+        _write_setting(
+            db_session,
+            pr.SETTING_KEY_PROVIDER_PRESETS,
+            json.dumps(
+                [{"name": "p", "type": "openai_compatible", "api_key": "plain-migrate-key"}]
+            ),
+        )
+
+        pr.ensure_secrets_encrypted(db_session)
+
+        raw = db_session.execute(
+            select(Setting.value).where(Setting.key == pr.SETTING_KEY_PROVIDER_PRESETS)
+        ).scalar_one()
+        assert "plain-migrate-key" not in raw
+        assert pr.get_presets(db_session)[0]["api_key"] == "plain-migrate-key"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

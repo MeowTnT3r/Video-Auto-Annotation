@@ -234,7 +234,7 @@ def test_production_provider_settings_and_agent_exception_paths_are_redacted(
             f"api_key={provider_secret} model=provider/vision"
         )
 
-    def fail_existing_presets(_db, *, commit_migrations=True):
+    def fail_existing_presets(_db):
         raise ProviderConfigError(f"token={settings_secret} setting=provider_presets")
 
     def fail_agent_tool():

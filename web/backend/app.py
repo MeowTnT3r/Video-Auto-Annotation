@@ -347,6 +347,7 @@ async def readiness_check(request: Request):
 
 
 def _readiness_response(target_app: FastAPI) -> JSONResponse:
+    # component_statuses 由 lifespan 管理，此处只读覆盖本地副本，不写回共享状态。
     components: ComponentStatuses = dict(target_app.state.component_statuses)
     if _provider_configuration_is_ready():
         components["provider_configuration"] = component_state("ready", required=True)
@@ -354,9 +355,6 @@ def _readiness_response(target_app: FastAPI) -> JSONResponse:
         components["provider_configuration"] = component_state(
             "unavailable", required=True, reason=PROVIDER_CONFIGURATION_UNAVAILABLE
         )
-    target_app.state.component_statuses["provider_configuration"] = components[
-        "provider_configuration"
-    ]
     status = readiness_status(components)
     return JSONResponse(
         status_code=503 if status == "not_ready" else 200,

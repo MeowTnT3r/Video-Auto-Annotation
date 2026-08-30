@@ -133,7 +133,13 @@ class UnavailableAgentService:
 
 
 class DisconnectAwareStreamingResponse(StreamingResponse):
-    """Signal a detached run producer whenever delivery ends or disconnects."""
+    """Signal a detached run producer whenever delivery ends or disconnects.
+
+    断连语义（有意取舍）：断连只停止事件投递，不取消生成。脱离的生产者会继续跑到完成，
+    并把完整事件序列写入 replay store，客户端可凭 Last-Event-ID 重连取回终态答案。
+    代价：断连后模型继续生成，token 继续消耗；如需真正停止，必须显式调用
+    /api/chat/cancel。
+    """
 
     def __init__(self, *args, disconnected: Event, **kwargs) -> None:
         self._disconnected = disconnected
@@ -270,7 +276,12 @@ def chat(
     replays: ChatRunReplayStore = Depends(get_chat_run_replay_store),
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ):
-    """Stream one graph reply as replayable, ordered SSE events."""
+    """Stream one graph reply as replayable, ordered SSE events.
+
+    断连语义（有意取舍）：客户端断连只停止 SSE 投递，不取消运行；生成继续跑到完成并
+    写入 replay store，token 继续消耗，客户端可凭 Last-Event-ID 重连取回终态答案。
+    如需真正停止，必须显式调用 /api/chat/cancel。
+    """
     thread_id = request.thread_id or str(uuid4())
     run_id = str(request.run_id or uuid4())
 

@@ -240,6 +240,25 @@ def test_invalid_provider_configuration_rejects_readiness_but_not_liveness(
     }
 
 
+def test_readiness_request_does_not_mutate_shared_component_statuses(
+    isolated_app,
+) -> None:
+    """The readiness endpoint overrides only its local copy; lifespan owns shared state."""
+    isolated, _factory = isolated_app
+    sentinel = {"status": "initializing", "required": True}
+
+    with TestClient(isolated) as client:
+        isolated.state.component_statuses["provider_configuration"] = sentinel
+        ready = client.get("/api/health/ready")
+
+    assert ready.status_code == 200
+    assert ready.json()["components"]["provider_configuration"] == {
+        "status": "ready",
+        "required": True,
+    }
+    assert isolated.state.component_statuses["provider_configuration"] is sentinel
+
+
 def test_optional_component_recovers_on_the_next_startup(
     isolated_app,
     monkeypatch: pytest.MonkeyPatch,

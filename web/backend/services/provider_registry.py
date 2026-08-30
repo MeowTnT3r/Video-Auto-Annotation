@@ -137,7 +137,7 @@ def save_provider_configuration(
 
 def validate_stored_provider_configuration(db: Session) -> None:
     """从 Setting 表读取并纯本地校验权威配置，不迁移或调用 Provider。"""
-    presets = get_presets(db, commit_migrations=False, migrate_plaintext=False)
+    presets = get_presets(db)
     current_provider = get_current_provider_name(db) or ""
     fallback_chain = get_fallback_chain(db)
     validate_provider_configuration(presets, current_provider, fallback_chain)
@@ -173,26 +173,19 @@ def _set_setting_value(db: Session, key: str, value: str, encrypted: bool = Fals
 
 def get_presets(
     db: Session,
-    *,
-    commit_migrations: bool = True,
-    migrate_plaintext: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     读取 Provider 预置清单；设置键不存在时返回空列表，malformed 数据抛错。
 
-    api_key 以密文持久化（工单 03）：读取时解密还原供 Provider 实例化使用；
-    存量明文在此路径上自动加密转换，转换后旧明文不再可读。
+    api_key 以密文持久化（工单 03）：读取时解密还原供 Provider 实例化使用。
+    纯读路径（工单 12 / L7）：不回写、不提交调用方事务；存量明文原样返回，
+    明文→密文的迁移收敛到显式升级路径 ``ensure_secrets_encrypted``。
 
     Raises:
         ProviderConfigError: JSON/结构非法，或密钥文件缺失、解密失败。
     """
     presets = _load_preset_structure(db)
-    return _decrypt_preset_keys(
-        db,
-        presets,
-        commit_migrations=commit_migrations,
-        migrate_plaintext=migrate_plaintext,
-    )
+    return _decrypt_preset_keys(presets)
 
 
 def _load_preset_structure(db: Session) -> List[Any]:
@@ -209,18 +202,10 @@ def _load_preset_structure(db: Session) -> List[Any]:
     return presets
 
 
-def _decrypt_preset_keys(
-    db: Session,
-    presets: List[Any],
-    *,
-    commit_migrations: bool = True,
-    migrate_plaintext: bool = True,
-) -> List[Dict[str, Any]]:
-    """解密 preset 中所有敏感字段；存量明文顺手加密回写。"""
-    migrated = False
+def _decrypt_preset_keys(presets: List[Any]) -> List[Dict[str, Any]]:
+    """解密 preset 中所有敏感字段；纯解密，不回写不提交。"""
 
     def decrypt_value(value: object, field: str = "") -> object:
-        nonlocal migrated
         if is_sensitive_field(field):
             if not isinstance(value, str):
                 raise ProviderConfigError(f"Sensitive field '{field}' must be a string")
@@ -231,7 +216,6 @@ def _decrypt_preset_keys(
                     return secret_store.decrypt_secret(value)
             except secret_store.SecretStoreError as e:
                 raise ProviderConfigError(str(e)) from e
-            migrated = migrate_plaintext
             return value
         if isinstance(value, dict):
             return {key: decrypt_value(item, str(key)) for key, item in value.items()}
@@ -239,13 +223,30 @@ def _decrypt_preset_keys(
             return [decrypt_value(item) for item in value]
         return value
 
-    result = cast(List[Dict[str, Any]], [decrypt_value(preset) for preset in presets])
-    if migrated:
-        save_presets(db, result)
-        if commit_migrations:
-            db.commit()
-        logger.info("Migrated plaintext provider credential field(s) to encrypted storage")
-    return result
+    return cast(List[Dict[str, Any]], [decrypt_value(preset) for preset in presets])
+
+
+def _has_plaintext_credentials(presets: List[Any]) -> bool:
+    """检测库中原始 preset 结构是否存在未加密的明文凭据字段。
+
+    入参必须是 ``_load_preset_structure`` 的原始存储值（密文以 "gAAAAA"
+    开头）；解密后的 preset 恒为明文，不能用于迁移判定。
+    """
+
+    def has_plaintext(value: object, field: str = "") -> bool:
+        if is_sensitive_field(field):
+            return (
+                isinstance(value, str)
+                and bool(value)
+                and not secret_store.looks_like_token(value)
+            )
+        if isinstance(value, dict):
+            return any(has_plaintext(item, str(key)) for key, item in value.items())
+        if isinstance(value, list):
+            return any(has_plaintext(item) for item in value)
+        return False
+
+    return any(has_plaintext(preset) for preset in presets)
 
 
 def save_presets(db: Session, presets: List[Dict[str, Any]]) -> None:
@@ -507,7 +508,8 @@ def ensure_secrets_encrypted(
     启动迁移路径（工单 03）：把存量明文密钥自动加密转换。
 
     - 旧设置键 api_key 的明文值加密回写
-    - provider_presets 中的明文 api_key 经 get_presets 的迁移路径加密回写
+    - provider_presets 中的明文凭据经纯读 + save_presets 加密回写
+      （显式升级路径，工单 12 / L7：读取路径自身不迁移）
 
     密钥文件缺失且库中已有密文时不做静默降级：记录明确错误，
     由具体使用点（连通性测试 / 任务执行）向用户报错并引导重填。
@@ -526,7 +528,13 @@ def ensure_secrets_encrypted(
                 raise ProviderConfigError(f"Failed to migrate legacy api_key: {e}") from e
             logger.error(f"Failed to migrate legacy api_key: {e}")
     try:
-        get_presets(db, commit_migrations=commit)
+        # 判定基于库中原始值（密文以 gAAAAA 开头）；解密后的值恒为明文，
+        # 不能作为迁移判定依据。
+        if _has_plaintext_credentials(_load_preset_structure(db)):
+            save_presets(db, get_presets(db))
+            if commit:
+                db.commit()
+            logger.info("Migrated plaintext provider credential field(s) to encrypted storage")
     except ProviderConfigError as e:
         if strict:
             raise
