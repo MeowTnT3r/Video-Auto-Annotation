@@ -18,6 +18,29 @@ class AIClientError(Exception):
     pass
 
 
+#: 不可重试的 API 状态码：认证失败(401)/付费配额(402)/权限不足(403)。
+#: 同一凭据重发该请求必然再次失败，重试只会空耗时。
+NON_RETRYABLE_STATUS_CODES = frozenset({401, 402, 403})
+
+#: 配额耗尽的错误标识（区别于可重试的限流 429）：OpenAI 兼容端点以
+#: insufficient_quota 上报计费配额耗尽，重发不会恢复。
+NON_RETRYABLE_ERROR_MARKERS = ("insufficient_quota",)
+
+
+def is_non_retryable_api_error(error: BaseException) -> bool:
+    """
+    判断 API 错误是否属于认证/权限/配额类不可重试错误。
+
+    不可重试错误在单 Provider 内重试次数为 0，立即进入降级链尝试下一个
+    Provider；超时/5xx/限流等可重试错误的重试语义与次数不受影响。
+    """
+    status_code = getattr(error, "status_code", None)
+    if isinstance(status_code, int) and status_code in NON_RETRYABLE_STATUS_CODES:
+        return True
+    message = str(error).lower()
+    return any(marker in message for marker in NON_RETRYABLE_ERROR_MARKERS)
+
+
 class AIClient:
     """
     AI 客户端 - 使用 OpenAI 兼容 API 调用视觉模型
@@ -168,11 +191,14 @@ class AIClient:
     ) -> Dict[str, Any]:
         """
         调用 API（带重试机制）
-        
+
+        认证/权限/配额类不可重试错误跳过重试立即抛出，由降级链切换
+        下一个 Provider（工单 M5）；超时/5xx/限流等可重试错误语义不变。
+
         Args:
             messages: 消息列表
             max_tokens: 最大生成 token 数
-            
+
         Returns:
             API 响应结果
         """
@@ -213,6 +239,13 @@ class AIClient:
             except APIError as e:
                 last_error = e
                 logger.error(f"API error (attempt {attempt}): {e}")
+                if is_non_retryable_api_error(e):
+                    # 认证/权限/配额类错误：同凭据重发必然再次失败，重试次数为 0，
+                    # 立即失败并由降级链切换下一个 Provider（工单 M5）
+                    raise AIClientError(
+                        f"Non-retryable API error "
+                        f"(HTTP {getattr(e, 'status_code', 'unknown')}): {e}"
+                    ) from e
                 if "rate_limit" in str(e).lower() and attempt < self.MAX_RETRIES:
                     time.sleep(self.RETRY_DELAY * attempt * 2)
                 elif attempt < self.MAX_RETRIES:
