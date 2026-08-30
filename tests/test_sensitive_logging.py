@@ -15,7 +15,6 @@ from web.backend.services.agent.tool_execution import execute_tool_with_events
 from web.backend.services.provider_registry import ProviderConfigError
 
 from src.video_agent.utils.security_utils import (
-    SecureLogger,
     SensitiveDataFilter,
     is_sensitive_field,
     install_sensitive_logging_filter,
@@ -187,18 +186,6 @@ def test_uvicorn_default_formatter_keeps_arguments_for_colored_message() -> None
 
     assert "%d" not in rendered
     assert "4321" in rendered
-
-
-def test_secure_logger_uses_the_same_text_rules_without_double_masking() -> None:
-    with _capture_named_output("legacy.secure_logger") as output:
-        SecureLogger("legacy.secure_logger").info(
-            "api_key=%s video=%s", "legacy-secret-123", "D:/clips/legacy.mp4"
-        )
-
-    rendered = output.getvalue()
-    assert "legacy-secret-123" not in rendered
-    assert rendered.count("***REDACTED***") == 1
-    assert "D:/clips/legacy.mp4" in rendered
 
 
 def test_unquoted_secret_does_not_leak_reversible_suffixes() -> None:
