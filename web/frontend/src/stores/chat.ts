@@ -116,6 +116,7 @@ export const useChatStore = defineStore('chat', () => {
   const pendingFolderId = ref<string>()
   const activeRuns = reactive(new Map<string, { runId: string, threadId: string, stopping: boolean }>())
   const feedback = reactive(new Map<string, { error: string, notice: string }>())
+  const persistenceFailed = ref(false)
   const activeRunId = computed(() => currentConversationId.value
     ? activeRuns.get(currentConversationId.value)?.runId
     : undefined)
@@ -164,11 +165,12 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function saveHistory() {
-    saveChatHistory({
+    const saved = saveChatHistory({
       currentConversationId: currentConversationId.value,
       conversations: conversations.value,
       folders: folders.value,
     })
+    persistenceFailed.value = !saved
   }
 
   function nextPosition() {
@@ -544,6 +546,7 @@ export const useChatStore = defineStore('chat', () => {
     messages.value = []
     pendingFolderId.value = undefined
     feedback.clear()
+    persistenceFailed.value = false
     clearChatHistory()
     return true
   }
@@ -563,6 +566,7 @@ export const useChatStore = defineStore('chat', () => {
     activeRunId,
     visibleError,
     visibleNotice,
+    persistenceFailed,
     isRunning,
     hasRunningConversations,
     isStopping,

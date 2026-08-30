@@ -58,6 +58,34 @@ interface PersistedChatHistory {
   folders?: ChatFolder[]
 }
 
+interface PersistedEnvelope {
+  version: typeof CHAT_HISTORY_VERSION
+  conversations: unknown[]
+  currentConversationId?: unknown
+  folders?: unknown
+}
+
+/**
+ * 解析持久化载荷的信封（JSON + 版本 + conversations 数组）。
+ * 返回 undefined 表示整包不可读：坏 JSON、版本不符或结构缺失。
+ */
+function decodePersistedEnvelope(raw: string): PersistedEnvelope | undefined {
+  try {
+    const value = JSON.parse(raw) as unknown
+    if (!isRecord(value)
+      || value.version !== CHAT_HISTORY_VERSION
+      || !Array.isArray(value.conversations)) return undefined
+    return {
+      version: CHAT_HISTORY_VERSION,
+      conversations: value.conversations,
+      currentConversationId: value.currentConversationId,
+      folders: value.folders,
+    }
+  } catch {
+    return undefined
+  }
+}
+
 const MESSAGE_STATUSES = new Set<ChatMessageStatus>([
   'complete',
   'streaming',
@@ -125,7 +153,10 @@ function parseMessage(value: unknown): ChatMessage | undefined {
   }
 }
 
-function parseConversation(value: unknown): ChatConversation | undefined {
+function parseConversation(
+  value: unknown,
+  { silent = false }: { silent?: boolean } = {},
+): ChatConversation | undefined {
   if (!isRecord(value)
     || typeof value.id !== 'string'
     || typeof value.title !== 'string'
@@ -136,14 +167,21 @@ function parseConversation(value: unknown): ChatConversation | undefined {
     || !optionalString(value.folderId)
     || !Array.isArray(value.messages)) return undefined
 
-  const messages = value.messages.map(parseMessage)
-  if (messages.some((message) => message === undefined)) return undefined
+  const messages: ChatMessage[] = []
+  for (const entry of value.messages) {
+    const message = parseMessage(entry)
+    if (message) {
+      messages.push(message)
+    } else if (!silent) {
+      console.warn(`[chatHistory] 跳过对话 ${value.id} 中无法解析的消息条目。`)
+    }
+  }
   return {
     id: value.id,
     title: value.title,
     updatedAt: value.updatedAt,
     ...(typeof value.position === 'number' ? { position: value.position } : {}),
-    messages: (messages as ChatMessage[]).slice(-CHAT_HISTORY_LIMITS.messagesPerConversation),
+    messages: messages.slice(-CHAT_HISTORY_LIMITS.messagesPerConversation),
     ...(typeof value.threadId === 'string' ? { threadId: value.threadId } : {}),
     ...(typeof value.folderId === 'string' ? { folderId: value.folderId } : {}),
   }
@@ -174,71 +212,115 @@ function persistedMessage(message: ChatMessage): PersistedChatMessage {
 }
 
 export function loadChatHistory(storage: Storage = localStorage): ChatHistoryState {
+  let raw: string | null
   try {
-    const raw = storage.getItem(CHAT_HISTORY_STORAGE_KEY)
-    if (!raw) return { conversations: [], folders: [] }
-    const value = JSON.parse(raw) as unknown
-    if (!isRecord(value)
-      || value.version !== CHAT_HISTORY_VERSION
-      || !optionalString(value.currentConversationId)
-      || !Array.isArray(value.conversations)
-      || (value.folders !== undefined && !Array.isArray(value.folders))) {
-      return { conversations: [], folders: [] }
-    }
-
-    const conversations = value.conversations.map(parseConversation)
-    const folders = (value.folders ?? []).map(parseFolder)
-    if (conversations.some((conversation) => conversation === undefined)
-      || folders.some((folder) => folder === undefined)) {
-      return { conversations: [], folders: [] }
-    }
-    const restoredConversations = (conversations as ChatConversation[]).sort(compareRecentConversations)
-    const currentConversationId = typeof value.currentConversationId === 'string'
-      && restoredConversations.some((conversation) => conversation.id === value.currentConversationId)
-      ? value.currentConversationId
-      : undefined
-    return {
-      conversations: restoredConversations,
-      folders: folders as ChatFolder[],
-      ...(currentConversationId ? { currentConversationId } : {}),
-    }
-  } catch {
+    raw = storage.getItem(CHAT_HISTORY_STORAGE_KEY)
+  } catch (error) {
+    console.warn('[chatHistory] 读取本地聊天历史失败，已按空历史处理。', error)
     return { conversations: [], folders: [] }
+  }
+  if (!raw) return { conversations: [], folders: [] }
+
+  const envelope = decodePersistedEnvelope(raw)
+  if (!envelope) {
+    console.warn('[chatHistory] 本地聊天历史无法解析（不是有效 JSON 或格式不受支持），已按空历史处理。')
+    return { conversations: [], folders: [] }
+  }
+  const value = envelope
+
+  const conversations: ChatConversation[] = []
+  for (const entry of value.conversations) {
+    const conversation = parseConversation(entry)
+    if (conversation) conversations.push(conversation)
+    else console.warn('[chatHistory] 跳过无法解析的本地对话条目。')
+  }
+
+  const folders: ChatFolder[] = []
+  if (value.folders !== undefined && !Array.isArray(value.folders)) {
+    console.warn('[chatHistory] 本地文件夹列表格式无效，已忽略全部文件夹。')
+  }
+  const folderEntries = Array.isArray(value.folders) ? value.folders : []
+  for (const entry of folderEntries) {
+    const folder = parseFolder(entry)
+    if (folder) folders.push(folder)
+    else console.warn('[chatHistory] 跳过无法解析的本地文件夹条目。')
+  }
+
+  const restoredConversations = conversations.sort(compareRecentConversations)
+  const currentConversationId = typeof value.currentConversationId === 'string'
+    && restoredConversations.some((conversation) => conversation.id === value.currentConversationId)
+    ? value.currentConversationId
+    : undefined
+  return {
+    conversations: restoredConversations,
+    folders,
+    ...(currentConversationId ? { currentConversationId } : {}),
   }
 }
 
-export function saveChatHistory(state: ChatHistoryState, storage: Storage = localStorage) {
+/**
+ * True when the storage slot holds raw bytes this version cannot turn into any
+ * conversation (broken JSON, unsupported envelope, or entries that all fail
+ * validation). Overwriting such a payload with an empty state would destroy
+ * data that a future version might still recover, so saves must not clear it.
+ */
+function storedHistoryIsUnrecoverable(storage: Storage): boolean {
+  let raw: string | null
   try {
-    const conversations = [...state.conversations].sort(compareRecentConversations)
-    const payload: PersistedChatHistory = {
-      version: CHAT_HISTORY_VERSION,
-      folders: state.folders,
-      conversations: conversations.map((conversation) => ({
-        id: conversation.id,
-        title: redactPersistedText(conversation.title),
-        updatedAt: conversation.updatedAt,
-        ...(Number.isFinite(conversation.position) ? { position: conversation.position } : {}),
-        ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
-        ...(conversation.folderId ? { folderId: conversation.folderId } : {}),
-        messages: conversation.messages
-          .slice(-CHAT_HISTORY_LIMITS.messagesPerConversation)
-          .map(persistedMessage),
-      })),
-      ...(state.currentConversationId
-        && conversations.some((conversation) => conversation.id === state.currentConversationId)
-        ? { currentConversationId: state.currentConversationId }
-        : {}),
-    }
+    raw = storage.getItem(CHAT_HISTORY_STORAGE_KEY)
+  } catch (error) {
+    console.warn('[chatHistory] 读取本地聊天历史失败，本次保存不保留旧数据。', error)
+    return false
+  }
+  if (!raw) return false
+  const envelope = decodePersistedEnvelope(raw)
+  if (!envelope) return true
+  if (envelope.conversations.length === 0) return false
+  return envelope.conversations.every(
+    (entry) => parseConversation(entry, { silent: true }) === undefined,
+  )
+}
+
+export function saveChatHistory(state: ChatHistoryState, storage: Storage = localStorage): boolean {
+  const conversations = [...state.conversations].sort(compareRecentConversations)
+  if (conversations.length === 0 && storedHistoryIsUnrecoverable(storage)) {
+    console.warn('[chatHistory] 存储中的原始历史数据无法解析，已跳过本次清空性写入以保留原始数据。')
+    return true
+  }
+  const payload: PersistedChatHistory = {
+    version: CHAT_HISTORY_VERSION,
+    folders: state.folders,
+    conversations: conversations.map((conversation) => ({
+      id: conversation.id,
+      title: redactPersistedText(conversation.title),
+      updatedAt: conversation.updatedAt,
+      ...(Number.isFinite(conversation.position) ? { position: conversation.position } : {}),
+      ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
+      ...(conversation.folderId ? { folderId: conversation.folderId } : {}),
+      messages: conversation.messages
+        .slice(-CHAT_HISTORY_LIMITS.messagesPerConversation)
+        .map(persistedMessage),
+    })),
+    ...(state.currentConversationId
+      && conversations.some((conversation) => conversation.id === state.currentConversationId)
+      ? { currentConversationId: state.currentConversationId }
+      : {}),
+  }
+  try {
     storage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify(payload))
-  } catch {
+    return true
+  } catch (error) {
     // Storage can be unavailable or full. Chat remains usable in memory.
+    console.warn('[chatHistory] 聊天历史保存失败，本次更改仅保留在页面内存中。', error)
+    return false
   }
 }
 
 export function clearChatHistory(storage: Storage = localStorage) {
   try {
     storage.removeItem(CHAT_HISTORY_STORAGE_KEY)
-  } catch {
+  } catch (error) {
     // Storage failures must not block a fresh in-memory conversation.
+    console.warn('[chatHistory] 清除本地聊天历史失败。', error)
   }
 }

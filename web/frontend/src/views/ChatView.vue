@@ -22,6 +22,16 @@
       </div>
     </header>
 
+    <div
+      v-if="chat.persistenceFailed"
+      class="chat-state-panel is-recovery"
+      data-testid="chat-persistence-alert"
+      role="alert"
+    >
+      <strong>聊天记录保存失败</strong>
+      <p>浏览器存储空间不足或不可用，当前对话仅保留在页面内存中，刷新后将丢失。请清理浏览器存储后重试。</p>
+    </div>
+
     <div v-if="providerStatus.state === 'idle' || providerStatus.state === 'loading'" class="chat-state-panel" role="status">
       正在检查对话 Provider 配置
     </div>

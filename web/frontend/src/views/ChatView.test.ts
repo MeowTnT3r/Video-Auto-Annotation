@@ -82,6 +82,22 @@ function streamResponse(source: string) {
   } as Response
 }
 
+function quotaBlockedStorage(): Storage {
+  const backing = new Map<string, string>()
+  return {
+    get length() { return backing.size },
+    key: (index: number) => [...backing.keys()][index] ?? null,
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: () => {
+      throw new DOMException('配额已满', 'QuotaExceededError')
+    },
+    removeItem: (key: string) => {
+      backing.delete(key)
+    },
+    clear: () => backing.clear(),
+  }
+}
+
 describe('基础流式对话路由流程', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -649,6 +665,31 @@ describe('基础流式对话路由流程', () => {
     const oldVersionMount = await mountChat()
     expect(oldVersionMount.text()).toContain('开始一轮对话')
     expect(oldVersionMount.findAll('[data-testid="chat-history-item"]')).toHaveLength(0)
+  })
+
+  it('存储配额超限时保存失败给出可见提示，会话仍在页面中可用', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('localStorage', quotaBlockedStorage())
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completedResponse(TEST_RUN_ID)))
+    const wrapper = await mountChat()
+    expect(wrapper.find('[data-testid="chat-persistence-alert"]').exists()).toBe(false)
+
+    const input = wrapper.get('textarea[aria-label="发送给对话 Agent 的消息"]')
+    await input.setValue('配额受限时也要能对话')
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => {
+      expect(wrapper.get('[data-testid="chat-persistence-alert"]').text())
+        .toContain('聊天记录保存失败')
+    })
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="chat-send"]').text()).toBe('发送'))
+
+    expect(wrapper.get('[data-testid="user-message"]').text()).toContain('配额受限时也要能对话')
+    expect(wrapper.get('[data-testid="assistant-message"]').text()).toContain('完成')
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('聊天历史保存失败'),
+      expect.anything(),
+    )
+    warnSpy.mockRestore()
   })
 
   it('本地 transcript 不持久化工具参数、密钥或工具结果', async () => {
