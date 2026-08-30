@@ -6,6 +6,10 @@
   向量与 FTS 文本全部写入成功才置标注记录 indexed 标记。异常记录
   （is_abnormal）与无描述记录跳过；任何失败只留在入库结果里（保持未入库），
   不向调用方抛出。
+- 入库原子写（M2）：嵌入保持在开事务之前；单条记录的旧向量删除、新向量
+  写入、FTS 删除/写入与 indexed 置位共用同一 SQLite 连接、同一事务提交
+  或回滚——中途故障后检索看到的要么是完整旧索引、要么是完整新索引，
+  不再出现孤儿索引或丢索引。
 - 任务级批量入库：任务状态落定后由任务管线调用 ingest_task，对该任务内
   未入库的已完成标注记录批量入库；失败隔离在单条记录粒度。
 - 混合检索（P1 工单 04）：查询文本同时走向量语义召回与 FTS5 关键词召回，
@@ -25,7 +29,8 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, NamedTuple, Optional, Tuple, Union
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
@@ -47,6 +52,8 @@ from .vector_store import (
     SqliteVecVectorStore,
     VectorHit,
     VectorRecord,
+    VectorStoreError,
+    open_connection,
 )
 
 logger = logging.getLogger(__name__)
@@ -174,10 +181,14 @@ class KnowledgeService:
         embedder: BaseEmbedder,
         vector_store: BaseVectorStore,
         fts_store: BaseFTSStore,
+        sqlite_db_path: Optional[Union[str, Path]] = None,
     ):
         self._embedder = embedder
         self._vector_store = vector_store
         self._fts_store = fts_store
+        # 业务库文件路径：提供后入库走单连接单事务的原子写（M2）；
+        # 缺省（单元测试的假存储/拆分库形态）保持存储自管提交的既有路径
+        self._sqlite_db_path = None if sqlite_db_path is None else str(sqlite_db_path)
 
     # -- 入库（Ingest）----------------------------------------------
 
@@ -185,9 +196,9 @@ class KnowledgeService:
         """对单条标注记录执行双粒度入库（幂等，兼作重新入库入口）。
 
         视频级（描述 + 标签名）与分段级（各分段描述逐段嵌入）向量、
-        以及对应 FTS5 文本全部写入成功才置 indexed；任何一步失败只体现在
-        返回值中：记录保持未入库，不向调用方抛出，不影响调用方对任务
-        状态的观察。
+        以及对应 FTS5 文本与 indexed 置位在同一事务内提交（M2 原子写）；
+        任何一步失败只体现在返回值中：旧索引整体保留，记录按未入库落账，
+        不向调用方抛出，不影响调用方对任务状态的观察。
         """
         if record.is_abnormal:
             reason = record.abnormality_reason or "未知原因"
@@ -212,12 +223,10 @@ class KnowledgeService:
         segment_pairs = [(index, segment["description"]) for index, segment in enumerate(segments)]
         texts = [summary] + [text for _, text in segment_pairs]
         try:
-            # 先嵌入再动存储：嵌入失败时旧向量与旧 FTS 行原样保留
+            # 先嵌入再开写事务：嵌入失败时旧向量与旧 FTS 行原样保留
             vectors = self._embedder.embed(texts)
             if len(vectors) != len(texts):
                 raise ValueError(f"嵌入结果数量 {len(vectors)} 与入库文本数量 {len(texts)} 不一致")
-            self._vector_store.delete_annotation(record.id)
-            self._fts_store.delete_annotation(record.id)
             vector_records = [
                 VectorRecord(
                     annotation_id=record.id,
@@ -251,10 +260,9 @@ class KnowledgeService:
                         text=text,
                     )
                 )
-            self._vector_store.add(vector_records)
-            self._fts_store.add(fts_records)
+            self._write_index_atomically(record.id, vector_records, fts_records)
         except Exception as e:
-            # 存储侧可能已删旧索引：按未入库落账，保持可重试
+            # 原子写事务整体回滚：旧索引完整保留；按未入库落账保持可重试
             logger.error(f"Annotation record {record.id} ingest failed: {e}")
             record.indexed = False
             db.commit()
@@ -267,6 +275,49 @@ class KnowledgeService:
             f"(video-level + {len(segment_pairs)} segment-level)"
         )
         return IngestOutcome(record.id, INGEST_INDEXED)
+
+    def _write_index_atomically(
+        self,
+        annotation_id: int,
+        vector_records: List[VectorRecord],
+        fts_records: List[FtsRecord],
+    ) -> None:
+        """单条记录的索引变更与 indexed 置位（ADR-0001 同事务域的落地）。
+
+        配置 sqlite_db_path 时：打开业务库同文件连接（vec 扩展在场），
+        旧向量删除、FTS 删除、向量写入、FTS 写入与 indexed 置位在
+        BEGIN IMMEDIATE 单事务内执行，任一步失败整体回滚，检索侧只会
+        观察到完整旧态或完整新态。未配置时（测试假存储/拆分库形态）
+        沿用存储自管连接与独立提交的既有路径。
+        """
+        if self._sqlite_db_path is None:
+            self._vector_store.delete_annotation(annotation_id)
+            self._fts_store.delete_annotation(annotation_id)
+            self._vector_store.add(vector_records)
+            self._fts_store.add(fts_records)
+            return
+        conn = open_connection(self._sqlite_db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            self._vector_store.delete_annotation(annotation_id, conn=conn)
+            self._fts_store.delete_annotation(annotation_id, conn=conn)
+            self._vector_store.add(vector_records, conn=conn)
+            self._fts_store.add(fts_records, conn=conn)
+            cursor = conn.execute(
+                f"UPDATE {VideoAnnotationRecord.__tablename__} SET indexed = 1 "
+                "WHERE id = ?",
+                (annotation_id,),
+            )
+            if cursor.rowcount != 1:
+                raise VectorStoreError(
+                    f"标注记录 {annotation_id} 不在索引库同文件业务表中，indexed 置位失败"
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def ingest_task(self, db: Session, task_id: int) -> List[IngestOutcome]:
         """批量入库某任务内未入库的已完成标注记录（任务完成后自动触发）。
@@ -300,13 +351,38 @@ class KnowledgeService:
     def invalidate_annotation(self, db: Session, record: VideoAnnotationRecord) -> None:
         """编辑失效：移除记录的既有索引条目并清除 indexed 标记。
 
-        先删向量与 FTS 行再置未入库并提交；删除失败时向调用方抛出，
-        indexed 保持原值可重试，不留下"已失效但旧内容仍可检索"的脏态。
+        配置 sqlite_db_path 时（生产同库形态）：删向量、删 FTS 行与置未入库
+        在 BEGIN IMMEDIATE 单事务内提交（与入库原子写同域），任一步失败整体
+        回滚并向调用方抛出，旧索引与 indexed 原样保留可重试，不留下"向量已
+        删而 FTS 旧内容仍可检索"的脏态；调用方会话上的挂起编辑随后由本次
+        db.commit() 落盘（与既有提交时机一致）。缺省时（测试假存储形态）
+        沿用存储自管提交的既有路径。
         """
-        removed_vectors = self._vector_store.delete_annotation(record.id)
-        removed_fts = self._fts_store.delete_annotation(record.id)
-        record.indexed = False
-        db.commit()
+        if self._sqlite_db_path is None:
+            removed_vectors = self._vector_store.delete_annotation(record.id)
+            removed_fts = self._fts_store.delete_annotation(record.id)
+            record.indexed = False
+            db.commit()
+        else:
+            conn = open_connection(self._sqlite_db_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                removed_vectors = self._vector_store.delete_annotation(record.id, conn=conn)
+                removed_fts = self._fts_store.delete_annotation(record.id, conn=conn)
+                conn.execute(
+                    f"UPDATE {VideoAnnotationRecord.__tablename__} SET indexed = 0 "
+                    "WHERE id = ?",
+                    (record.id,),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+            # 原子事务已落定未入库：同步会话内视图并提交调用方挂起的编辑
+            record.indexed = False
+            db.commit()
         logger.info(
             f"标注记录 {record.id} 已失效：移除 {removed_vectors} 条向量与 "
             f"{removed_fts} 条 FTS 行，置为未入库"
@@ -552,6 +628,9 @@ def build_knowledge_service(
     嵌入器未就绪（加载失败）不阻断组装：维度未知时向量存储进入降级形态
     （沿用既有向量表维度），检索向量路降级为空召回并记录告警，关键词路、
     失效清除与入库结果反馈不受影响；服务按请求组装，嵌入器恢复后自然恢复。
+
+    组装即传入业务库路径（与向量/FTS 旁路索引同文件，ADR-0001）：
+    入库写阶段走单连接单事务的原子写（M2）。
     """
     embedder = get_embedder(db)
     try:
@@ -565,4 +644,4 @@ def build_knowledge_service(
         reset_on_dimension_mismatch=reset_vector_table_on_dimension_mismatch,
     )
     fts_store = SqliteFTSStore(DB_PATH)
-    return KnowledgeService(embedder, vector_store, fts_store)
+    return KnowledgeService(embedder, vector_store, fts_store, sqlite_db_path=DB_PATH)

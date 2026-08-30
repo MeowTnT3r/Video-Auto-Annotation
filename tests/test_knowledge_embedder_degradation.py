@@ -84,11 +84,31 @@ def _seed_record(factory, **overrides) -> int:
 
 
 @pytest.fixture
-def assembly_seam(monkeypatch, tmp_path):
-    """接缝 1：build_knowledge_service 注入可控假嵌入器与临时索引库。"""
+def colocated_db(monkeypatch, tmp_path):
+    """业务表与旁路索引同文件的组装缝隙（ADR-0001 同库形态）。
+
+    build_knowledge_service 组装的入库写阶段走单连接单事务（M2），
+    要求业务表与 vec0/FTS5 表同库，业务 session 亦指向同一文件。
+    """
+    db_path = tmp_path / "knowledge.db"
+    monkeypatch.setattr(service_module, "DB_PATH", db_path)
+    engine = create_engine(
+        f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
+    )
+    import web.backend.models  # noqa: F401  确保模型注册到 Base
+    from web.backend.database import Base
+
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    yield factory
+    engine.dispose()
+
+
+@pytest.fixture
+def assembly_seam(monkeypatch):
+    """接缝 1：build_knowledge_service 注入可控假嵌入器。"""
     embedder = FakeEmbedder()
     monkeypatch.setattr(service_module, "get_embedder", lambda db: embedder)
-    monkeypatch.setattr(service_module, "DB_PATH", tmp_path / "knowledge.db")
     return embedder
 
 
@@ -115,10 +135,10 @@ def _search(factory, query):
 
 
 class TestAssemblyTolerance:
-    def test_assembly_succeeds_when_embedder_load_fails(self, memory_db, assembly_seam):
+    def test_assembly_succeeds_when_embedder_load_fails(self, colocated_db, assembly_seam):
         assembly_seam.fail = True
         assembly_seam.fail_dimension = True
-        db = memory_db()
+        db = colocated_db()
         try:
             service = build_knowledge_service(db)
         finally:
@@ -126,26 +146,26 @@ class TestAssemblyTolerance:
         assert service is not None
 
     def test_search_degrades_to_fts_only_with_warning(
-        self, memory_db, assembly_seam, caplog
+        self, colocated_db, assembly_seam, caplog
     ):
-        record_id = _seed_record(memory_db)
-        _ingest(memory_db, record_id)
+        record_id = _seed_record(colocated_db)
+        _ingest(colocated_db, record_id)
         assembly_seam.fail = True
         assembly_seam.fail_dimension = True
         with caplog.at_level(logging.WARNING):
-            results = _search(memory_db, "车辆经过")
+            results = _search(colocated_db, "车辆经过")
         # 向量路降级为空召回，关键词路仍命中
         assert len(results) == 1
         assert results[0].annotation_id == record_id
         assert tuple(results[0].sources) == ("fts",)
         assert any("降级" in message for message in caplog.messages)
 
-    def test_invalidate_unaffected_by_embedder_failure(self, memory_db, assembly_seam):
-        record_id = _seed_record(memory_db)
-        _ingest(memory_db, record_id)
+    def test_invalidate_unaffected_by_embedder_failure(self, colocated_db, assembly_seam):
+        record_id = _seed_record(colocated_db)
+        _ingest(colocated_db, record_id)
         assembly_seam.fail = True
         assembly_seam.fail_dimension = True
-        db = memory_db()
+        db = colocated_db()
         try:
             record = db.get(VideoAnnotationRecord, record_id)
             build_knowledge_service(db).invalidate_annotation(db, record)
@@ -155,18 +175,18 @@ class TestAssemblyTolerance:
         # 旧索引条目已清除：嵌入器恢复后旧内容不可检索
         assembly_seam.fail = False
         assembly_seam.fail_dimension = False
-        assert _search(memory_db, "车辆经过") == []
+        assert _search(colocated_db, "车辆经过") == []
 
-    def test_vector_route_recovers_when_embedder_back(self, memory_db, assembly_seam):
-        record_id = _seed_record(memory_db)
-        _ingest(memory_db, record_id)
+    def test_vector_route_recovers_when_embedder_back(self, colocated_db, assembly_seam):
+        record_id = _seed_record(colocated_db)
+        _ingest(colocated_db, record_id)
         assembly_seam.fail = True
         assembly_seam.fail_dimension = True
-        assert tuple(r.sources for r in _search(memory_db, "车辆经过")) == (("fts",),)
+        assert tuple(r.sources for r in _search(colocated_db, "车辆经过")) == (("fts",),)
         # 嵌入器恢复后按请求重建服务，向量路自然恢复
         assembly_seam.fail = False
         assembly_seam.fail_dimension = False
-        results = _search(memory_db, "车辆经过")
+        results = _search(colocated_db, "车辆经过")
         assert len(results) == 1
         assert tuple(results[0].sources) == ("vector", "fts")
 
@@ -200,10 +220,15 @@ class TestDegradedVectorStore:
 # -- 接缝 3：FastAPI TestClient（真实组装路径） -------------------------
 
 
+#: 业务库文件名（file_db 与 degraded_web_client 共用，保证旁路索引与
+#: 业务表同库——M2 原子写要求 ADR-0001 同库形态）
+_FILE_DB_NAME = "test_embedder_degradation.db"
+
+
 @pytest.fixture
 def file_db(monkeypatch, tmp_path):
     """把后端数据库切换到临时文件库，返回 session 工厂。"""
-    db_path = tmp_path / "test_embedder_degradation.db"
+    db_path = tmp_path / _FILE_DB_NAME
     engine = create_engine(
         f"sqlite:///{db_path}", connect_args={"check_same_thread": False}
     )
@@ -220,6 +245,7 @@ def degraded_web_client(file_db, monkeypatch, tmp_path):
     """TestClient + 真实 get_knowledge_service 组装（假嵌入器注入组装接缝）。
 
     不覆盖 get_knowledge_service 依赖：503 与否由真实组装路径决定。
+    旁路索引 DB_PATH 指向业务库同文件（ADR-0001 同库形态）。
     """
     from fastapi.testclient import TestClient
 
@@ -228,7 +254,7 @@ def degraded_web_client(file_db, monkeypatch, tmp_path):
 
     embedder = FakeEmbedder()
     monkeypatch.setattr(service_module, "get_embedder", lambda db: embedder)
-    monkeypatch.setattr(service_module, "DB_PATH", tmp_path / "knowledge.db")
+    monkeypatch.setattr(service_module, "DB_PATH", tmp_path / _FILE_DB_NAME)
 
     def override_get_db():
         db = file_db()

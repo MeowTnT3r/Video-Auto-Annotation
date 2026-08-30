@@ -5,7 +5,9 @@
 - BaseVectorStore：双粒度向量的写入/top-k 查询/删除/清空抽象，为日后
   迁移 Qdrant 预留扩展位；清空入口服务全量重建路径
 - SqliteVecVectorStore：首期唯一实现，vec0 虚拟表建在业务库同文件内，
-  与标注记录同事务域（ADR-0001），元数据过滤沿用业务表
+  与标注记录同事务域（ADR-0001），元数据过滤沿用业务表。变更接口
+  （add/delete_annotation）接受外部连接（conn 参数），参与知识库服务
+  持有的单一事务（M2 入库原子写）；缺省时自管连接并独立提交
 """
 import logging
 import re
@@ -16,7 +18,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Union, cast
 
+from ...database import SQLITE_BUSY_TIMEOUT_SECONDS
+
 logger = logging.getLogger(__name__)
+
+#: 每操作新建连接的显式 busy timeout（毫秒）：并发写下由 SQLite 排队等待
+#: 而非立即抛 database is locked（M3）
+_BUSY_TIMEOUT_MS = int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000)
 
 #: 向量粒度：视频级摘要向量 / 分段级向量
 GRANULARITY_VIDEO = "video"
@@ -32,6 +40,22 @@ _NO_SEGMENT_INDEX = -1
 
 class VectorStoreError(Exception):
     """向量存储操作失败。"""
+
+
+def open_connection(db_path: Union[str, Path]) -> sqlite3.Connection:
+    """打开加载 sqlite-vec 扩展的业务库连接（vec0 与 FTS5 同库均可用）。
+
+    供存储自管操作与知识库服务的原子写事务共用：同一连接参数
+    （busy timeout、扩展加载）保证两种路径行为一致。
+    """
+    import sqlite_vec
+
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+    conn.enable_load_extension(True)
+    sqlite_vec.load(conn)
+    conn.enable_load_extension(False)
+    return conn
 
 
 @dataclass(frozen=True)
@@ -61,16 +85,26 @@ class BaseVectorStore(ABC):
     """向量存储抽象：双粒度向量的写入/查询/删除/清空。"""
 
     @abstractmethod
-    def add(self, records: Sequence[VectorRecord]) -> None:
-        """批量写入向量记录。"""
+    def add(
+        self,
+        records: Sequence[VectorRecord],
+        *,
+        conn: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        """批量写入向量记录；传入 conn 时在调用方事务内执行且不提交。"""
 
     @abstractmethod
     def query(self, vector: Sequence[float], k: int) -> List[VectorHit]:
         """top-k 近邻查询，按距离升序返回。"""
 
     @abstractmethod
-    def delete_annotation(self, annotation_id: int) -> int:
-        """删除某标注记录的全部向量（两种粒度），返回删除条数。"""
+    def delete_annotation(
+        self, annotation_id: int, *, conn: Optional[sqlite3.Connection] = None
+    ) -> int:
+        """删除某标注记录的全部向量（两种粒度），返回删除条数。
+
+        传入 conn 时在调用方事务内执行且不提交。
+        """
 
     @abstractmethod
     def clear(self) -> None:
@@ -110,13 +144,7 @@ class SqliteVecVectorStore(BaseVectorStore):
     # -- 连接与建表 -------------------------------------------------
 
     def _connect(self) -> sqlite3.Connection:
-        import sqlite_vec
-
-        conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
-        return conn
+        return open_connection(self._db_path)
 
     def _read_table_dimension(self) -> Optional[int]:
         """读取既有向量表声明的维度；无表、无法解析或读取失败时返回 None。"""
@@ -191,7 +219,13 @@ class SqliteVecVectorStore(BaseVectorStore):
 
     # -- BaseVectorStore 实现 ---------------------------------------
 
-    def add(self, records: Sequence[VectorRecord]) -> None:
+    def add(
+        self,
+        records: Sequence[VectorRecord],
+        *,
+        conn: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        """批量写入向量记录；传入 conn 时参与调用方事务，不独立提交。"""
         if not records:
             return
         rows: List[Tuple[bytes, int, str, Optional[int]]] = []
@@ -206,14 +240,22 @@ class SqliteVecVectorStore(BaseVectorStore):
                 )
             )
         try:
-            with closing(self._connect()) as conn:
+            if conn is not None:
                 conn.executemany(
                     f"INSERT INTO {VECTOR_TABLE}"
                     "(embedding, annotation_id, granularity, segment_index) "
                     "VALUES (?, ?, ?, ?)",
                     rows,
                 )
-                conn.commit()
+                return
+            with closing(self._connect()) as own:
+                own.executemany(
+                    f"INSERT INTO {VECTOR_TABLE}"
+                    "(embedding, annotation_id, granularity, segment_index) "
+                    "VALUES (?, ?, ?, ?)",
+                    rows,
+                )
+                own.commit()
         except VectorStoreError:
             raise
         except sqlite3.Error as e:
@@ -244,25 +286,45 @@ class SqliteVecVectorStore(BaseVectorStore):
             for row in rows
         ]
 
-    def delete_annotation(self, annotation_id: int) -> int:
-        if self._dimension is None and self._read_table_dimension() is None:
-            return 0  # 无既有向量表：无向量可删（降级形态）
+    def delete_annotation(
+        self, annotation_id: int, *, conn: Optional[sqlite3.Connection] = None
+    ) -> int:
+        """删除某标注记录的全部向量（两种粒度），返回删除条数。
+
+        传入 conn 时参与调用方事务，不独立提交（原子写路径按连接上的
+        表存在性判定降级形态）；缺省时自管连接并独立提交。
+        """
         try:
-            with closing(self._connect()) as conn:
-                cursor = conn.execute(
-                    f"SELECT rowid FROM {VECTOR_TABLE} WHERE annotation_id = ?",
-                    (annotation_id,),
-                )
-                rowids = [(row[0],) for row in cursor.fetchall()]
-                if not rowids:
-                    return 0
-                conn.executemany(
-                    f"DELETE FROM {VECTOR_TABLE} WHERE rowid = ?", rowids
-                )
-                conn.commit()
-                return len(rowids)
+            if conn is not None:
+                if not self._table_exists(conn, VECTOR_TABLE):
+                    return 0  # 无既有向量表：无向量可删（降级形态）
+                return self._delete_rows(conn, annotation_id)
+            if self._dimension is None and self._read_table_dimension() is None:
+                return 0
+            with closing(self._connect()) as own:
+                deleted = self._delete_rows(own, annotation_id)
+                own.commit()
+                return deleted
         except sqlite3.Error as e:
             raise VectorStoreError(f"向量删除失败: {e}") from e
+
+    @staticmethod
+    def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        return row is not None
+
+    def _delete_rows(self, conn: sqlite3.Connection, annotation_id: int) -> int:
+        cursor = conn.execute(
+            f"SELECT rowid FROM {VECTOR_TABLE} WHERE annotation_id = ?",
+            (annotation_id,),
+        )
+        rowids = [(row[0],) for row in cursor.fetchall()]
+        if not rowids:
+            return 0
+        conn.executemany(f"DELETE FROM {VECTOR_TABLE} WHERE rowid = ?", rowids)
+        return len(rowids)
 
     def clear(self) -> None:
         """删表后按原维度重建（避免 vec0 全量 DELETE 的兼容性差异）。"""
